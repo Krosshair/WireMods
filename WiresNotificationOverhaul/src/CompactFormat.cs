@@ -13,7 +13,7 @@ namespace WiresNotificationOverhaul
             Level, FortifiedLevel, Rested, Resting, Pin, AutoPickup, Walk,
             PotionExpired, PotionAvailable, NewUnlocks, InventoryFull,
             OutOf, MissingRequirement, NeedFire, NeedStation,
-            StackAll, NothingToStack, SkillsLowered, JoinCodeCopied
+            StackAll, NothingToStack, SkillsLowered, JoinCodeCopied, Deposited
         }
 
         private static readonly Regex LevelAtEnd = new Regex(
@@ -28,7 +28,7 @@ namespace WiresNotificationOverhaul
             "Comfortable", "Rested", "Hunted"
         };
 
-        internal static Kind Detect(string raw, string localized)
+        internal static Kind Detect(string raw, string localized, bool isCenter = false)
         {
             string original = raw ?? "";
             string value = localized ?? "";
@@ -53,7 +53,7 @@ namespace WiresNotificationOverhaul
             if (original == "$menu_joincode_copied")
                 return Kind.JoinCodeCopied;
             if (original.StartsWith("$msg_added ", StringComparison.Ordinal))
-                return Kind.Pickup;
+                return isCenter ? Kind.Deposited : Kind.Pickup;
             if (original.StartsWith("$msg_removed ", StringComparison.Ordinal))
                 return Kind.Removed;
             if (original.StartsWith("$msg_dropped ", StringComparison.Ordinal))
@@ -80,8 +80,17 @@ namespace WiresNotificationOverhaul
         }
 
         internal static string Text(Kind kind, string original, string localized,
-            int amount, bool compact, string fortifiedBlue = "#79B9F0")
+            int amount, bool compact, string fortifiedBlue = "#79B9F0", bool hasIcon = true)
         {
+            // Center "added" messages describe items supplied to a machine.
+            // If Valheim supplies no icon, retain the localized item name.
+            if (compact && kind == Kind.Deposited)
+            {
+                string count = "-" + Math.Max(1, amount);
+                return hasIcon ? count : count + " " +
+                    CompactLocalization.NativeToken(original.Substring("$msg_added ".Length), localized);
+            }
+
             // All compact replacements below are authored in English.
             // On other game languages, keep the localized sentence
             // unless the abbreviated form is language-neutral.

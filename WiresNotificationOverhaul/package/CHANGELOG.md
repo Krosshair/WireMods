@@ -1,3 +1,8 @@
+## Unreleased
+
+- Notifications now fade individually, with eased departure and smooth stack movement. Repeated notifications refresh only their own entry instead of resetting the whole list.
+- Fixed: items supplied to ovens and other machines now show a negative quantity in Compact mode instead of a pickup.
+
 ## 1.1.11
 
 - Fixed: a stutter on skill level-ups (with FortifySkillsRedux): finding the inventory's blue to tint the level searched every object in memory, and again on later level-ups if it found none. It only looks in the inventory now, once.
