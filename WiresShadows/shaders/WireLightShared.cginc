@@ -10,6 +10,21 @@
 #define WIRE_EYE _WorldSpaceCameraPos
 #endif
 
+float4x4 _WireInvRelativeVP;
+float4 _WireReceiverEye;
+
+// Reconstruct in camera-relative coordinates before subtracting the light origin.
+float3 WireReconstructReceiver(float2 uv, float rawDepth)
+{
+    #if defined(UNITY_REVERSED_Z)
+        float ndcDepth = rawDepth;
+    #else
+        float ndcDepth = lerp(UNITY_NEAR_CLIP_VALUE, 1.0, rawDepth);
+    #endif
+    float4 h = mul(_WireInvRelativeVP, float4(uv * 2.0 - 1.0, ndcDepth, 1.0));
+    return h.xyz / h.w;
+}
+
 sampler2D _CameraGBufferTexture0;
 sampler2D _CameraGBufferTexture1;
 sampler2D _CameraGBufferTexture2;
@@ -25,8 +40,8 @@ float _WireDynRes;
 SamplerComparisonState sampler_linear_clamp_compare;
 float _WireNativeInvRanges[96];
 // Sized maps (the mod's Tiers): each light's cached map sits in one of four pools, by
-// the size it needs on screen (_WireTierRes: full, half, quarter, eighth); slot ->
-// pool and cube. Four comparison taps, one map texel apart.
+// the size it needs on screen (full, half, quarter, eighth); slot ->
+// pool and cube. Four comparison taps spaced by the local shadow texel.
 float _WireMapTier[96];
 float _WireMapCube[96];
 float4 _WireTierRes;
@@ -121,31 +136,34 @@ float WireMovingNativeDepth(float3 direction, float dist, int slot, bool isNear,
 // resting origin. Flame intensity still flickers in vanilla, but
 // flame position and shadows do not wobble. Dynamic casters
 // retain their own physically meaningful animation.
-float WireCachedShadow(int slot, float3 wpos, float3 normal, float3 lightPos)
+float3 WireLightRelative(float3 cameraRelative, float3 lightPosition)
+{
+    // Subtract the origins before adding the reconstructed local position.
+    precise float3 eyeToLight = WIRE_EYE - lightPosition;
+    precise float3 relative = cameraRelative + eyeToLight;
+    return relative;
+}
+
+float WireCachedShadow(int slot, float3 cameraRelative, float3 normal, float3 lightPos)
 {
     float3 center = _WireShadowLights[slot].xyz;
     bool isNear = slot < (int)_WireNearCount;
-    float3 v = wpos - center;
-    float r = length(v);
+    float3 v = WireLightRelative(cameraRelative, center);
     int dyn = _WireDynActive[slot] > 0.5
         ? (int)_WireDynPhysicalSlot[slot] : -1;
-    // Looked up one map texel out along the surface's normal: where one beam lies flush over
-    // another, the other's surface sits a hair behind the first one's edge and got a sliver of its
-    // shadow along it. A real blocker over the surface still covers the point moved out. Never less
-    // than the 1 cm the depth test allows (WireTierStatic): right by a light a texel is a couple of
-    // millimetres, less than snapped pieces stick out past each other.
+    // Move the lookup out by one map texel so grazing relief does not shade itself.
     float staticLit = 1.0;
     if (_WireMapTier[slot] >= 0)
     {
-        float3 vo = v + normal * max(2.0 * r / _WireTierRes[(int)_WireMapTier[slot]], 0.01);
+        float texel = max(2.0 * length(v) / _WireTierRes[(int)_WireMapTier[slot]], 0.01);
+        float3 vo = v + normal * texel;
         staticLit = WireTierStatic(vo, length(vo), slot);
     }
-
     // Fire maps always use their stable center. Actual moving
     // NON-fire sources (where supported) continue to use
     // their live position for dynamically rendered casters.
     float useLiveMovingOrigin = 1.0 - _WireLightNow[slot].w;
-    float3 vd = wpos - lerp(center, lightPos, useLiveMovingOrigin);
+    float3 vd = WireLightRelative(cameraRelative, lerp(center, lightPos, useLiveMovingOrigin));
     float rd = length(vd);
     const float compareBias = 0.01;
     float dynamicLit = 1.0;
@@ -183,9 +201,9 @@ float ToonRamp(float nl)
 // One point light on one pixel: Valheim's specular and toon ramp, with the cached shadow where the
 // light faces the surface. g0, g1 and the normal from the G-buffer (read once by the caller); atten
 // is the light's falloff here, lightColor what Unity calls _LightColor.
-float3 WireShade(half4 g0, half4 g1, float3 normal, float3 wpos, float3 lightDir, float atten, float3 lightColor, int slot, float3 lightPos)
+float3 WireShade(half4 g0, half4 g1, float3 normal, float3 cameraRelative, float3 lightDir, float atten, float3 lightColor, int slot, float3 lightPos)
 {
-    float3 eyeVec = normalize(wpos - WIRE_EYE);
+    float3 eyeVec = normalize(cameraRelative);
     float3 h = -eyeVec + lightDir;
     h = h * rsqrt(max(0.001, dot(h, h)));
 
@@ -195,7 +213,7 @@ float3 WireShade(half4 g0, half4 g1, float3 normal, float3 wpos, float3 lightDir
 
     // Shadow only where the light actually reaches: in range, facing it.
     if (slot >= 0 && atten > 0.0001 && nl > 0)
-        atten *= WireCachedShadow(slot, wpos, normal, lightPos);
+        atten *= WireCachedShadow(slot, cameraRelative, normal, lightPos);
 
     float perceptualRoughness = 1 - g1.a;
     float roughness = perceptualRoughness * perceptualRoughness;

@@ -1,3 +1,10 @@
+## 0.6.1
+
+* Fixed: placed food shadows could be incorrectly cut out.
+* Fixed: shadow flickering caused by loss of coordinate precision, particularly far from the world origin.
+* Fixed: incorrect shadow placement when a light moved during a shadow map rebuild.
+* Fixed: dropped item shadows could update late when items appeared or were removed.
+
 ## 0.6.0
 
 * Fixed: Contact shadows striped grass blades and other surfaces the sun only skims with their own shadow. Each ray now starts lifted off the surface it starts on, along its normal, as the shadow maps already do.

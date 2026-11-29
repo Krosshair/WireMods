@@ -16,7 +16,7 @@ Shader "Hidden/WireShadowFrontBack"
     float _WireClip;
     float WireDist(float3 world)
     {
-        float d = distance(world, _WireLightCenter);
+        float d = length(world);
         // 0: models, cut at the near plane. 1: colliders inside it only.
         // 2: walls, floors and roofs as their colliders, everywhere.
         if (_WireProxy < 0.5 ? d < _WireNearCut : _WireProxy < 1.5 && d > _WireNearCut)
@@ -33,12 +33,13 @@ Shader "Hidden/WireShadowFrontBack"
         // Each caster pulled in along its normals by one map texel (Unity's own shadow normal bias):
         // an edge sticking past a piece it overlaps (snapped beams crossing) shrinks away instead of
         // shading it. Whole pieces still cast.
-        float3 world = mul(unity_ObjectToWorld, v.vertex).xyz;
+        precise float3 modelToLight = unity_ObjectToWorld._m03_m13_m23 - _WireLightCenter;
+        precise float3 world = mul((float3x3)unity_ObjectToWorld, v.vertex.xyz) + modelToLight;
         // never less than the 1 cm the lighting allows (as its receiver offset, WireCachedShadow)
-        float texel = max(2.0 * distance(world, _WireLightCenter) / max(_WireMapRes, 1.0), 0.01);
+        float texel = max(2.0 * length(world) / max(_WireMapRes, 1.0), 0.01);
         float3 n = UnityObjectToWorldNormal(v.normal);
         world -= n * (texel * rsqrt(max(dot(n, n), 1e-8))); // a mesh without normals stays as it is
-        o.pos = mul(UNITY_MATRIX_VP, float4(world, 1.0));
+        o.pos = mul(UNITY_MATRIX_P, float4(mul((float3x3)UNITY_MATRIX_V, world), 1.0));
         o.world = world;
         o.uv = TRANSFORM_TEX(v.uv, _MainTex);
         o.normal = n;
@@ -51,7 +52,7 @@ Shader "Hidden/WireShadowFrontBack"
     {
         float3 t = cross(ddx(i.world), ddy(i.world));
         if (dot(t, i.normal) < 0) t = -t;
-        return dot(t, i.world - _WireLightCenter) < 0;
+        return dot(t, i.world) < 0;
     }
     void Holes(v2f i)
     {

@@ -27,7 +27,7 @@ namespace WiresShadows
         private bool KeepMap(Tracked t)
         {
             int sl = t.Slot;
-            if (sl < 0 || sl >= MaxSlots || _mapTier[sl] < 0f || t.Light == null || !t.Ready || t.Dirty ||
+            if (sl < 0 || sl >= MaxSlots || _mapTier[sl] < 0f || t.Light == null || !t.Ready || t.Dirty || t.Staged ||
                 t.DoorFaces != 0 || t.Tiny || Movable(t) ||
                 !ByLight.TryGetValue(t.Light, out Tracked own) || own != t) // a promotion's stand-in: never taken again
                 return false;
@@ -47,14 +47,15 @@ namespace WiresShadows
             if (t.KeptCube < 0) return false;
             float range = Range(t);
             bool good = s_changeCount - t.KeptChange <= s_changes.Length && t.Light != null &&
-                (RestingPosition(t.Light) - t.Center).sqrMagnitude < 1e-4f && Mathf.Abs(Mathf.Max(1f, range) - t.NativeCacheRange) < 0.01f;
+                RestingPosition(t.Light).Equals(t.CacheCenter) && Mathf.Abs(Mathf.Max(1f, range) - t.NativeCacheRange) < 0.01f;
             for (int i = t.KeptChange; good && i < s_changeCount; i++)
             {
                 Change c = s_changes[i & (s_changes.Length - 1)];
                 float reach = range + c.Radius;
-                if ((c.Center - t.Center).sqrMagnitude <= reach * reach) good = false;
+                if ((c.Center - t.CacheCenter).sqrMagnitude <= reach * reach) good = false;
             }
             if (!good) { DropKept(t); return false; }
+            t.Center = t.CacheCenter;
             _mapTier[slot] = t.KeptTier;
             _mapCube[slot] = t.KeptCube;
             t.KeptTier = t.KeptCube = -1;

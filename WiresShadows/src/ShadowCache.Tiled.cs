@@ -1,4 +1,4 @@
-﻿using UnityEngine;
+using UnityEngine;
 using UnityEngine.Rendering;
 
 namespace WiresShadows
@@ -99,10 +99,7 @@ namespace WiresShadows
                 _tCb.SetGlobalVector(WireScreenId, screen);
                 // the camera itself: Unity's built-in camera matrices aren't this camera's here (the lights slid and
                 // turned with the view)
-                _tCb.SetGlobalMatrix(CamToWorldId, cam.cameraToWorldMatrix);
-                _tCb.SetGlobalMatrix(InvProjId, cam.projectionMatrix.inverse);
-                _tCb.SetGlobalVector(WireZId, new Vector4(zx / far, zy / far, reversed ? 1f : 0f, 0f));
-                _tCb.SetGlobalVector(CamPosId, cam.transform.position);
+                RecordReceiverProjection(_tCb);
                 _tCb.SetGlobalTexture(AttenId, _tLut);
                 // the light buffer Unity just lit into is still the target here
                 _tCb.DrawProcedural(Matrix4x4.identity, _tMat, 0, MeshTopology.Triangles, 3);

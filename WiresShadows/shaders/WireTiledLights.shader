@@ -20,11 +20,8 @@ Shader "Hidden/WireTiledLights"
             #pragma multi_compile _ WIRE_LDR
             #pragma multi_compile _ WIRE_SMOOTH_POINT WIRE_SMOOTH_ALL
             #include "UnityCG.cginc"
-            // the camera, as the mod passes it (Camera.cameraToWorldMatrix, the inverse projection,
-            // raw depth to eye depth: 1 / (x d + y), its position)
-            float4x4 _WireCamToWorld, _WireInvProj;
-            float4 _WireZ, _WireCamPos;
-            #define WIRE_EYE _WireCamPos.xyz
+            // The camera-relative inverse projection is shared by both light passes.
+            #define WIRE_EYE _WireReceiverEye.xyz
             #include "WireLightShared.cginc"
 
             UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
@@ -50,7 +47,7 @@ Shader "Hidden/WireTiledLights"
             float4 frag(v2f i) : SV_Target
             {
                 float2 uv = i.screen.xy / i.screen.w;
-                float2 ndc = uv * 2 - 1; // y up, as the camera's projection has it
+
                 float d = SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4(uv, 0, 0));
                 #if defined(UNITY_REVERSED_Z)
                     bool sky = d <= 0;
@@ -65,11 +62,7 @@ Shader "Hidden/WireTiledLights"
                 {
                     // where this pixel is: along its ray to its eye depth, by the camera's own
                     // matrices (the mod's; Unity's built-in ones aren't the camera's at this point)
-                    float4 v = mul(_WireInvProj, float4(ndc, 1, 1));
-                    float3 ray = v.xyz / v.w;
-                    ray /= -ray.z;
-                    float3 vp = ray / (_WireZ.x * d + _WireZ.y);
-                    float3 wpos = mul(_WireCamToWorld, float4(vp, 1)).xyz;
+                    float3 cameraRelative = WireReconstructReceiver(uv, d);
                     half4 g0 = tex2D(_CameraGBufferTexture0, uv);
                     half4 g1 = tex2D(_CameraGBufferTexture1, uv);
                     float3 normal = normalize(tex2D(_CameraGBufferTexture2, uv).rgb * 2 - 1);
@@ -78,13 +71,13 @@ Shader "Hidden/WireTiledLights"
                     {
                         uint l = _WireTileLights[tile + 1 + k];
                         float4 pr = _WireTiledPos[l];
-                        float3 tolight = wpos - pr.xyz;
+                        float3 tolight = WireLightRelative(cameraRelative, pr.xyz);
                         float att = dot(tolight, tolight) * pr.w;
                         if (att >= 1) continue; // out of its reach
                         float atten = tex2Dlod(_WireAtten, float4(att, att, 0, 0)).r;
                         if (atten <= 0) continue;
                         float4 lc = _WireTiledColor[l];
-                        c += WireShade(g0, g1, normal, wpos, -normalize(tolight), atten, lc.rgb, (int)lc.w, pr.xyz);
+                        c += WireShade(g0, g1, normal, cameraRelative, -normalize(tolight), atten, lc.rgb, (int)lc.w, pr.xyz);
                     }
                 }
                 #ifdef WIRE_LDR

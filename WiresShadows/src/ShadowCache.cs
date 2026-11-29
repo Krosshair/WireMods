@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using HarmonyLib;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -24,7 +24,7 @@ namespace WiresShadows
             internal int KeptTier = -1, KeptCube = -1, KeptChange;
             internal float NativeCacheRange = 1f; // normalized range of the actually rendered native-depth map
             internal bool StagedNativeReady;
-            internal Vector3 PublishedCenterBeforeStage;
+            internal Vector3 CacheCenter; // exact origin of the published depth map
             internal int Slot = -1;
             // During a non-destructive distant->near promotion both maps exist.
             // Only the distant source is registered in Lights/ByLight.
@@ -579,6 +579,13 @@ namespace WiresShadows
             t.StagedNativeReady = false;
             if (!t.Staged)
                 return;
+            if (!t.Center.Equals(t.CacheCenter))
+            {
+                // A cancelled rebuild must not relabel the old depth map.
+                t.Center = t.CacheCenter;
+                t.DoorPrepared = false;
+                t.SizeOnly = false;
+            }
             t.Staged = false;
         }
 
@@ -1205,7 +1212,7 @@ namespace WiresShadows
             foreach (Renderer r in d.Renderers)
             {
                 if (r == null) continue;
-                DropVisuals.Remove(r);
+                // Keep placed food in DropVisuals: its texture alpha can be gloss, not transparency.
                 // Only what casts a shadow, as for a piece (PieceChangedCore). Food prefabs carry
                 // switched-off parts (the bread's spare "pie" model) and steam that casts nothing; a
                 // switched-off renderer's bounds sit at the world's origin, which stretched the
@@ -1318,8 +1325,8 @@ namespace WiresShadows
         private static readonly List<ItemDrop> LostDrops = new List<ItemDrop>();
         // A pickup changes a cached moving face NOW, not at its normal distant LOD cadence.
         private static int _dropChangedFrame = -100;
-        // One-shot per-light face invalidation: robust even if two item poses
-        // happen to collide in the hash. Only written on actual pickup.
+        // One-shot per-light face invalidation for item creation and removal,
+        // including identical poses and changes deferred while a light is out of view.
         private readonly int[] _pickupInvalidFaces = new int[MaxSlots];
         private static void MarkDropFaces(Vector3 pos)
         {
@@ -1329,9 +1336,10 @@ namespace WiresShadows
             {
                 Tracked t = c._slots[sl];
                 if (t == null || t.Light == null || !t.Ready) continue;
+                Vector3 origin = !t.FakeFlame ? t.Light.transform.position : t.Center;
                 float reach = Range(t) + ItemRadius;
-                if ((t.Center - pos).sqrMagnitude <= reach * reach)
-                    c._pickupInvalidFaces[sl] |= FacesFor(pos - t.Center, ItemRadius);
+                if ((origin - pos).sqrMagnitude <= reach * reach)
+                    c._pickupInvalidFaces[sl] |= FacesFor(pos - origin, ItemRadius);
             }
         }
 
@@ -1393,6 +1401,7 @@ namespace WiresShadows
                 foreach (Renderer r in d.Renderers) DropVisuals.Add(r);
             Drops[it] = d;
             _dropChangedFrame = Time.frameCount;
+            if (!d.Mounted) MarkDropFaces(pos);
             return d;
         }
 
@@ -1437,7 +1446,21 @@ namespace WiresShadows
             }
             _dropChangedFrame = Time.frameCount;
             MarkDropFaces(d.CurrentPosition);
-            UnplaceDrop(d);
+            // A settled loose drop is in the static map. Its disappearance
+            // gets the same visible-face priority as picking up placed food,
+            // regardless of which network or Unity lifecycle callback removed it.
+            bool previous = s_removing;
+            s_removing |= d.Loose;
+            try
+            {
+                if (d.Loose)
+                    for (int i = Placements.Count - 1; i >= 0; i--)
+                        if (Placements[i].Root == null ||
+                            item != null && Placements[i].Root == item.transform)
+                            Placements.RemoveAt(i);
+                UnplaceDrop(d);
+            }
+            finally { s_removing = previous; }
             if (d.Renderers != null)
                 foreach (Renderer r in d.Renderers) DropVisuals.Remove(r);
             Drops.Remove(item);
@@ -1449,16 +1472,8 @@ namespace WiresShadows
             LostDrops.Clear();
             foreach (var pair in Drops)
                 if (pair.Key == null || !pair.Key.isActiveAndEnabled)
-                {
-                    DropCaster d = pair.Value;
-                    // The moving shadow cache notices the removed group immediately.
-                    _dropChangedFrame = Time.frameCount;
-                    MarkDropFaces(d.CurrentPosition);
-                    UnplaceDrop(d);
-                    foreach (Renderer r in d.Renderers) DropVisuals.Remove(r);
                     LostDrops.Add(pair.Key);
-                }
-            foreach (ItemDrop it in LostDrops) Drops.Remove(it);
+            foreach (ItemDrop it in LostDrops) DropRemoved(it);
             LostDrops.Clear();
         }
 
@@ -2608,7 +2623,8 @@ namespace WiresShadows
             // high-res data. Preserve it by transferring ownership, not clearing.
             _slots[nearSlot] = original;
             original.Slot = nearSlot;
-            original.Center = candidate.Center;
+            original.Center = candidate.CacheCenter;
+            original.CacheCenter = candidate.CacheCenter;
             original.RootPos = candidate.RootPos;
             original.RootRot = candidate.RootRot;
             original.NativeCacheRange = candidate.NativeCacheRange;
@@ -2924,8 +2940,7 @@ namespace WiresShadows
             {
                 Tracked t = _slots[s];
                 // Not rendered yet: an unmatchable position, so the shader skips it.
-                Vector3 published = t != null && t.Staged
-                    ? t.PublishedCenterBeforeStage : t != null ? t.Center : Vector3.zero;
+                Vector3 published = t != null ? t.CacheCenter : Vector3.zero;
                 _slotData[s] = t != null && t.Ready && t.Light != null
                     ? new Vector4(published.x, published.y, published.z, t.Fade)
                     : new Vector4(1e9f, 1e9f, 1e9f, 0f);
@@ -3280,6 +3295,7 @@ namespace WiresShadows
                 // Stand attachment/removal must be instant even if the
                 // stand is beyond the camera's normal detail distance.
                 if (faces == _dynFacesLast[sl] &&
+                    (draw & _pickupInvalidFaces[sl]) == 0 &&
                     Time.frameCount > Mathf.Max(_standChangedFrame, _dropChangedFrame) + 1 &&
                     (Time.frameCount + sl) % updateEvery != 0)
                     continue;
@@ -3529,6 +3545,7 @@ namespace WiresShadows
             // secondary camera) must never read stale cube indices. Flushing
             // before the main-camera check costs nothing when unchanged.
             UploadDynPhysical();
+            if (Plugin.UseShader.Value) PrepareReceiverProjection(cam);
             if (cam != Utils.GetMainCamera())
                 return;
             // Right before rendering, after anything (other mods too) has
@@ -4633,9 +4650,20 @@ namespace WiresShadows
         {
             Timing.Count(Timing.Part.SingleFace);
             Timing.Count(Timing.Part.DoorFaceDrawn);
+            // All six faces must share the same projection origin.
+            // A moved light needs a full map, not a patch of the old one.
+            if (!RestingPosition(t.Light).Equals(t.CacheCenter))
+            {
+                t.DoorFaces = 0;
+                t.DoorPrepared = false;
+                t.SizeOnly = false;
+                t.Dirty = true;
+                t.DirtyAt = Time.time;
+                return;
+            }
+            t.Center = t.CacheCenter;
             if (!t.DoorPrepared)
             {
-                t.Center = RestingPosition(t.Light);
                 t.RootPos = t.Light.transform.root.position;
                 t.RootRot = t.Light.transform.root.rotation;
                 FindCasters(t);
@@ -4844,7 +4872,6 @@ namespace WiresShadows
                 t.Face = 0;
                 t.Staged = t.Ready;
                 t.StagedNativeReady = false;
-                if (t.Staged) t.PublishedCenterBeforeStage = t.Center;
                 // Still sample the original/resting source. Flame wobble is
                 // permanently disabled, and vanilla brightness still flickers.
                 t.Center = RestingPosition(t.Light);
@@ -4898,7 +4925,7 @@ namespace WiresShadows
                 // as the moving maps draw a face (DrawMovingDirect), the same orientation
                 float range = Mathf.Max(1f, Range(t));
                 Matrix4x4 proj = GL.GetGPUProjectionMatrix(Matrix4x4.Scale(new Vector3(-1f, -1f, 1f)) * Matrix4x4.Perspective(90f, 1f, .05f, range), true);
-                _faceCb.SetViewProjectionMatrices(FaceViewBasis[t.Face] * Matrix4x4.Translate(-t.Center), proj);
+                _faceCb.SetViewProjectionMatrices(FaceViewBasis[t.Face], proj);
                 DrawDirect(_faceCb, t, range);
                 DrawUntaggedOnePass(_faceCb, t);
                 Timing.Stop(Timing.Part.FaceSetup, setupAt);

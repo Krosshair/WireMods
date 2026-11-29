@@ -279,6 +279,7 @@ namespace WiresShadows
             _mapTier[sl] = t.RenderTier;
             _mapCube[sl] = t.RenderCube;
             t.NativeCacheRange = t.RenderRange;
+            t.CacheCenter = t.Center;
             t.RenderCube = -1;
         }
 

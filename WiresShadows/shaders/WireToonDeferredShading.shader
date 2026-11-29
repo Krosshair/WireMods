@@ -39,6 +39,7 @@ Shader "Hidden/WireToonDeferredShading"
             #include "UnityCG.cginc"
             #include "UnityDeferredLibrary.cginc"
 
+            #define WIRE_EYE _WireReceiverEye.xyz
             #include "WireLightShared.cginc"
 
             // the falloff copy (frag), while the mod is taking it
@@ -112,7 +113,19 @@ Shader "Hidden/WireToonDeferredShading"
                 half4 gbuffer1 = tex2D(_CameraGBufferTexture1, uv);
                 half4 gbuffer2 = tex2D(_CameraGBufferTexture2, uv);
                 float3 normal = normalize(gbuffer2.rgb * 2 - 1);
-                return half4(WireShade(gbuffer0, gbuffer1, normal, wpos, lightDir, atten, _LightColor.rgb, slot, _LightPos.xyz), 1);
+                float3 cameraRelative = wpos - unity_CameraToWorld._m03_m13_m23;
+                #if (defined(POINT) || defined(POINT_COOKIE)) && !defined(SHADOWS_CUBE)
+                float raw = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, uv);
+                if (slot >= 0)
+                    cameraRelative = WireReconstructReceiver(uv, raw);
+                else
+                {
+                    float depth = Linear01Depth(raw);
+                    float3 viewPos = i.ray * (_ProjectionParams.z / i.ray.z) * depth;
+                    cameraRelative = mul((float3x3)unity_CameraToWorld, viewPos);
+                }
+                #endif
+                return half4(WireShade(gbuffer0, gbuffer1, normal, cameraRelative, lightDir, atten, _LightColor.rgb, slot, _LightPos.xyz), 1);
             }
 
             #ifdef UNITY_HDR_ON
