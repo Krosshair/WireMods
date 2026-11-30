@@ -131,15 +131,9 @@ namespace WiresAI
             Vector3 meThen = me + to.normalized * creep, tThen = tp + v * hit;
             float excess = Vector3.Distance(tThen, meThen) - t.GetRadius() - sh.m_aiAttackRange + b.JudgeErr * sh.m_aiAttackRange;
             if (excess > 0f) return;
-            // and facing it by then: it keeps turning through the wind-up, at the slowed rate the
-            // game gives attacks (m_speedFactorRotation, until the hit), so it only needs to be able
-            // to get there. Misjudged like the rest.
-            Vector3 aim = tThen - me; aim.y = 0f;
-            Vector3 fwd = h.transform.forward; fwd.y = 0f;
-            float off = Vector3.Angle(fwd, aim);
-            if (sh.m_aiInvertAngleCheck) off = 180f - off;
-            float turn = h.m_runTurnSpeed * (sh.m_attack != null ? sh.m_attack.m_speedFactorRotation : 0f) * hit;
-            if (off - turn + b.JudgeErr * sh.m_aiAttackMaxAngle > sh.m_aiAttackMaxAngle) return;
+            // and facing it already, as close as Valheim itself asks before an attack (the attack's own
+            // angle). Started facing further off, it spun round mid-swing and the hit landed anywhere.
+            if (!ai.IsLookingAt(tp, sh.m_aiAttackMaxAngle, sh.m_aiInvertAngleCheck)) return;
             NewJudgement(b, ph.Individual);
             DoAttackCall(ai, t, false);
         }
@@ -197,15 +191,18 @@ namespace WiresAI
         }
 
         // ---- Vanilla circling: flyers weave instead (above); on the ground (dim ones, wary postures,
-        // bosses early on) it gives way to a ready attack in reach ----
+        // bosses early on) it gives way to a ready attack in reach. Only circling its target: Valheim
+        // moves creatures round fire with the same call, and cancelling that left them standing still ----
         [HarmonyPatch(typeof(BaseAI), "RandomMovementArroundPoint")]
         private static class CircleGivesWay
         {
             private static bool Prefix(BaseAI __instance, float dt, Vector3 point, float distance, bool run)
             {
-                if (!(__instance is MonsterAI ai) || !Brains.TryGetValue(ai, out Behavior b) || b.Character == null) return true;
+                if (Instance == null || !Instance.Active || !(__instance is MonsterAI ai) ||
+                    !Brains.TryGetValue(ai, out Behavior b) || b.Character == null) return true;
                 if (_arcing > 0 && FlyerArc.Weave(__instance, ai, b, dt, point, distance, run)) return false;
-                if (b.Maneuver != Move.None || b.Character.IsFlying() ||
+                Character target = Target(ai);
+                if (target == null || point != target.transform.position || b.Maneuver != Move.None || b.Character.IsFlying() ||
                     !(ReadyAttack(ai, b, b.CirclePreTurn) is ItemDrop.ItemData w)) return true;
                 Ready(ai, b, w);
                 PauseTimer(ai) = 0f; // the circle is over; vanilla attacks next frame

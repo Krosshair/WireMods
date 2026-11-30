@@ -1,3 +1,8 @@
+## 0.3.4
+- Fixed: bears and other creatures that keep away from fire could stand still, neither moving nor attacking, when you held a torch within their reach.
+- Fixed: creatures could start an early swing facing away from you and spin round in the middle of it, trolls most visibly. They now swing early only when already facing you, so they do it less often when coming in at an angle.
+- Turning Wire's AI off now also stops creatures already around from cutting their circling short to attack.
+
 ## 0.3.3
 - Bodies are as big as the creature was: with its size from Wire's AI, its stars, and young ones (piglets and wolf cubs left full-grown bodies). Draugr and moose bodies were a bit too small even without stars.
 

@@ -25,7 +25,7 @@ Every creature is its own individual, the same one every time it loads (saved wi
 [*][b]Physicality:[/b] they size you up. A creature that can overpower you (bigger, hits harder, breaks through your block) stops dancing around and just presses in. They can't tell how strong your gear is though, so strong creatures stay confident even when you outclass them.
 [*][b]Openings:[/b] rolling, eating or drinking, whiffing a swing, or getting staggered can get punished. Clever ones learn within a fight: roll a lot and they wait it out, parry a lot and they start delaying their swings.
 [*][b]Pacing:[/b] no long pauses. They attack the moment they reach you, and always take a ready attack in reach over repositioning. Aggressive ones chain attacks, mixing them up. Attacks that land get used more, ones that miss or get parried less, and clever ones nearby learn from it. Only dim creatures circle around you the vanilla way; the rest face you or come back round to your front.
-[*][b]Judgement, like a player:[/b] they swing early while closing in when they reckon you'll be in reach (and in front of them) as the hit lands, close in first when you're backing off, and read which way you're turning. Their read can be wrong, more so for dim ones, so they can whiff.
+[*][b]Judgement, like a player:[/b] facing you, they swing early while closing in when they reckon you'll be in reach as the hit lands, close in first when you're backing off, and read which way you're turning. Their read can be wrong, more so for dim ones, so they can whiff.
 [*][b]Chargers[/b] back off to their run-up distance and charge again. [b]Flyers[/b] weave in front of you and dive; big ones like Moder make wide, slow passes.
 [/list]
 
