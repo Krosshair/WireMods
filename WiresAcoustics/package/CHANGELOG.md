@@ -1,3 +1,7 @@
+## 0.8.4
+
+* Fixed: raising the ground with the hoe or cultivator sounded muffled, as if it came from under the ground. It now plays from the new surface.
+
 ## 0.8.3
 
 * Changed mod icon. Actual mod is the same as 0.8.2.

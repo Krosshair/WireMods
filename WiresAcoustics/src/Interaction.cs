@@ -191,9 +191,11 @@ namespace WiresAcoustics
             }
 
             // After: the piece now standing there is what you acted on (its later sounds).
-            private static void Postfix(Player __instance, Vector3 pos)
+            private static void Postfix(Player __instance, Piece piece, Vector3 pos)
             {
                 if (!Mine(__instance)) return;
+                // raised ground: you touched the new surface, the marker's spot is now under it
+                if (TerrainAudio.RaisedTop(piece, s_touch.At, out Vector3 top)) Used(null, top);
                 int n = Physics.OverlapSphereNonAlloc(pos, .25f, Near, ~0, QueryTriggerInteraction.Ignore);
                 for (int i = 0; i < n; i++)
                 {

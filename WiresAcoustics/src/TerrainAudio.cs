@@ -37,8 +37,45 @@ namespace WiresAcoustics
             return y + .16f;
         }
 
+        // The piece you are placing: Player.PlacePiece plays its place effect at the build spot after
+        // the raise is applied, so that sound needs moving to the new surface too.
+        private static Piece s_placing;
+
+        [HarmonyPatch(typeof(Player), nameof(Player.PlacePiece))]
+        private static class Placing
+        {
+            private static void Prefix(Piece piece, out Piece __state)
+            {
+                __state = s_placing;
+                s_placing = piece;
+            }
+
+            private static void Finalizer(Piece __state)
+            {
+                s_placing = __state;
+            }
+        }
+
+        // The new surface above a spot where this piece raises the ground (false: it doesn't).
+        internal static bool RaisedTop(Piece piece, Vector3 at, out Vector3 top)
+        {
+            top = at;
+            TerrainOp op = piece != null ? piece.GetComponent<TerrainOp>() : null;
+            if (op == null || op.m_settings == null || !op.m_settings.m_raise ||
+                op.m_settings.m_raiseDelta <= 0f) return false;
+            bool measured = Heightmap.GetHeight(at, out float ground);
+            top.y = Mathf.Max(at.y, RaisedSurfaceHeight(at.y, op.m_settings.m_raiseDelta, measured, ground));
+            return true;
+        }
+
         internal static void Place(EffectList list, ref Vector3 at)
         {
+            if (s_placing != null && ReferenceEquals(list, s_placing.m_placeEffect) &&
+                RaisedTop(s_placing, at, out Vector3 top))
+            {
+                at = top;
+                return;
+            }
             TerrainOp op = s_current;
             if (op == null || op.m_settings == null ||
                 !ReferenceEquals(list, op.m_onPlacedEffect) ||
