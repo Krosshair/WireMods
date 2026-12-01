@@ -1,3 +1,6 @@
+## 0.1.4
+- Improved: at 100% render scale (DLAA and the like) the upscaler now works on the scene before bloom, depth of field, tonemapping and grain, where upscalers expect it, instead of on the finished picture. Less shimmer and temporal blur.
+
 ## 0.1.3
 - Fixed: the mod reported itself as 0.1.0 in the log and in config managers.
 - Performance: the depth and motion textures are looked up by ID instead of by name every frame.

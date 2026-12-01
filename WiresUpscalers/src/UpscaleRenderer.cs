@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using HarmonyLib;
 using UnityEngine;
 using UnityEngine.PostProcessing;
 using UnityEngine.UI;
@@ -106,7 +107,63 @@ namespace WiresUpscalers
             _reset = true;
         }
 
+        // At native size (DLAA) the upscaler runs where the game's own anti-aliasing would: first thing in
+        // the post-processing, on the scene's light before bloom, depth of field, tonemapping and grain.
+        // Upscalers want that picture, not the finished one. Below 100% render scale the game's picture
+        // goes through a stretch buffer and everything after the post-processing is part of it, so
+        // that stays the late path.
+        private static readonly System.Action<PostProcessingBehaviour, RenderTexture, RenderTexture> PostImage =
+            (System.Action<PostProcessingBehaviour, RenderTexture, RenderTexture>)System.Delegate.CreateDelegate(
+                typeof(System.Action<PostProcessingBehaviour, RenderTexture, RenderTexture>),
+                AccessTools.Method(typeof(PostProcessingBehaviour), "OnRenderImage"));
+        private bool _early, _inside;
+
+        private bool TryEarly(PostProcessingBehaviour post, RenderTexture source, RenderTexture destination)
+        {
+            if (_inside || !Active || source == null || _cam.targetTexture != null ||
+                source.width != Screen.width || source.height != Screen.height) return false;
+            RenderTexture up = Upscale(source);
+            if (up == null) return false;
+            _early = true;
+            _inside = true;
+            try { PostImage(post, up, destination); }
+            finally { _inside = false; }
+            return true;
+        }
+
+        [HarmonyPatch(typeof(PostProcessingBehaviour), "OnRenderImage")]
+        private static class EarlyPass
+        {
+            private static bool Prefix(PostProcessingBehaviour __instance, RenderTexture source, RenderTexture destination)
+            {
+                foreach (UpscaleRenderer r in All)
+                    if (r != null && r._post == __instance) return !r.TryEarly(__instance, source, destination);
+                return true;
+            }
+        }
+
         private void OnRenderImage(RenderTexture source, RenderTexture destination)
+        {
+            if (_early)
+            {
+                // already done before the post-processing; this is its finished picture
+                _early = false;
+                Graphics.Blit(source, destination);
+                return;
+            }
+            RenderTexture up = Upscale(source);
+            if (up == null) Graphics.Blit(source, destination);
+            else if (_cam.targetTexture != null)
+            {
+                // scaled rendering: the game stretches its target onto the screen; ours goes there instead
+                Show();
+                Graphics.Blit(source, destination);
+            }
+            else Graphics.Blit(up, destination);
+        }
+
+        // The upscaled picture of this frame's source, or null when not upscaling.
+        private RenderTexture Upscale(RenderTexture source)
         {
             Upscaler u = Plugin.Current;
             if (u != _last) { _last = u; _reset = true; }
@@ -115,8 +172,7 @@ namespace WiresUpscalers
             if (!Active || source == null || depth == null || motion == null)
             {
                 Restore();
-                Graphics.Blit(source, destination);
-                return;
+                return null;
             }
             Ensure(source.width, source.height);
             Graphics.Blit(source, _color);
@@ -153,13 +209,7 @@ namespace WiresUpscalers
                 _post.profile.antialiasing.enabled = false;
                 _aaOff = true;
             }
-            if (_cam.targetTexture != null)
-            {
-                // scaled rendering: the game stretches its target onto the screen; ours goes there instead
-                Show();
-                Graphics.Blit(source, destination);
-            }
-            else Graphics.Blit(_output, destination);
+            return _output;
         }
 
         private void Show()

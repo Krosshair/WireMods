@@ -13,7 +13,7 @@ namespace WiresUpscalers
     [BepInPlugin("wire.valheim.upscalers", "Wire's Upscalers", Version)]
     public sealed class Plugin : BaseUnityPlugin
     {
-        public const string Version = "0.1.3";
+        public const string Version = "0.1.4";
         internal static Plugin Instance;
         internal static ConfigEntry<int> UpscalerConfig, DlssModel;
         internal static ConfigEntry<float> Sharpness;
