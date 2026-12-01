@@ -1,8 +1,9 @@
 // Cached shadow maps, drawn straight from each light's own casters (ShadowCache.DrawDirect and
-// DrawUntaggedOnePass, no camera): the surfaces facing the light into red, the ones facing away into
-// green, each keeping the nearest (min blending, no depth buffer: a distance is its own depth).
-// Combine pass 4 takes the midpoint from there. Same near-plane cut, collider proxies and cut-out
-// holes as before.
+// DrawUntaggedOnePass, no camera): the distance to the nearest surface, the geometry as it is (min
+// blending, no depth buffer: a distance is its own depth). As FINAL FANTASY XVI's oriented depth
+// bias has it (S. Fatnassi, 2023, section 4.2): no constant bias, a slope bias here (Biased, for the
+// filter's reach) and 2 mm in the lighting (WireFiltered). Combine pass 4 copies the face into the depth map.
+// Full floats: half floats step 2 mm at 2 m and 8 mm at 8 m.
 Shader "Hidden/WireShadowFrontBack"
 {
     CGINCLUDE
@@ -23,26 +24,19 @@ Shader "Hidden/WireShadowFrontBack"
             discard;
         return d;
     }
-    float _WireMapRes; // the map's face size (ShadowCache, per render)
     struct appdata { float4 vertex : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; UNITY_VERTEX_INPUT_INSTANCE_ID };
-    struct v2f { float4 pos : SV_POSITION; float3 world : TEXCOORD0; float2 uv : TEXCOORD1; float3 normal : TEXCOORD2; };
+    struct v2f { float4 pos : SV_POSITION; float3 world : TEXCOORD0; float2 uv : TEXCOORD1; float3 normal : TEXCOORD2; float viewZ : TEXCOORD3; };
     v2f vert(appdata v)
     {
         UNITY_SETUP_INSTANCE_ID(v);
         v2f o;
-        // Each caster pulled in along its normals by one map texel (Unity's own shadow normal bias):
-        // an edge sticking past a piece it overlaps (snapped beams crossing) shrinks away instead of
-        // shading it. Whole pieces still cast.
         precise float3 modelToLight = unity_ObjectToWorld._m03_m13_m23 - _WireLightCenter;
         precise float3 world = mul((float3x3)unity_ObjectToWorld, v.vertex.xyz) + modelToLight;
-        // never less than the 1 cm the lighting allows (as its receiver offset, WireCachedShadow)
-        float texel = max(2.0 * length(world) / max(_WireMapRes, 1.0), 0.01);
-        float3 n = UnityObjectToWorldNormal(v.normal);
-        world -= n * (texel * rsqrt(max(dot(n, n), 1e-8))); // a mesh without normals stays as it is
         o.pos = mul(UNITY_MATRIX_P, float4(mul((float3x3)UNITY_MATRIX_V, world), 1.0));
         o.world = world;
+        o.viewZ = abs(mul((float3x3)UNITY_MATRIX_V, world).z); // depth along the face's axis
         o.uv = TRANSFORM_TEX(v.uv, _MainTex);
-        o.normal = n;
+        o.normal = UnityObjectToWorldNormal(v.normal);
         return o;
     }
     // Whether this surface faces the light. Told by the triangle itself (turned outward by the
@@ -60,54 +54,64 @@ Shader "Hidden/WireShadowFrontBack"
         if (_WireClip > 0.5 || _Cutoff > 0.001)
             clip(tex2D(_MainTex, i.uv).a - max(_Cutoff, 0.01));
     }
-    float4 fragSheet(v2f i) : SV_Target
+    // The slope bias for a map read 1.5 texels round a point (WireFiltered), stored as a distance:
+    // the surface moves back by what 1 / viewZ changes over that reach (as Direct3D's slope-scaled
+    // depth bias counts it, depth being linear in 1 / viewZ), plus what the ray itself grows by, since
+    // a ray further from the face's axis is longer to the same depth. Asked for first, before
+    // anything is discarded.
+    float Biased(v2f i, float dist)
     {
-        Holes(i);
-        float d = WireDist(i.world);
-        return float4(d, d, 0, 0);
+        float inv = 1 / i.viewZ;
+        float len = length(i.world) / i.viewZ;
+        float slope = 1.5 * (abs(ddx(inv)) + abs(ddy(inv)));
+        float longer = 1.5 * i.viewZ * (abs(ddx(len)) + abs(ddy(len)));
+        // never past the empty map's 60000, however edge on
+        return min(dist / max(1 - slope * i.viewZ, 1e-4) + longer, 60000);
     }
-    float4 fragBoth(v2f i) : SV_Target
+    float4 fragSurface(v2f i) : SV_Target
     {
+        float dist = Biased(i, length(i.world));
         Holes(i);
-        float d = WireDist(i.world);
-        return FacesLight(i) ? float4(d, 60000, 0, 0) : float4(60000, d, 0, 0);
+        WireDist(i.world); // the near cut
+        return dist;
     }
     float4 fragBack(v2f i) : SV_Target
     {
-        float d = WireDist(i.world);
+        float dist = Biased(i, length(i.world));
+        WireDist(i.world);
         if (FacesLight(i)) discard;
-        return float4(60000, d, 0, 0);
+        return dist;
     }
     ENDCG
 
     SubShader
     {
-        // 0: two-sided sheets (a banner) count from both sides, both channels.
+        // 0: two-sided sheets (a banner).
         Pass
         {
-            Cull Off ZTest Always ZWrite Off ColorMask RG
+            Cull Off ZTest Always ZWrite Off ColorMask R
             BlendOp Min Blend One One
             CGPROGRAM
             #pragma vertex vert
-            #pragma fragment fragSheet
+            #pragma fragment fragSurface
             #pragma multi_compile_instancing
             ENDCG
         }
-        // 1: models: facing the light -> red, facing away -> green
+        // 1: models.
         Pass
         {
-            Cull Off ZTest Always ZWrite Off ColorMask RG
+            Cull Off ZTest Always ZWrite Off ColorMask R
             BlendOp Min Blend One One
             CGPROGRAM
             #pragma vertex vert
-            #pragma fragment fragBoth
+            #pragma fragment fragSurface
             #pragma multi_compile_instancing
             ENDCG
         }
-        // 2: colliders: only as backs -> green
+        // 2: colliders: only as backs.
         Pass
         {
-            Cull Off ZTest Always ZWrite Off ColorMask G
+            Cull Off ZTest Always ZWrite Off ColorMask R
             BlendOp Min Blend One One
             CGPROGRAM
             #pragma vertex vert

@@ -117,8 +117,8 @@ Shader "Hidden/WireShadowCombine"
             }
             ENDCG
         }
-        // Pass 4: as pass 3, front and back from the one-render face (WireShadowFrontBack:
-        // red front, green back).
+        // Pass 4: the one-render face (WireShadowFrontBack: the nearest surface's distance)
+        // copied into the native comparison depth.
         Pass
         {
             ZTest Always ZWrite On Cull Off ColorMask 0
@@ -127,7 +127,7 @@ Shader "Hidden/WireShadowCombine"
             #pragma fragment frag
             #pragma target 4.5
             #include "UnityCG.cginc"
-            Texture2D<float2> _WireFrontBack;
+            Texture2D<float> _WireFrontBack;
             float _WireNativeInvRange;
             float4 vert(uint id : SV_VertexID) : SV_POSITION
             {
@@ -136,14 +136,53 @@ Shader "Hidden/WireShadowCombine"
             }
             float frag(float4 pos : SV_POSITION) : SV_Depth
             {
-                float2 fb = _WireFrontBack.Load(int3(pos.xy, 0));
-                float d = fb.y < fb.x ? fb.y : min(0.5 * (fb.x + fb.y), fb.x + 0.35);
+                float d = _WireFrontBack.Load(int3(pos.xy, 0));
                 float depth01 = saturate(d * _WireNativeInvRange);
                 #if defined(UNITY_REVERSED_Z)
                     return 1.0 - depth01;
                 #else
                     return depth01;
                 #endif
+            }
+            ENDCG
+        }
+        // Pass 5: pieces and rocks drawn by their own material's shadow pass (ShadowCache,
+        // DrawRippled): their depth along the face's axis turned into a distance from the light, and
+        // put into the one-render face where nearer.
+        Pass
+        {
+            ZTest Always ZWrite Off Cull Off ColorMask R
+            BlendOp Min Blend One One
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 4.5
+            #include "UnityCG.cginc"
+            Texture2D<float> _WireRippleDepth;
+            float4 _WireRippleParams; // the face projection's m23 and m22, the face size
+            float _WireNearCut;
+            float4 vert(uint id : SV_VertexID) : SV_POSITION
+            {
+                float2 p = float2((id << 1) & 2, id & 2);
+                return float4(p * 2 - 1, 0, 1);
+            }
+            float frag(float4 pos : SV_POSITION) : SV_Target
+            {
+                float d = _WireRippleDepth.Load(int3(pos.xy, 0));
+                #if defined(UNITY_REVERSED_Z)
+                    if (d <= 0) discard;
+                #else
+                    if (d >= 1) discard;
+                #endif
+                float viewZ = _WireRippleParams.x / (d + _WireRippleParams.y);
+                // a 90 degree face: the pixel's place on it (-1..1) is how far its ray leans off the axis
+                float2 lean = pos.xy / _WireRippleParams.z * 2 - 1;
+                float dist = viewZ * sqrt(1 + dot(lean, lean));
+                if (dist < _WireNearCut) discard;
+                // The card gave the depth its slope bias (DrawRippledInto); the ray also grows toward the
+                // face's edges (as Biased in WireShadowFrontBack), worked out here, a texel being 2 / size.
+                float longer = 1.5 * viewZ * (abs(lean.x) + abs(lean.y)) / sqrt(1 + dot(lean, lean)) * 2 / _WireRippleParams.z;
+                return dist + longer;
             }
             ENDCG
         }

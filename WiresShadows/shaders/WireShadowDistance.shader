@@ -33,7 +33,7 @@ Shader "Hidden/WireShadowDistance"
         return _WireTier3.SampleCmpLevelZero(sampler_linear_clamp_compare, c, compare);
     }
 
-    // the same test as a receiver's (WireTierStatic): lit by this light past its walls?
+    // four taps with 1 cm to spare: lit by this light past its walls?
     void WireCountFor(float3 world, float countIndex, float countSlot)
     {
         if (countIndex < 0.5) return;
@@ -59,23 +59,28 @@ Shader "Hidden/WireShadowDistance"
     void WireCount(float3 world) { }
     #endif
 
-    float4 WireFrontBackAt(float3 world, float3 normal, float3 center)
+    // A moving map holds the distance to the nearest surface, with the same slope bias as the cached
+    // maps (Biased in WireShadowFrontBack: for a map read 1.5 texels round a point). The depth along
+    // the face's axis is the largest part of the way from the light. Asked for before anything is
+    // discarded.
+    float WireMovingDist(float3 world, float3 center)
     {
         float3 d = world - center;
+        float3 a = abs(d);
+        float viewZ = max(max(a.x, a.y), a.z);
+        float inv = 1 / viewZ;
         float dist = length(d);
-        bool front = dot(normal, d) < 0;
-        return front ? float4(dist, 60000, 0, 0) : float4(60000, dist, 0, 0);
+        float len = dist / viewZ;
+        float slope = 1.5 * (abs(ddx(inv)) + abs(ddy(inv)));
+        float longer = 1.5 * viewZ * (abs(ddx(len)) + abs(ddy(len)));
+        return min(dist / max(1 - slope * viewZ, 1e-4) + longer, 60000);
     }
 
-    float4 WireFrontBack(float3 world, float3 normal)
+    float4 WireNearest(float3 world)
     {
+        float dist = WireMovingDist(world, _WireLightCenter);
         WireCount(world);
-        float3 d = world - _WireLightCenter;
-        float dist = length(d);
-        // Facing from the geometry, not the rasteriser: cube faces are drawn
-        // with flipped projections, which flips the winding.
-        bool front = dot(normal, d) < 0;
-        return front ? float4(dist, 60000, 0, 0) : float4(60000, dist, 0, 0);
+        return float4(dist, 0, 0, 0);
     }
     ENDCG
 
@@ -91,9 +96,14 @@ Shader "Hidden/WireShadowDistance"
             #pragma vertex vert
             #pragma fragment frag
             #pragma multi_compile_instancing
+            #pragma multi_compile_local _ WIRE_CUT
             #pragma target 4.5
-            struct appdata { float4 vertex : POSITION; float3 normal : NORMAL; UNITY_VERTEX_INPUT_INSTANCE_ID };
-            struct v2f { float4 pos : SV_POSITION; float3 world : TEXCOORD0; float3 normal : TEXCOORD1; };
+            // WIRE_CUT: an item's cut-out part keeps its holes (a material of its own, ShadowCache.ItemDraw)
+            sampler2D _MainTex;
+            float4 _MainTex_ST;
+            float _Cutoff;
+            struct appdata { float4 vertex : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; UNITY_VERTEX_INPUT_INSTANCE_ID };
+            struct v2f { float4 pos : SV_POSITION; float3 world : TEXCOORD0; float3 normal : TEXCOORD1; float2 uv : TEXCOORD2; };
             v2f vert(appdata v)
             {
                 UNITY_SETUP_INSTANCE_ID(v);
@@ -101,9 +111,17 @@ Shader "Hidden/WireShadowDistance"
                 o.pos = UnityObjectToClipPos(v.vertex);
                 o.world = mul(unity_ObjectToWorld, v.vertex).xyz;
                 o.normal = UnityObjectToWorldNormal(v.normal);
+                o.uv = TRANSFORM_TEX(v.uv, _MainTex);
                 return o;
             }
-            float4 frag(v2f i) : SV_Target { return WireFrontBack(i.world, i.normal); }
+            float4 frag(v2f i) : SV_Target
+            {
+                float4 r = WireNearest(i.world);
+                #ifdef WIRE_CUT
+                clip(tex2D(_MainTex, i.uv).a - max(_Cutoff, 0.01));
+                #endif
+                return r;
+            }
             ENDCG
         }
         // Fast path for nearest-depth shadows: the minimum of front/back
@@ -149,19 +167,24 @@ Shader "Hidden/WireShadowDistance"
             #pragma vertex vertGS
             #pragma geometry geomGS
             #pragma fragment fragGS
+            #pragma multi_compile_local _ WIRE_CUT
             #pragma target 5.0
             #pragma require geometry
+            sampler2D _MainTex;
+            float4 _MainTex_ST;
+            float _Cutoff;
             float4x4 _WireFaceVP[6];
             float _WireFaceMask;
             float _WireSliceBase;
-            struct gsIn { float4 vertex : POSITION; float3 normal : NORMAL; };
-            struct v2g { float3 world : TEXCOORD0; float3 normal : TEXCOORD1; };
-            struct g2f { float4 pos : SV_POSITION; float3 world : TEXCOORD0; float3 normal : TEXCOORD1; uint slice : SV_RenderTargetArrayIndex; };
+            struct gsIn { float4 vertex : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; };
+            struct v2g { float3 world : TEXCOORD0; float3 normal : TEXCOORD1; float2 uv : TEXCOORD2; };
+            struct g2f { float4 pos : SV_POSITION; float3 world : TEXCOORD0; float3 normal : TEXCOORD1; float2 uv : TEXCOORD2; uint slice : SV_RenderTargetArrayIndex; };
             v2g vertGS(gsIn v)
             {
                 v2g o;
                 o.world = mul(unity_ObjectToWorld, v.vertex).xyz;
                 o.normal = UnityObjectToWorldNormal(v.normal);
+                o.uv = TRANSFORM_TEX(v.uv, _MainTex);
                 return o;
             }
             [maxvertexcount(18)]
@@ -181,13 +204,20 @@ Shader "Hidden/WireShadowDistance"
                         continue;
                     g2f o;
                     o.slice = (uint)(_WireSliceBase + 0.5) + f;
-                    o.pos = c0; o.world = p[0].world; o.normal = p[0].normal; stream.Append(o);
-                    o.pos = c1; o.world = p[1].world; o.normal = p[1].normal; stream.Append(o);
-                    o.pos = c2; o.world = p[2].world; o.normal = p[2].normal; stream.Append(o);
+                    o.pos = c0; o.world = p[0].world; o.normal = p[0].normal; o.uv = p[0].uv; stream.Append(o);
+                    o.pos = c1; o.world = p[1].world; o.normal = p[1].normal; o.uv = p[1].uv; stream.Append(o);
+                    o.pos = c2; o.world = p[2].world; o.normal = p[2].normal; o.uv = p[2].uv; stream.Append(o);
                     stream.RestartStrip();
                 }
             }
-            float4 fragGS(g2f i) : SV_Target { return WireFrontBack(i.world, i.normal); }
+            float4 fragGS(g2f i) : SV_Target
+            {
+                float4 r = WireNearest(i.world);
+                #ifdef WIRE_CUT
+                clip(tex2D(_MainTex, i.uv).a - max(_Cutoff, 0.01));
+                #endif
+                return r;
+            }
             ENDCG
         }
         // Moving shadows of every light this frame in one draw per object (ShadowCache, the batch):
@@ -204,17 +234,22 @@ Shader "Hidden/WireShadowDistance"
             #pragma vertex vertB
             #pragma geometry geomB
             #pragma fragment fragB
+            #pragma multi_compile_local _ WIRE_CUT
             #pragma target 5.0
             #pragma require geometry
+            sampler2D _MainTex;
+            float4 _MainTex_ST;
+            float _Cutoff;
             struct Entry { float4x4 vp; float4 center; float4 extra; }; // center.w: slot; extra.x: count index, .y: light slot
             StructuredBuffer<Entry> _WireEntries;
             float _WireEntryStart, _WireEntryCount;
-            struct bIn { float4 vertex : POSITION; float3 normal : NORMAL; };
-            struct v2gB { float3 world : TEXCOORD0; float3 normal : TEXCOORD1; };
+            struct bIn { float4 vertex : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; };
+            struct v2gB { float3 world : TEXCOORD0; float3 normal : TEXCOORD1; float2 uv : TEXCOORD4; };
             struct g2fB
             {
                 float4 pos : SV_POSITION; float3 world : TEXCOORD0; float3 normal : TEXCOORD1;
                 nointerpolation float3 center : TEXCOORD2; nointerpolation float2 count : TEXCOORD3;
+                float2 uv : TEXCOORD4;
                 uint slice : SV_RenderTargetArrayIndex;
             };
             v2gB vertB(bIn v)
@@ -222,6 +257,7 @@ Shader "Hidden/WireShadowDistance"
                 v2gB o;
                 o.world = mul(unity_ObjectToWorld, v.vertex).xyz;
                 o.normal = UnityObjectToWorldNormal(v.normal);
+                o.uv = TRANSFORM_TEX(v.uv, _MainTex);
                 return o;
             }
             [maxvertexcount(18)]
@@ -240,24 +276,26 @@ Shader "Hidden/WireShadowDistance"
                     g2fB o;
                     o.slice = (uint)(en.center.w + 0.5);
                     o.center = en.center.xyz; o.count = en.extra.xy;
-                    o.pos = c0; o.world = p[0].world; o.normal = p[0].normal; stream.Append(o);
-                    o.pos = c1; o.world = p[1].world; o.normal = p[1].normal; stream.Append(o);
-                    o.pos = c2; o.world = p[2].world; o.normal = p[2].normal; stream.Append(o);
+                    o.pos = c0; o.world = p[0].world; o.normal = p[0].normal; o.uv = p[0].uv; stream.Append(o);
+                    o.pos = c1; o.world = p[1].world; o.normal = p[1].normal; o.uv = p[1].uv; stream.Append(o);
+                    o.pos = c2; o.world = p[2].world; o.normal = p[2].normal; o.uv = p[2].uv; stream.Append(o);
                     stream.RestartStrip();
                 }
             }
             float4 fragB(g2fB i) : SV_Target
             {
+                float dist = WireMovingDist(i.world, i.center.xyz);
+                #ifdef WIRE_CUT
+                clip(tex2D(_MainTex, i.uv).a - max(_Cutoff, 0.01));
+                #endif
                 WireCountFor(i.world, i.count.x, i.count.y);
-                return WireFrontBackAt(i.world, i.normal, i.center.xyz);
+                return float4(dist, 0, 0, 0);
             }
             ENDCG
         }
         // Particles (a broken piece's dust and chips, a fire's sparks): flat sprites, cut out by
         // their texture's alpha times their own fade (vertex colour), at the material's cutoff
-        // (0 for a solid one: whole). A sprite has no inside and no back, so it
-        // writes its distance as both its front and its back (as the cached maps' two-sided
-        // sheets): the midpoint is the sprite itself.
+        // (0 for a solid one: whole).
         Pass
         {
             Name "WIRESHEET"
@@ -283,9 +321,9 @@ Shader "Hidden/WireShadowDistance"
             }
             float4 fragSheet(sheetOut i) : SV_Target
             {
+                float dist = WireMovingDist(i.world, _WireLightCenter);
                 clip(tex2D(_MainTex, i.uv).a * i.alpha - _WireSheetCut);
-                float dist = length(i.world - _WireLightCenter);
-                return float4(dist, dist, 0, 0);
+                return float4(dist, 0, 0, 0);
             }
             ENDCG
         }
@@ -343,9 +381,9 @@ Shader "Hidden/WireShadowDistance"
             }
             float4 fragSheetGS(sg2f i) : SV_Target
             {
+                float dist = WireMovingDist(i.world, _WireLightCenter);
                 clip(tex2D(_MainTex, i.uv).a * i.alpha - _WireSheetCut);
-                float dist = length(i.world - _WireLightCenter);
-                return float4(dist, dist, 0, 0);
+                return float4(dist, 0, 0, 0);
             }
             ENDCG
         }
@@ -380,8 +418,10 @@ Shader "Hidden/WireShadowDistance"
             }
             float4 frag(v2f i) : SV_Target
             {
+                float dist = WireMovingDist(i.world, _WireLightCenter);
                 clip(tex2D(_MainTex, i.uv).a - max(_Cutoff, 0.01));
-                return WireFrontBack(i.world, i.normal);
+                WireCount(i.world);
+                return float4(dist, 0, 0, 0);
             }
             ENDCG
         }

@@ -154,7 +154,7 @@ namespace WiresShadows
             if (System.Diagnostics.Stopwatch.GetTimestamp() > s_prepUntil) return false; // this frame's share used up
             if (!Step(pr, s_prepUntil)) return false;
             s_preps.Remove(t);
-            End(pr, t, false);
+            End(pr, t);
             return true;
         }
 

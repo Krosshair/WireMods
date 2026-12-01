@@ -25,6 +25,32 @@ float3 WireReconstructReceiver(float2 uv, float rawDepth)
     return h.xyz / h.w;
 }
 
+// Which way the surface at a pixel really faces (the triangle, not the normal map), from the depth
+// buffer. On each screen axis the neighbour whose depth is nearer this pixel's is used, so an edge
+// against something else doesn't tilt it. p: the pixel's camera-relative position; px: one pixel
+// in uv; side: the raw depths left, right, below and above.
+float3 WireFaceNormal(float2 uv, float2 px, float rawDepth, float3 p, float4 side)
+{
+    float4 gap = abs(side - rawDepth);
+    // past the screen's edge there is no neighbour
+    if (uv.x - px.x < 0) gap.x = 2;
+    if (uv.x + px.x > 1) gap.y = 2;
+    if (uv.y - px.y < 0) gap.z = 2;
+    if (uv.y + px.y > 1) gap.w = 2;
+    float sx = gap.x < gap.y ? -1 : 1, sy = gap.z < gap.w ? -1 : 1;
+    float3 dx = (WireReconstructReceiver(uv + float2(sx * px.x, 0), sx < 0 ? side.x : side.y) - p) * sx;
+    float3 dy = (WireReconstructReceiver(uv + float2(0, sy * px.y), sy < 0 ? side.z : side.w) - p) * sy;
+    float3 n = cross(dx, dy);
+    n *= rsqrt(max(dot(n, n), 1e-30));
+    return dot(n, p) > 0 ? -n : n; // a visible surface faces the camera
+}
+// The four neighbours' raw depths for it, for an includer with _CameraDepthTexture.
+#define WIRE_SIDE_DEPTHS(uv, px) float4( \
+    SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4((uv) - float2((px).x, 0), 0, 0)), \
+    SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4((uv) + float2((px).x, 0), 0, 0)), \
+    SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4((uv) - float2(0, (px).y), 0, 0)), \
+    SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4((uv) + float2(0, (px).y), 0, 0)))
+
 sampler2D _CameraGBufferTexture0;
 sampler2D _CameraGBufferTexture1;
 sampler2D _CameraGBufferTexture2;
@@ -41,7 +67,7 @@ SamplerComparisonState sampler_linear_clamp_compare;
 float _WireNativeInvRanges[96];
 // Sized maps (the mod's Tiers): each light's cached map sits in one of four pools, by
 // the size it needs on screen (full, half, quarter, eighth); slot ->
-// pool and cube. Four comparison taps spaced by the local shadow texel.
+// pool and cube.
 float _WireMapTier[96];
 float _WireMapCube[96];
 float4 _WireTierRes;
@@ -50,29 +76,66 @@ TextureCubeArray<float> _WireTier1;
 TextureCubeArray<float> _WireTier2;
 TextureCubeArray<float> _WireTier3;
 
+// Logical shadow-light slot -> physical moving cube index.
+float _WireDynPhysicalSlot[96];
+// Comparison-depth projection for only refreshed moving-caster
+// faces. The cubemap's untouched faces remain cached indefinitely.
+TextureCubeArray<float> _WireNativeMovingNearMaps;
+TextureCubeArray<float> _WireNativeMovingFarMaps;
+float _WireNativeMovingActive[96];
+float _WireNativeMovingInvRanges[96];
+
+// Maps 0 to 3: the cached sizes; 4 and 5: the near and distant moving maps.
 float WireTierTap(int tier, float3 d, float cube, float compare)
 {
     float4 c = float4(d, cube);
     if (tier == 0) return _WireTier0.SampleCmpLevelZero(sampler_linear_clamp_compare, c, compare);
     if (tier == 1) return _WireTier1.SampleCmpLevelZero(sampler_linear_clamp_compare, c, compare);
     if (tier == 2) return _WireTier2.SampleCmpLevelZero(sampler_linear_clamp_compare, c, compare);
-    return _WireTier3.SampleCmpLevelZero(sampler_linear_clamp_compare, c, compare);
+    if (tier == 3) return _WireTier3.SampleCmpLevelZero(sampler_linear_clamp_compare, c, compare);
+    if (tier == 4) return _WireNativeMovingNearMaps.SampleCmpLevelZero(sampler_linear_clamp_compare, c, compare);
+    return _WireNativeMovingFarMaps.SampleCmpLevelZero(sampler_linear_clamp_compare, c, compare);
 }
 
-float WireTierStatic(float3 direction, float receiverDepthMeters, int slot)
+// One shadow map read: four comparisons half a texel out each way (each four texels, bilinear),
+// together a 3 x 3 texel tent that reaches 1.5 texels. All against the point's own distance; the
+// slope bias that needs is in the maps (WireShadowFrontBack, WireShadowDistance, DrawRippled).
+// First the point is moved off its surface along the smooth normal, one texel times the sine of the
+// light's angle from it: nothing head on, a whole texel where the light only grazes, where a texel
+// stretches over centimetres of surface and neighbouring facets shaded each other in stripes. The
+// smooth normal doesn't jump at a facet's edge (the facet's own left hard slivers).
+// Then FINAL FANTASY XVI's oriented depth bias (S. Fatnassi, 2023, section 4.2, listing 7): 2 mm
+// toward the light when the surface faces it, away when it doesn't, in depth along the cube face's
+// axis.
+float WireFiltered(int map, float cube, float res, float invRange, float3 v, float3 normal, float3 faceNormal)
 {
-    int tier = (int)_WireMapTier[slot];
-    float cube = _WireMapCube[slot];
-    float z = receiverDepthMeters / _WireTierRes[tier];
-    float compare = saturate((receiverDepthMeters - 0.01) * _WireNativeInvRanges[slot]);
+    float3 a = abs(v);
+    float m = max(max(a.x, a.y), a.z);
+    float facing = dot(normal, v) / length(v); // v runs from the light to the point
+    // a texel is 2 / res of the distance along the face's axis
+    v += (facing < 0 ? normal : -normal) * (2 * m / res * sqrt(saturate(1 - facing * facing)));
+    a = abs(v);
+    m = max(max(a.x, a.y), a.z);
+    float3 onFace = v / m, u, w;
+    if (a.x >= m) { u = float3(0, 1, 0); w = float3(0, 0, 1); }
+    else if (a.y >= m) { u = float3(1, 0, 0); w = float3(0, 0, 1); }
+    else { u = float3(1, 0, 0); w = float3(0, 1, 0); }
+    float bias = dot(faceNormal, v) < 0 ? -0.002 : 0.002;
+    // onFace is 1 long along its face's axis: length(v) / m is what 2 mm of face depth is along the ray
+    float compare = saturate((length(v) + bias * length(v) / m) * invRange);
     #if defined(UNITY_REVERSED_Z)
         compare = 1.0 - compare;
     #endif
-    return 0.25 * (
-        WireTierTap(tier, direction + float3( z,  z,  z), cube, compare) +
-        WireTierTap(tier, direction + float3(-z, -z,  z), cube, compare) +
-        WireTierTap(tier, direction + float3(-z,  z, -z), cube, compare) +
-        WireTierTap(tier, direction + float3( z, -z, -z), cube, compare));
+    u /= res;
+    w /= res; // half a texel
+    return 0.25 * (WireTierTap(map, onFace + u + w, cube, compare) + WireTierTap(map, onFace - u + w, cube, compare) +
+                   WireTierTap(map, onFace + u - w, cube, compare) + WireTierTap(map, onFace - u - w, cube, compare));
+}
+
+float WireTierStatic(float3 v, float3 normal, float3 faceNormal, int slot)
+{
+    int tier = (int)_WireMapTier[slot];
+    return WireFiltered(tier, _WireMapCube[slot], _WireTierRes[tier], _WireNativeInvRanges[slot], v, normal, faceNormal);
 }
 
 // Moving casters: a depth map per slot (one of a pool, _WireDynPhysicalSlot), near or
@@ -94,41 +157,6 @@ uint WireFacesNear(float3 v, float e)
     if (a.z + e >= m) bits |= (v.z + e > 0 ? 16u : 0u) | (v.z - e < 0 ? 32u : 0u);
     return bits;
 }
-// Logical shadow-light slot -> physical moving cube index.
-float _WireDynPhysicalSlot[96];
-// Comparison-depth projection for only refreshed moving-caster
-// faces. The cubemap's untouched faces remain cached indefinitely.
-TextureCubeArray<float> _WireNativeMovingNearMaps;
-TextureCubeArray<float> _WireNativeMovingFarMaps;
-float _WireNativeMovingActive[96];
-float _WireNativeMovingInvRanges[96];
-
-float WireMovingNativeDepth(float3 direction, float dist, int slot, bool isNear, float bias)
-{
-    float compare = saturate((dist - bias) * _WireNativeMovingInvRanges[slot]);
-    #if defined(UNITY_REVERSED_Z)
-        compare = 1.0 - compare;
-    #endif
-    int cube = (int)_WireDynPhysicalSlot[slot];
-    float z = dist / _WireDynRes; // one map pixel, as for the cached maps
-    float3 d0 = direction + float3( z,  z,  z);
-    float3 d1 = direction + float3(-z, -z,  z);
-    float3 d2 = direction + float3(-z,  z, -z);
-    float3 d3 = direction + float3( z, -z, -z);
-    if (isNear)
-        return 0.25 * (
-            _WireNativeMovingNearMaps.SampleCmpLevelZero(sampler_linear_clamp_compare, float4(d0, cube), compare) +
-            _WireNativeMovingNearMaps.SampleCmpLevelZero(sampler_linear_clamp_compare, float4(d1, cube), compare) +
-            _WireNativeMovingNearMaps.SampleCmpLevelZero(sampler_linear_clamp_compare, float4(d2, cube), compare) +
-            _WireNativeMovingNearMaps.SampleCmpLevelZero(sampler_linear_clamp_compare, float4(d3, cube), compare));
-    return 0.25 * (
-        _WireNativeMovingFarMaps.SampleCmpLevelZero(sampler_linear_clamp_compare, float4(d0, cube), compare) +
-        _WireNativeMovingFarMaps.SampleCmpLevelZero(sampler_linear_clamp_compare, float4(d1, cube), compare) +
-        _WireNativeMovingFarMaps.SampleCmpLevelZero(sampler_linear_clamp_compare, float4(d2, cube), compare) +
-        _WireNativeMovingFarMaps.SampleCmpLevelZero(sampler_linear_clamp_compare, float4(d3, cube), compare));
-}
-
-
 // Static and moving depth use the exact SAME origin as the last
 // completed real-geometry shadow capture. No UV rotation,
 // virtual lookup offset, or per-receiver displacement estimates.
@@ -144,33 +172,27 @@ float3 WireLightRelative(float3 cameraRelative, float3 lightPosition)
     return relative;
 }
 
-float WireCachedShadow(int slot, float3 cameraRelative, float3 normal, float3 lightPos)
+float WireCachedShadow(int slot, float3 cameraRelative, float3 normal, float3 faceNormal, float3 lightPos)
 {
     float3 center = _WireShadowLights[slot].xyz;
     bool isNear = slot < (int)_WireNearCount;
     float3 v = WireLightRelative(cameraRelative, center);
     int dyn = _WireDynActive[slot] > 0.5
         ? (int)_WireDynPhysicalSlot[slot] : -1;
-    // Move the lookup out by one map texel so grazing relief does not shade itself.
     float staticLit = 1.0;
     if (_WireMapTier[slot] >= 0)
-    {
-        float texel = max(2.0 * length(v) / _WireTierRes[(int)_WireMapTier[slot]], 0.01);
-        float3 vo = v + normal * texel;
-        staticLit = WireTierStatic(vo, length(vo), slot);
-    }
+        staticLit = WireTierStatic(v, normal, faceNormal, slot);
     // Fire maps always use their stable center. Actual moving
     // NON-fire sources (where supported) continue to use
     // their live position for dynamically rendered casters.
     float useLiveMovingOrigin = 1.0 - _WireLightNow[slot].w;
     float3 vd = WireLightRelative(cameraRelative, lerp(center, lightPos, useLiveMovingOrigin));
     float rd = length(vd);
-    const float compareBias = 0.01;
     float dynamicLit = 1.0;
     // Only where something moving is in the map: an empty face reads as lit anyway.
-    // The taps reach one map texel each way (2 rd / res covers both filters).
-    if (dyn >= 0 && _WireNativeMovingActive[slot] > 0.5 && (WireFacesNear(vd, 2.0 * rd / _WireDynRes) & (uint)_WireDynFaceMask[slot]) != 0)
-        dynamicLit = WireMovingNativeDepth(vd, rd, slot, isNear, compareBias);
+    // The offset and the filter reach up to two and a half texels to a side (5 rd / res covers it).
+    if (dyn >= 0 && _WireNativeMovingActive[slot] > 0.5 && (WireFacesNear(vd, 5.0 * rd / _WireDynRes) & (uint)_WireDynFaceMask[slot]) != 0)
+        dynamicLit = WireFiltered(isNear ? 4 : 5, dyn, _WireDynRes, _WireNativeMovingInvRanges[slot], vd, normal, faceNormal);
     return lerp(1, staticLit * dynamicLit, _WireShadowLights[slot].w);
 }
 
@@ -199,9 +221,10 @@ float ToonRamp(float nl)
 }
 
 // One point light on one pixel: Valheim's specular and toon ramp, with the cached shadow where the
-// light faces the surface. g0, g1 and the normal from the G-buffer (read once by the caller); atten
+// light faces the surface. g0, g1 and the normal from the G-buffer (read once by the caller),
+// faceNormal from WireFaceNormal; atten
 // is the light's falloff here, lightColor what Unity calls _LightColor.
-float3 WireShade(half4 g0, half4 g1, float3 normal, float3 cameraRelative, float3 lightDir, float atten, float3 lightColor, int slot, float3 lightPos)
+float3 WireShade(half4 g0, half4 g1, float3 normal, float3 faceNormal, float3 cameraRelative, float3 lightDir, float atten, float3 lightColor, int slot, float3 lightPos)
 {
     float3 eyeVec = normalize(cameraRelative);
     float3 h = -eyeVec + lightDir;
@@ -213,7 +236,7 @@ float3 WireShade(half4 g0, half4 g1, float3 normal, float3 cameraRelative, float
 
     // Shadow only where the light actually reaches: in range, facing it.
     if (slot >= 0 && atten > 0.0001 && nl > 0)
-        atten *= WireCachedShadow(slot, cameraRelative, normal, lightPos);
+        atten *= WireCachedShadow(slot, cameraRelative, normal, faceNormal, lightPos);
 
     float perceptualRoughness = 1 - g1.a;
     float roughness = perceptualRoughness * perceptualRoughness;

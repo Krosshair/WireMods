@@ -100,6 +100,9 @@ Shader "Hidden/WireToonDeferredShading"
                 float atten, fadeDist;
                 half3 lightDir;
                 UnityDeferredCalculateLightParams(i, wpos, uv, lightDir, atten, fadeDist);
+                #if (defined(POINT) || defined(POINT_COOKIE)) && !defined(SHADOWS_CUBE)
+                float2 pixel = fwidth(uv); // before the early return: neighbouring pixels take part
+                #endif
                 // Out of the light's reach (the sphere covers pixels far behind or in front of it):
                 // everything below is multiplied by atten, so the answer is 0 without reading anything.
                 // Not for the sun: its atten is the shadow mask, and waiting on that read before the
@@ -114,10 +117,14 @@ Shader "Hidden/WireToonDeferredShading"
                 half4 gbuffer2 = tex2D(_CameraGBufferTexture2, uv);
                 float3 normal = normalize(gbuffer2.rgb * 2 - 1);
                 float3 cameraRelative = wpos - unity_CameraToWorld._m03_m13_m23;
+                float3 faceNormal = normal; // only cached shadows (slot) read it, set there
                 #if (defined(POINT) || defined(POINT_COOKIE)) && !defined(SHADOWS_CUBE)
                 float raw = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, uv);
                 if (slot >= 0)
+                {
                     cameraRelative = WireReconstructReceiver(uv, raw);
+                    faceNormal = WireFaceNormal(uv, pixel, raw, cameraRelative, WIRE_SIDE_DEPTHS(uv, pixel));
+                }
                 else
                 {
                     float depth = Linear01Depth(raw);
@@ -125,7 +132,7 @@ Shader "Hidden/WireToonDeferredShading"
                     cameraRelative = mul((float3x3)unity_CameraToWorld, viewPos);
                 }
                 #endif
-                return half4(WireShade(gbuffer0, gbuffer1, normal, cameraRelative, lightDir, atten, _LightColor.rgb, slot, _LightPos.xyz), 1);
+                return half4(WireShade(gbuffer0, gbuffer1, normal, faceNormal, cameraRelative, lightDir, atten, _LightColor.rgb, slot, _LightPos.xyz), 1);
             }
 
             #ifdef UNITY_HDR_ON

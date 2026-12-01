@@ -47,6 +47,7 @@ Shader "Hidden/WireTiledLights"
             float4 frag(v2f i) : SV_Target
             {
                 float2 uv = i.screen.xy / i.screen.w;
+                float2 pixel = fwidth(uv); // out here: derivatives don't go in the branch below
 
                 float d = SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4(uv, 0, 0));
                 #if defined(UNITY_REVERSED_Z)
@@ -66,6 +67,7 @@ Shader "Hidden/WireTiledLights"
                     half4 g0 = tex2D(_CameraGBufferTexture0, uv);
                     half4 g1 = tex2D(_CameraGBufferTexture1, uv);
                     float3 normal = normalize(tex2D(_CameraGBufferTexture2, uv).rgb * 2 - 1);
+                    float3 faceNormal = WireFaceNormal(uv, pixel, d, cameraRelative, WIRE_SIDE_DEPTHS(uv, pixel));
                     [loop]
                     for (uint k = 0; k < n; k++)
                     {
@@ -77,7 +79,7 @@ Shader "Hidden/WireTiledLights"
                         float atten = tex2Dlod(_WireAtten, float4(att, att, 0, 0)).r;
                         if (atten <= 0) continue;
                         float4 lc = _WireTiledColor[l];
-                        c += WireShade(g0, g1, normal, cameraRelative, -normalize(tolight), atten, lc.rgb, (int)lc.w, pr.xyz);
+                        c += WireShade(g0, g1, normal, faceNormal, cameraRelative, -normalize(tolight), atten, lc.rgb, (int)lc.w, pr.xyz);
                     }
                 }
                 #ifdef WIRE_LDR

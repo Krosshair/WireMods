@@ -42,8 +42,8 @@ namespace WiresShadows
         private long CubeBytes(int tier) { long r = TierRes(tier); return 6L * r * r * 2; } // 16-bit depth
 
         private bool _tiersFailed; // couldn't make the pools once: the game's own shadows from then on
-        private bool WantTiered(bool nativeOnly) =>
-            nativeOnly && !_tiersFailed && LightingShader != null && LightingShader.FindPropertyIndex("_WireTieredShader") >= 0;
+        private bool WantTiered() =>
+            !_tiersFailed && LightingShader != null && LightingShader.FindPropertyIndex("_WireTieredShader") >= 0;
 
         // From EnsureResources.
         private bool SetUpTiers(long budget)

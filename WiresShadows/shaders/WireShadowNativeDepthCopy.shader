@@ -44,7 +44,7 @@ Shader "Hidden/WireShadowNativeDepthCopy"
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
-            Texture2D<float2> _WireNativeMovingSource;
+            Texture2D<float> _WireNativeMovingSource;
             float _WireNativeInvRange;
             float4 vert(uint id : SV_VertexID) : SV_POSITION
             {
@@ -53,9 +53,7 @@ Shader "Hidden/WireShadowNativeDepthCopy"
             }
             float frag(float4 pos : SV_POSITION) : SV_Depth
             {
-                float2 fb = _WireNativeMovingSource.Load(int3(pos.xy, 0)).rg;
-                // Identical midpoint/near-cap rule to WLO's moving shader.
-                float distanceMeters = fb.y < fb.x ? fb.y : min(0.5 * (fb.x + fb.y), fb.x + 0.35);
+                float distanceMeters = _WireNativeMovingSource.Load(int3(pos.xy, 0));
                 float normalized = saturate(distanceMeters * _WireNativeInvRange);
                 #if defined(UNITY_REVERSED_Z)
                     return 1.0 - normalized;
@@ -76,7 +74,7 @@ Shader "Hidden/WireShadowNativeDepthCopy"
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
-            TextureCubeArray<float2> _WireNativeMovingCube;
+            TextureCubeArray<float> _WireNativeMovingCube;
             SamplerState sampler_point_clamp;
             float _WireNativeInvRange;
             float _WireMovingFace, _WireMovingCubeIndex, _WireMovingRes;
@@ -96,9 +94,7 @@ Shader "Hidden/WireShadowNativeDepthCopy"
                          : f == 3 ? float3(sc, -1, -tc)
                          : f == 4 ? float3(sc, -tc,  1)
                          :          float3(-sc, -tc, -1);
-                float2 fb = _WireNativeMovingCube.SampleLevel(sampler_point_clamp, float4(d, _WireMovingCubeIndex), 0).rg;
-                // Identical midpoint/near-cap rule to pass 1.
-                float distanceMeters = fb.y < fb.x ? fb.y : min(0.5 * (fb.x + fb.y), fb.x + 0.35);
+                float distanceMeters = _WireNativeMovingCube.SampleLevel(sampler_point_clamp, float4(d, _WireMovingCubeIndex), 0).r;
                 float normalized = saturate(distanceMeters * _WireNativeInvRange);
                 #if defined(UNITY_REVERSED_Z)
                     return 1.0 - normalized;

@@ -1,3 +1,20 @@
+## 0.7.0
+
+* Cleaned up how lights are told of changes (placed, broken, machine, look changed) and removed the unused depth-and-colour map mode. No change in how it looks or runs intended.
+* Fixed: a change in a thing's look (a feast eaten, a fire's logs burning down, wear) that happened while a light was still working out what casts around it could be lost, and its shadow stayed as it was. The same went for a piece placed meanwhile.
+* Fixed: items lying on the ground with cut-out parts cast solid patches in their moving shadows.
+* Fixed: characters' cut-out parts, such as hair and beards, cast solid shapes in their moving shadows.
+* The shadows of a broken piece or a taken item update one frame later, so the frame right after a break is lighter.
+* Fixed: the video memory limit for shadow maps didn't count the depth buffers for rippled pieces.
+* Fixed: shadows from fires and other placed lights didn't update when something changed its look where it stood: a feast being eaten, a fire's logs burning down, wear and damage, a fermenter, a cooking station's fire and fuel, growing and picked plants, a sprung trap. The lights around it now redraw.
+* Shadows from fires and other placed lights have softer, steadier edges. To keep them clean, they're looked up a little off each surface, so some can sit slightly further from where things touch.
+* Fixed: comb-like stripes in shadows where a light only grazes a surface.
+* Fixed: 1x1, 2x1 and 4x2 stone walls threw large hard shadows across themselves. Their bumps no longer cast on their own wall; everything still casts onto them.
+* Fixed: placed food and items on stands cast solid patches where their model has cut-out parts, such as the leaf on a feast's pie.
+* Moving shadows (characters, creatures, swinging doors, pieces just placed) are made the same way as the others now, and doors' shadows follow their ripple.
+* Fixed: small details cast no shadow from fires and other placed lights. Their shadow maps now hold the real surfaces, with the oriented depth bias of FINAL FANTASY XVI.
+* Fixed: shadows from fires and torches didn't follow building pieces and rocks as drawn (Valheim ripples their surfaces), leaving ovals and slanted patches around them.
+
 ## 0.6.1
 
 * Fixed: placed food shadows could be incorrectly cut out.

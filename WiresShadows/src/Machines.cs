@@ -124,12 +124,9 @@ namespace WiresShadows
             if (smelter != null) MachineBySmelter[smelter] = m;
             foreach (Renderer r in m.Renderers) MachineHidden.Add(r);
             // Its cached maps were made with the parts in; take them out (redrawn, not searched again).
-            s_machine = true;
-            PieceChanged(m.Center, owner);
-            s_machine = false;
+            Notify(ChangeKind.Machine, null, m.Center, owner);
             return m;
         }
-        private static bool s_machine;
 
         private static void CacheRestMachineGeometry(Machine m)
         {
