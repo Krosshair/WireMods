@@ -32,9 +32,14 @@ namespace WiresShakeItUp
         private RenderTexture _focusA;
         private RenderTexture _focusB;
         private float _lastTime = -1f;
+        private Vector2 _jitter;
 
         private static readonly int FocusId = Shader.PropertyToID("_WireFocus");
         private static readonly int BlurId = Shader.PropertyToID("_WireBlur");
+        private static readonly int TilesId = Shader.PropertyToID("_WireTiles");
+        private static readonly int TileOutId = Shader.PropertyToID("_WireTileOut");
+        private static readonly int TileSizeId = Shader.PropertyToID("_WireTileSize");
+        private static readonly int JitterId = Shader.PropertyToID("_WireJitter");
         private static readonly int ExcludeId = Shader.PropertyToID("_WireExclude");
         private static readonly int KInId = Shader.PropertyToID("_WireKIn");
         private static readonly int KOutId = Shader.PropertyToID("_WireKOut");
@@ -109,6 +114,17 @@ namespace WiresShakeItUp
                 _camera.depthTextureMode |= DepthTextureMode.Depth;
         }
 
+        // Whoever jitters the camera (the upscaler or Valheim's TAA) does it in OnPreCull and puts the
+        // unshifted matrix in nonJitteredProjectionMatrix; both are reset again after the render, so
+        // the shift is read here. A clip-space offset d moves the picture by -d / 2 in uv.
+        private void OnPreRender()
+        {
+            if (!_dofOn) return;
+            Matrix4x4 jittered = _camera.projectionMatrix;
+            Matrix4x4 steady = _camera.nonJitteredProjectionMatrix;
+            _jitter = new Vector2(jittered.m02 - steady.m02, jittered.m12 - steady.m12) * 0.5f;
+        }
+
         private void OnDestroy()
         {
             if (Instance == this) Instance = null;
@@ -172,6 +188,7 @@ namespace WiresShakeItUp
 
                 float halfHeight = src.height * 0.5f;
                 float tanHalfFov = Mathf.Tan(_camera.fieldOfView * 0.5f * Mathf.Deg2Rad);
+                m.SetVector(JitterId, _jitter);
                 m.SetFloat(ExcludeId, exclude);
                 m.SetFloat(NearLimitId, nearLimit);
                 m.SetFloat(NearOnId, ModConfig.DofNearBlur.Value ? 1f : 0f);
@@ -192,7 +209,25 @@ namespace WiresShakeItUp
                 RenderTexture gathered = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBHalf);
                 blur = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBHalf);
                 Graphics.Blit(src, prepared, m, 1);
+
+                // Nearest blur per 16x16 block of the half-res picture (two 4x4 steps), so the ring
+                // blur can skip rings that can't reach anything.
+                int aw = (w + 3) / 4, ah = (h + 3) / 4;
+                int bw = (aw + 3) / 4, bh = (ah + 3) / 4;
+                RenderTexture tilesA = RenderTexture.GetTemporary(aw, ah, 0, RenderTextureFormat.ARGBHalf);
+                RenderTexture tilesB = RenderTexture.GetTemporary(bw, bh, 0, RenderTextureFormat.ARGBHalf);
+                tilesA.filterMode = FilterMode.Point;
+                tilesB.filterMode = FilterMode.Point;
+                m.SetVector(TileOutId, new Vector4(aw, ah, 0, 0));
+                Graphics.Blit(prepared, tilesA, m, 6);
+                m.SetVector(TileOutId, new Vector4(bw, bh, 0, 0));
+                Graphics.Blit(tilesA, tilesB, m, 6);
+                m.SetVector(TileSizeId, new Vector4(bw, bh, 0, 0));
+                m.SetTexture(TilesId, tilesB);
+                RenderTexture.ReleaseTemporary(tilesA);
+
                 Graphics.Blit(prepared, gathered, m, 2);
+                RenderTexture.ReleaseTemporary(tilesB);
                 Graphics.Blit(gathered, blur, m, 3);
                 RenderTexture.ReleaseTemporary(prepared);
                 RenderTexture.ReleaseTemporary(gathered);

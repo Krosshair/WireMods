@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2
+
+* Changed: depth of field is lighter on the GPU, most where little is blurred. The picture is the same.
+* Changed: depth of field now grows smoothly from the point of focus. A thing only slightly out of focus gets a small blur instead of none until it is further away.
+* Fixed: dark rings around blurred things, where the blur meets what is in focus.
+
 ## 0.2.1
 
 * Added Wide Lens (off by default): a wider field of view with barrel distortion, which magnifies the centre a little and keeps the edges where they were. Config "4 - Wide Lens": Enabled, Extra FOV (default +10), Barrel Distortion.
