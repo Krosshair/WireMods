@@ -13,7 +13,7 @@ namespace WiresUpscalers
     [BepInPlugin("wire.valheim.upscalers", "Wire's Upscalers", Version)]
     public sealed class Plugin : BaseUnityPlugin
     {
-        public const string Version = "0.1.4";
+        public const string Version = "0.2.0";
         internal static Plugin Instance;
         internal static ConfigEntry<int> UpscalerConfig, DlssModel;
         internal static ConfigEntry<float> Sharpness;
@@ -29,8 +29,12 @@ namespace WiresUpscalers
                 "Set in the game's graphics settings (the Smooth/Pixelated row). 0 none, 1 NVIDIA DLSS, 2 AMD FSR 3, 3 AMD FSR 4, 4 Intel XeSS.");
             DlssModel = Config.Bind("Upscaling", "DLSS model", 13,
                 "Set in the game's graphics settings. NVIDIA render preset: 13 Transformer 2 (DLSS 4.5), 11 Transformer (DLSS 4), 5 CNN (DLSS 3).");
-            Sharpness = Config.Bind("Upscaling", "FSR sharpness", 0f,
-                new ConfigDescription("Set in the game's graphics settings. AMD's own sharpening, 0 off.", new AcceptableValueRange<float>(0f, 1f)));
+            Sharpness = Config.Bind("Upscaling", "Sharpness", 0f,
+                new ConfigDescription("Set in the game's graphics settings. AMD's RCAS sharpening on the upscaled picture, for every upscaler. 0 off, 1 strongest.", new AcceptableValueRange<float>(0f, 1f)));
+            // the old FSR-only setting carries over once, then goes
+            ConfigEntry<float> old = Config.Bind("Upscaling", "FSR sharpness", 0f);
+            if (Sharpness.Value == 0f && old.Value > 0f) Sharpness.Value = Mathf.Clamp01(old.Value);
+            Config.Remove(old.Definition);
             ShowAll = Config.Bind("Advanced", "Show every upscaler", false,
                 new ConfigDescription("Lists every upscaler and its settings even where this PC can't run them (for screenshots). One that can't run shows the game's own image.",
                     null, new ConfigurationManagerAttributes { IsAdvanced = true }));

@@ -19,4 +19,7 @@
     <Reference Include="Unity.TextMeshPro"><HintPath>D:\SteamLibrary\steamapps\common\Valheim\valheim_Data\Managed\Unity.TextMeshPro.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="gui_framework"><HintPath>D:\SteamLibrary\steamapps\common\Valheim\valheim_Data\Managed\gui_framework.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="wirercas.bundle" LogicalName="wirercas.bundle" Condition="Exists('wirercas.bundle')" />
+  </ItemGroup>
 </Project>

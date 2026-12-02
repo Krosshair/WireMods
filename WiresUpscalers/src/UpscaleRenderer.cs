@@ -16,7 +16,7 @@ namespace WiresUpscalers
         private static readonly List<UpscaleRenderer> All = new List<UpscaleRenderer>(2);
         private Camera _cam;
         private PostProcessingBehaviour _post;
-        private RenderTexture _color, _depth, _motion, _output;
+        private RenderTexture _color, _depth, _motion, _output, _sharp, _final;
         private System.IntPtr _colorPtr, _depthPtr, _motionPtr, _outputPtr;
         private int _inW, _inH, _outW, _outH;
         private bool _reset = true, _jittered, _oldTransparentJitter, _aaOff, _oldAa;
@@ -179,7 +179,6 @@ namespace WiresUpscalers
             Graphics.Blit(depth, _depth);
             Graphics.Blit(motion, _motion);
 
-            bool fsr = u == Upscaler.FSR3 || u == Upscaler.FSR4;
             var p = new Native.Params
             {
                 backend = (int)u,
@@ -190,7 +189,7 @@ namespace WiresUpscalers
                 jitterX = u == Upscaler.DLSS ? -_jitter.x : _jitter.x,
                 jitterY = u == Upscaler.DLSS ? -_jitter.y : _jitter.y,
                 mvScaleX = -_inW, mvScaleY = -_inH,
-                sharpness = fsr ? Mathf.Clamp01(Plugin.Sharpness.Value) : 0f,
+                sharpness = 0f, // sharpening is ours (RCAS below), for every upscaler
                 frameTimeMs = Time.unscaledDeltaTime * 1000f,
                 cameraNear = _cam.nearClipPlane, cameraFar = _cam.farClipPlane,
                 fovY = _cam.fieldOfView * Mathf.Deg2Rad,
@@ -209,7 +208,43 @@ namespace WiresUpscalers
                 _post.profile.antialiasing.enabled = false;
                 _aaOff = true;
             }
-            return _output;
+            _final = _output;
+            float s = Mathf.Clamp01(Plugin.Sharpness.Value);
+            Material rcas = s > 0f ? Rcas() : null;
+            if (rcas != null)
+            {
+                // AMD's RCAS on the upscaled picture, strength as AMD's upscaler maps it: 2 - 2 * sharpness stops
+                if (_sharp == null) _sharp = Make(_outW, _outH, RenderTextureFormat.ARGBHalf, false, "Wire upscale sharpened");
+                rcas.SetFloat(ConId, Mathf.Pow(2f, -(2f - 2f * s)));
+                Graphics.Blit(_output, _sharp, rcas);
+                _final = _sharp;
+            }
+            return _final;
+        }
+
+        private static readonly int ConId = Shader.PropertyToID("_Con");
+        private static Material s_rcas;
+        private static bool s_rcasLoaded;
+
+        // The RCAS shader, from the bundle inside this DLL; loaded once.
+        private static Material Rcas()
+        {
+            if (s_rcasLoaded) return s_rcas;
+            s_rcasLoaded = true;
+            using (System.IO.Stream stream = typeof(UpscaleRenderer).Assembly.GetManifestResourceStream("wirercas.bundle"))
+            {
+                if (stream == null) { Plugin.Warn("Sharpening not available: the shader bundle is missing."); return null; }
+                var bytes = new System.IO.MemoryStream();
+                stream.CopyTo(bytes);
+                AssetBundle bundle = AssetBundle.LoadFromMemory(bytes.ToArray());
+                Shader shader = null;
+                if (bundle != null)
+                    foreach (Shader sh in bundle.LoadAllAssets<Shader>())
+                        if (sh.name == "Hidden/WiresRcas") shader = sh;
+                if (shader == null || !shader.isSupported) { Plugin.Warn("Sharpening not available: the shader didn't load."); return null; }
+                s_rcas = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+            }
+            return s_rcas;
         }
 
         private void Show()
@@ -218,13 +253,13 @@ namespace WiresUpscalers
             // search below goes through the whole scene).
             bool showing = _shown.Count > 0;
             foreach (RawImage raw in _shown)
-                if (raw == null || raw.texture != _output) { showing = false; break; }
+                if (raw == null || raw.texture != _final) { showing = false; break; }
             if (showing) return;
             foreach (FrameBufferScaler s in FindObjectsByType<FrameBufferScaler>(FindObjectsSortMode.None))
             {
                 RawImage raw = s != null ? s.GetComponent<RawImage>() : null;
-                if (raw == null || (raw.texture != _cam.targetTexture && raw.texture != _output)) continue;
-                raw.texture = _output;
+                if (raw == null || (raw.texture != _cam.targetTexture && raw.texture != _output && raw.texture != _sharp)) continue;
+                raw.texture = _final;
                 if (!_shown.Contains(raw)) _shown.Add(raw);
             }
         }
@@ -233,7 +268,7 @@ namespace WiresUpscalers
         private void Restore()
         {
             foreach (RawImage raw in _shown)
-                if (raw != null && raw.texture == _output) raw.texture = _cam.targetTexture;
+                if (raw != null && (raw.texture == _output || raw.texture == _sharp)) raw.texture = _cam.targetTexture;
             _shown.Clear();
             if (_aaOff && _post != null && _post.profile != null) _post.profile.antialiasing.enabled = _oldAa;
             _aaOff = false;
@@ -242,9 +277,9 @@ namespace WiresUpscalers
         private void Release()
         {
             Restore();
-            foreach (RenderTexture rt in new[] { _color, _depth, _motion, _output })
+            foreach (RenderTexture rt in new[] { _color, _depth, _motion, _output, _sharp })
                 if (rt != null) { rt.Release(); Destroy(rt); }
-            _color = _depth = _motion = _output = null;
+            _color = _depth = _motion = _output = _sharp = _final = null;
             _inW = _inH = _outW = _outH = 0;
             _reset = true;
         }

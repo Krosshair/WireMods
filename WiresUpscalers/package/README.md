@@ -18,7 +18,7 @@ In a still screenshot DLAA and Valheim's TAA look very alike. In game DLAA is mu
 * **Settings → Graphics:** the upscalers are added to the Smooth/Pixelated row.
 * **Resolution:** your game's render scale. At 100% you get the upscaler's native anti-aliasing (DLAA and the like).
 * **DLSS model:** Transformer 2 (DLSS 4.5), Transformer (DLSS 4) or CNN (DLSS 3).
-* **FSR sharpness:** AMD's own sharpening, off by default.
+* **Sharpening:** a slider for every upscaler (AMD's RCAS, applied to the upscaled picture), off by default.
 
 Only the upscalers your PC can run are listed:
 

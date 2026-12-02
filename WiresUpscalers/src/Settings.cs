@@ -10,7 +10,7 @@ using Valheim.SettingsGui;
 namespace WiresUpscalers
 {
     // The game's own graphics settings: the upscalers join Smooth/Pixelated in its upscaling row (the
-    // game keeps its stretch setting underneath, Smooth for ours), and a DLSS model or FSR sharpness
+    // game keeps its stretch setting underneath, Smooth for ours), and a DLSS model dropdown and a sharpening slider
     // row appears under it for those. Saved with the game's OK, dropped with its cancel.
     [HarmonyPatch]
     internal static class Settings
@@ -19,12 +19,12 @@ namespace WiresUpscalers
         private static readonly string[] Names = { "NVIDIA® DLSS", "AMD FSR™ 3", "AMD FSR™ 4", "Intel® XeSS" };
         private static readonly int[] Models = { 13, 11, 5 };
         private static readonly string[] ModelNames = { "Transformer 2 (DLSS 4.5)", "Transformer (DLSS 4)", "CNN (DLSS 3)" };
-        private static readonly float[] Sharp = { 0f, .25f, .5f, .75f, 1f };
-        private static readonly string[] SharpNames = { "Off", "25%", "50%", "75%", "100%" };
 
         private sealed class Ui
         {
-            internal GuiDropdown upscaling, model, sharpness;
+            internal GuiDropdown upscaling, model;
+            internal Slider sharpness;
+            internal TMP_Text sharpValue;
             internal GameObject modelRow, sharpRow;
             internal int gameOptions;                       // the game's own entries (Smooth, Pixelated)
             internal readonly List<Upscaler> listed = new List<Upscaler>(4);
@@ -68,7 +68,7 @@ namespace WiresUpscalers
                 all[all.Count - 1] = new QualityDropdownData(GraphicsSettingInt.UpscalingAlgorithm, d, null, values);
 
                 ui.modelRow = Row(d, list, "DLSS model", ModelNames, out ui.model);
-                ui.sharpRow = Row(d, list, "FSR sharpness", SharpNames, out ui.sharpness);
+                ui.sharpRow = SliderRow(SliderPrefabField(__instance), d, list, "Sharpening", out ui.sharpness, out ui.sharpValue);
                 d.onValueChanged.AddListener(_ => Refresh(ui));
                 Open[__instance] = ui;
             }
@@ -97,6 +97,34 @@ namespace WiresUpscalers
             return row;
         }
 
+        private static readonly AccessTools.FieldRef<GraphicsSettings, GameObject> SliderPrefabField =
+            AccessTools.FieldRefAccess<GraphicsSettings, GameObject>("m_qualitySliderPrefab");
+
+        private static string Percent(float v) => v <= 0f ? "Off" : Mathf.RoundToInt(v) + "%";
+
+        // A slider row in the same place: a copy of the game's own settings slider (the one it makes its
+        // quality sliders from), 0 to 100 in whole steps.
+        private static GameObject SliderRow(GameObject prefab, GuiDropdown template, RectTransform list, string title, out Slider slider, out TMP_Text value)
+        {
+            Transform item = template.transform;
+            while (item.parent != null && item.parent != list) item = item.parent;
+            GameObject row = UnityEngine.Object.Instantiate(prefab, list, false);
+            row.name = "WiresUpscalers_" + title;
+            row.transform.SetSiblingIndex(item.GetSiblingIndex() + 1);
+            slider = row.GetComponent<Slider>();
+            row.transform.Find("Label").GetComponent<TMP_Text>().text = title;
+            Transform info = row.transform.Find("Info");
+            TMP_Text shown = value = info.Find("Value").GetComponent<TMP_Text>();
+            info.Find("Warning").gameObject.SetActive(false);
+            slider.onValueChanged.RemoveAllListeners();
+            slider.minValue = 0f;
+            slider.maxValue = 100f;
+            slider.wholeNumbers = true;
+            slider.onValueChanged.AddListener(v => shown.text = Percent(v));
+            row.SetActive(false);
+            return row;
+        }
+
         private static float Height(GameObject row)
         {
             RectTransform r = row.GetComponent<RectTransform>();
@@ -112,9 +140,9 @@ namespace WiresUpscalers
             int at = ui.listed.IndexOf(Plugin.Current);
             if (Plugin.Current != Upscaler.None && at >= 0) ui.upscaling.SetValueWithoutNotify(ui.gameOptions + at);
             ui.model.SetValueWithoutNotify(Math.Max(0, Array.IndexOf(Models, Plugin.DlssModel.Value)));
-            int s = 0;
-            for (int i = 0; i < Sharp.Length; i++) if (Mathf.Abs(Sharp[i] - Plugin.Sharpness.Value) < .01f) s = i;
+            float s = Mathf.Round(Mathf.Clamp01(Plugin.Sharpness.Value) * 100f);
             ui.sharpness.SetValueWithoutNotify(s);
+            ui.sharpValue.text = Percent(s);
             Refresh(ui);
         }
 
@@ -122,7 +150,7 @@ namespace WiresUpscalers
         {
             Upscaler u = Selected(ui);
             bool every = Plugin.ShowAll.Value;
-            bool model = every || u == Upscaler.DLSS, sharp = every || u == Upscaler.FSR3 || u == Upscaler.FSR4;
+            bool model = every || u == Upscaler.DLSS, sharp = every || u != Upscaler.None;
             if (ui.modelRow.activeSelf == model && ui.sharpRow.activeSelf == sharp) return;
             // the game sizes its list once: grow or shrink it by the rows shown or hidden
             float grow = 0f;
@@ -141,7 +169,7 @@ namespace WiresUpscalers
             if (!Open.TryGetValue(__instance, out Ui ui)) return;
             Upscaler u = Selected(ui);
             int model = Models[Mathf.Clamp(ui.model.value, 0, Models.Length - 1)];
-            float sharp = Sharp[Mathf.Clamp(ui.sharpness.value, 0, Sharp.Length - 1)];
+            float sharp = Mathf.Clamp01(Mathf.Round(ui.sharpness.value) / 100f);
             if (Plugin.UpscalerConfig.Value == (int)u && Plugin.DlssModel.Value == model && Mathf.Approximately(Plugin.Sharpness.Value, sharp)) return;
             Plugin.UpscalerConfig.Value = (int)u;
             Plugin.DlssModel.Value = model;

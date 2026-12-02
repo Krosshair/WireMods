@@ -1,3 +1,6 @@
+## 0.2.0
+- Added: a Sharpening slider in the graphics settings, for every upscaler (AMD's RCAS on the upscaled picture, before bloom and the rest of the post-processing at 100% render scale). It replaces the FSR sharpness setting, and your FSR value carries over.
+
 ## 0.1.4
 - Improved: at 100% render scale (DLAA and the like) the upscaler now works on the scene before bloom, depth of field, tonemapping and grain, where upscalers expect it, instead of on the finished picture. Less shimmer and temporal blur.
 
