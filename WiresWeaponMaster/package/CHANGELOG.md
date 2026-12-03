@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.2
+- Fixed: error spam in the main menu when the character preview showed a remembered weapon.
+
 ## 0.3.1
 - Holstered weapons on players are only re-checked when their gear changes, instead of every frame.
 

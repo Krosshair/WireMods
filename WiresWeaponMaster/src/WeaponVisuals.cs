@@ -56,8 +56,12 @@ namespace WiresWeaponMaster
                 return;
             }
 
+            // Only store the list. The menu's VisEquipment update picks it
+            // up through SyncNetwork on its next frame. Attaching right here
+            // runs inside FejdStartup.Start, which can come before
+            // MaterialMan.Start, and the weapon's snow refresh would then
+            // register the preview with a null property block.
             Previews[vis] = selections;
-            ApplySelections(vis, selections);
         }
 
         private static void GetVanillaBack(VisEquipment vis, ZDO zdo, out int left, out int right)

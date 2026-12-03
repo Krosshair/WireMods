@@ -1,0 +1,75 @@
+[size=6][b]Wire's Weapon Master[/b][/size]
+
+[b]Your weapons and tools stay on you. You look like you actually went somewhere, and you feel sick as hell doing it.[/b]
+
+In short:
+
+[list]
+[*][b]Your whole kit, on you.[/b] Shield, sword, two-hander, atgeir, bow, hammer: whatever you used last hangs on your back and hip. So much cooler than an empty back.
+[*][b]It sticks.[/b] Remembered across sessions, even in the main menu. Your save file isn't touched.
+[*][b]Your friends see it too.[/b] Anyone with the mod sees your loadout and you see theirs. No server install.
+[*][b]Too much?[/b] Hold R and it's gone.
+[/list]
+
+Still Valheim, just way cooler.
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresWeaponMaster/images/ashlands.jpg[/img]
+
+[size=5][b]Features[/b][/size]
+
+[size=4][b]Holsters[/b][/size]
+
+Each holster spot shows the most recent item you used that belongs there. Using a new one replaces the old one on that spot.
+
+[list]
+[*][b]Shield:[/b] shields and dual axes.
+[*][b]Hip:[/b] hammer, knives and other small tools.
+[*][b]One-handed:[/b] swords, maces and the like.
+[*][b]Two-handed:[/b] two-handed weapons, and spears.
+[*][b]Atgeir:[/b] atgeirs.
+[*][b]Bow:[/b] bows and crossbows.
+[/list]
+
+The spots are Valheim's, so items sit where Valheim puts them when you stow them.
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresWeaponMaster/images/garden.jpg[/img]
+
+[size=4][b]Clearing[/b][/size]
+
+Hold Hide (R by default, or the same button on a controller) for a moment to clear what's shown. What's in your hands stays. A short press still stows your weapons as usual.
+
+[size=4][b]Remembered between sessions[/b][/size]
+
+What's shown is remembered per character and comes back when you log in. The main menu character preview shows it too. It's kept in its own file, not in your save.
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresWeaponMaster/images/menu.jpg[/img]
+
+[size=4][b]Multiplayer[/b][/size]
+
+Players who also run Weapon Master see each other's holsters. Players without it just see Valheim's usual look. The mod is client side; if the server has it too, its settings are used for everyone.
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresWeaponMaster/images/forge.jpg[/img]
+
+[size=5][b]Settings[/b][/size]
+
+[size=4][b]General[/b][/size]
+
+[list]
+[*][b]Enabled:[/b] on by default. Off shows only what Valheim shows.
+[*][b]Remember between sessions:[/b] on by default. Off starts every session with only what you hold. Stored in BepInEx/config/wire.valheim.weaponmaster.shown.txt.
+[/list]
+
+[size=4][b]Permanent display categories[/b][/size]
+
+One switch per holster spot: [b]backShield[/b], [b]backTool[/b] (hip), [b]backMelee[/b], [b]backTwohandedMelee[/b], [b]backAtgeir[/b] and [b]backBow[/b], all on by default. Off only stops Weapon Master's extra item on that spot; stowing still works as in Valheim.
+
+[size=5][b]Compatibility[/b][/size]
+
+[list]
+[*]Client side. Works on servers without it.
+[*]Inspired by WeaponHolsterOverhaul (Valheim, by blacks7ar) and YDM's Weapon Master (Minecraft, by YourDailyModder).
+[/list]
+
+Disclaimer: development is AI assisted. Not fully human or AI.
+
+Donations: [url=https://ko-fi.com/krosshair]ko-fi.com/krosshair[/url]
