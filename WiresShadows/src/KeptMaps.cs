@@ -145,13 +145,13 @@ namespace WiresShadows
         }
     }
 
-    // ...or unloads it, mesh and all.
+    // ...or unloads it, mesh, material and all.
     [HarmonyLib.HarmonyPatch(typeof(Heightmap), "OnDestroy")]
     internal static class GroundUnloaded
     {
         private static void Prefix(Heightmap __instance)
         {
-            if (__instance.TryGetComponent(out MeshFilter filter)) ShadowCache.GroundChanged(filter.sharedMesh);
+            ShadowCache.GroundGone(__instance);
         }
     }
 }

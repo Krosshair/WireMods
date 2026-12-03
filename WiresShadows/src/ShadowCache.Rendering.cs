@@ -757,8 +757,13 @@ namespace WiresShadows
         // maps would let light through it near anything behind.
         private static readonly Dictionary<Mesh, bool> SheetCache = new Dictionary<Mesh, bool>();
 
+        // Flat ground is no sheet: it casts through its own shadow pass (RippleWay).
         private static bool Sheet(Renderer r)
         {
+            r.GetSharedMaterials(Materials);
+            foreach (Material m in Materials)
+                if (m != null && Tessellated(m))
+                    return false;
             Mesh mesh = r is SkinnedMeshRenderer smr ? smr.sharedMesh : r.GetComponent<MeshFilter>() is MeshFilter mf ? mf.sharedMesh : null;
             if (mesh == null)
                 return false;

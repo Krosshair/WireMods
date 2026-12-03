@@ -1,3 +1,7 @@
+## 0.7.2
+
+* Fixed: dark spots on the ground around fires and torches.
+
 ## 0.7.1
 
 * Fixed: dark spots on the ground around fires and torches.
