@@ -189,7 +189,6 @@ namespace WiresUpscalers
                 jitterX = u == Upscaler.DLSS ? -_jitter.x : _jitter.x,
                 jitterY = u == Upscaler.DLSS ? -_jitter.y : _jitter.y,
                 mvScaleX = -_inW, mvScaleY = -_inH,
-                sharpness = 0f, // sharpening is ours (RCAS below), for every upscaler
                 frameTimeMs = Time.unscaledDeltaTime * 1000f,
                 cameraNear = _cam.nearClipPlane, cameraFar = _cam.farClipPlane,
                 fovY = _cam.fieldOfView * Mathf.Deg2Rad,

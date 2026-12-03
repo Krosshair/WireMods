@@ -1,3 +1,8 @@
+## 0.3.0
+- Added: NVIDIA® Reflex in Settings → Graphics, next to the FPS limit and vsync: Off, On or On + Boost. Lower input latency on NVIDIA GPUs, on DirectX 11 with RenoDX and ReShade. Off by default.
+- Improved: the download is less than half the size (about 54 MB instead of 125 MB). The upscaler DLLs come packed and unpack inside the mod folder on the first start after installing or updating.
+- Note: I tried to add frame generation in this update, but there was always something wrong with it. Use NVIDIA Smooth Motion if you can!
+
 ## 0.2.0
 - Added: a Sharpening slider in the graphics settings, for every upscaler (AMD's RCAS on the upscaled picture, before bloom and the rest of the post-processing at 100% render scale). It replaces the FSR sharpness setting, and your FSR value carries over.
 

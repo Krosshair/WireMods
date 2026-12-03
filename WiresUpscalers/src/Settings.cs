@@ -19,10 +19,13 @@ namespace WiresUpscalers
         private static readonly string[] Names = { "NVIDIA® DLSS", "AMD FSR™ 3", "AMD FSR™ 4", "Intel® XeSS" };
         private static readonly int[] Models = { 13, 11, 5 };
         private static readonly string[] ModelNames = { "Transformer 2 (DLSS 4.5)", "Transformer (DLSS 4)", "CNN (DLSS 3)" };
+        private static readonly string[] ReflexNames = { "Off", "On", "On + Boost" };
+        private static readonly AccessTools.FieldRef<GraphicsSettings, Toggle> VsyncField =
+            AccessTools.FieldRefAccess<GraphicsSettings, Toggle>("m_vsyncToggle");
 
         private sealed class Ui
         {
-            internal GuiDropdown upscaling, model;
+            internal GuiDropdown upscaling, model, reflex;
             internal Slider sharpness;
             internal TMP_Text sharpValue;
             internal GameObject modelRow, sharpRow;
@@ -67,6 +70,12 @@ namespace WiresUpscalers
                 for (int i = 0; i < ui.listed.Count; i++) values.Add(0);
                 all[all.Count - 1] = new QualityDropdownData(GraphicsSettingInt.UpscalingAlgorithm, d, null, values);
 
+                // Reflex sits under Valheim's vsync toggle, shown from the start (the game sizes its list after this)
+                if (every || Reflex.Available)
+                {
+                    Transform vsync = VsyncField(__instance) != null ? VsyncField(__instance).transform : null;
+                    Row(d, list, "NVIDIA® Reflex", ReflexNames, out ui.reflex, vsync).SetActive(true);
+                }
                 ui.modelRow = Row(d, list, "DLSS model", ModelNames, out ui.model);
                 ui.sharpRow = SliderRow(SliderPrefabField(__instance), d, list, "Sharpening", out ui.sharpness, out ui.sharpValue);
                 d.onValueChanged.AddListener(_ => Refresh(ui));
@@ -78,12 +87,15 @@ namespace WiresUpscalers
         // A row of its own in the settings list, under the game's resolution and upscaling group: a copy
         // of the upscaling dropdown with its label ("Scaling mode" in the game's prefab, which sits beside
         // the render-scale dropdown inside that group, so it can't go in there).
-        private static GameObject Row(GuiDropdown template, RectTransform list, string title, string[] options, out GuiDropdown dropdown)
+        // after: something in the list to go below instead (its row in the list).
+        private static GameObject Row(GuiDropdown template, RectTransform list, string title, string[] options, out GuiDropdown dropdown, Transform after = null)
         {
             Transform labelled = template.transform, item = template.transform;
             while (labelled.parent != null && labelled.parent != list && labelled.parent.GetComponentsInChildren<GuiDropdown>(true).Length == 1)
                 labelled = labelled.parent;
-            while (item.parent != null && item.parent != list) item = item.parent;
+            while (after != null && after.parent != null && after.parent != list) after = after.parent;
+            if (after != null && after.parent == list) item = after;
+            else while (item.parent != null && item.parent != list) item = item.parent;
             GameObject row = UnityEngine.Object.Instantiate(labelled.gameObject, list, false);
             row.name = "WiresUpscalers_" + title;
             row.transform.SetSiblingIndex(item.GetSiblingIndex() + 1);
@@ -140,6 +152,7 @@ namespace WiresUpscalers
             int at = ui.listed.IndexOf(Plugin.Current);
             if (Plugin.Current != Upscaler.None && at >= 0) ui.upscaling.SetValueWithoutNotify(ui.gameOptions + at);
             ui.model.SetValueWithoutNotify(Math.Max(0, Array.IndexOf(Models, Plugin.DlssModel.Value)));
+            if (ui.reflex != null) ui.reflex.SetValueWithoutNotify(Reflex.Mode);
             float s = Mathf.Round(Mathf.Clamp01(Plugin.Sharpness.Value) * 100f);
             ui.sharpness.SetValueWithoutNotify(s);
             ui.sharpValue.text = Percent(s);
@@ -167,6 +180,7 @@ namespace WiresUpscalers
         private static void Save(GraphicsSettings __instance)
         {
             if (!Open.TryGetValue(__instance, out Ui ui)) return;
+            if (ui.reflex != null && ui.reflex.value != Reflex.Mode) Plugin.ReflexConfig.Value = Mathf.Clamp(ui.reflex.value, Reflex.Off, Reflex.Boost);
             Upscaler u = Selected(ui);
             int model = Models[Mathf.Clamp(ui.model.value, 0, Models.Length - 1)];
             float sharp = Mathf.Clamp01(Mathf.Round(ui.sharpness.value) / 100f);

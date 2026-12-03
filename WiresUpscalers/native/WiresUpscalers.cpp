@@ -4,16 +4,15 @@
 //   NVIDIA DLSS  - NGX (static library) loading nvngx_dlss.dll from the mod folder; D3D11 and D3D12
 //   AMD FSR 3/4  - amd_fidelityfx_loader_dx12.dll (+ upscaler); D3D12 only
 //   Intel XeSS   - libxess.dll (D3D12), libxess_dx11.dll (D3D11, Intel Arc only)
+//   NVIDIA Reflex - NVAPI (static library, MIT) through the driver's nvapi64.dll; D3D11 only
 // C# fills a WUParams each frame and issues it as a render event; everything here runs on Unity's
 // render thread.
 #define NOMINMAX
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d12.h>
-#include <dxgi1_5.h>
 #include <string>
 #include <cstdio>
-#include <cstring>
 #include <cstdarg>
 
 #include "unity/IUnityInterface.h"
@@ -29,6 +28,8 @@
 #include "xess/xess.h"
 #include "xess/xess_d3d12.h"
 #include "xess/xess_d3d11.h"
+#include "nvapi.h"
+#include "brotli/decode.h"
 
 // ---- what C# sends (must match Native.cs) ----
 enum Backend { BackendNone = 0, BackendDLSS = 1, BackendFSR3 = 2, BackendFSR4 = 3, BackendXeSS = 4 };
@@ -39,7 +40,7 @@ struct WUParams
     int inW, inH, outW, outH;
     void* color; void* depth; void* motion; void* output;
     float jitterX, jitterY, mvScaleX, mvScaleY;
-    float sharpness, frameTimeMs, cameraNear, cameraFar, fovY;
+    float frameTimeMs, cameraNear, cameraFar, fovY;
     int reset, hdr, depthInverted;
 };
 #pragma pack(pop)
@@ -66,6 +67,63 @@ static HMODULE LoadFromMod(const wchar_t* name)
 {
     std::wstring p = s_modDir + name;
     return LoadLibraryExW(p.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+}
+
+// ---- the vendors' DLLs ship brotli-packed (name.dll.packed: 8-byte size, then the brotli stream) ----
+static bool ReadAll(const std::wstring& path, std::string& out)
+{
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER n; DWORD got = 0;
+    bool ok = GetFileSizeEx(f, &n) && n.QuadPart < 0x7fffffff;
+    if (ok) { out.resize((size_t)n.QuadPart); ok = ReadFile(f, &out[0], (DWORD)n.QuadPart, &got, nullptr) && got == n.QuadPart; }
+    CloseHandle(f);
+    return ok;
+}
+
+// Unpacks one file next to itself unless it's already there at the right size. False if it failed.
+static bool Unpack(const std::wstring& packed)
+{
+    std::wstring target = packed.substr(0, packed.size() - 7); // without ".packed"
+    HANDLE h = CreateFileW(packed.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    unsigned long long size = 0; DWORD got = 0;
+    bool head = ReadFile(h, &size, 8, &got, nullptr) && got == 8;
+    CloseHandle(h);
+    if (!head) return false;
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (GetFileAttributesExW(target.c_str(), GetFileExInfoStandard, &a) &&
+        (((unsigned long long)a.nFileSizeHigh << 32) | a.nFileSizeLow) == size)
+        return true;
+
+    std::string in, out((size_t)size, '\0');
+    if (!ReadAll(packed, in) || in.size() < 8) return false;
+    size_t outSize = out.size();
+    if (BrotliDecoderDecompress(in.size() - 8, (const uint8_t*)in.data() + 8, &outSize, (uint8_t*)&out[0]) != BROTLI_DECODER_RESULT_SUCCESS ||
+        outSize != size)
+        return false;
+    // written aside first, so a cut-short start never leaves half a DLL
+    std::wstring tmp = target + L".tmp";
+    HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    DWORD put = 0;
+    bool ok = WriteFile(f, out.data(), (DWORD)out.size(), &put, nullptr) && put == out.size();
+    CloseHandle(f);
+    if (!ok || !MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) { DeleteFileW(tmp.c_str()); return false; }
+    return true;
+}
+
+// Every packed file in the mod folder; how many couldn't be unpacked.
+static int UnpackAll()
+{
+    int failed = 0;
+    WIN32_FIND_DATAW d;
+    HANDLE find = FindFirstFileW((s_modDir + L"*.packed").c_str(), &d);
+    if (find == INVALID_HANDLE_VALUE) return 0;
+    do if (!Unpack(s_modDir + d.cFileName)) failed++;
+    while (FindNextFileW(find, &d));
+    FindClose(find);
+    return failed;
 }
 
 // ---- Direct3D 12: our own command lists, run inside Unity's frame (it inserts the barriers) ----
@@ -320,6 +378,8 @@ static bool Ensure(const WUParams& p, ID3D12GraphicsCommandList* cl)
             r = xD11Init(s_xess, &init);
         }
         if (r != XESS_RESULT_SUCCESS) { Note("XeSS init failed %d", (int)r); if (s_xess) xDestroy(s_xess); s_xess = nullptr; return false; }
+        // the scale follows the render size, which makes a new context when it changes
+        xVelScale(s_xess, p.mvScaleX, p.mvScaleY);
         Note("XeSS %dx%d -> %dx%d", p.inW, p.inH, p.outW, p.outH);
     }
     else { Note("backend %d not available here", p.backend); return false; }
@@ -374,7 +434,6 @@ static void Evaluate(const WUParams& p)
         d.motionVectorScale = { p.mvScaleX, p.mvScaleY };
         d.renderSize = { (uint32_t)p.inW, (uint32_t)p.inH };
         d.upscaleSize = { (uint32_t)p.outW, (uint32_t)p.outH };
-        d.enableSharpening = p.sharpness > 0.f; d.sharpness = p.sharpness;
         d.frameTimeDelta = p.frameTimeMs; d.preExposure = 1.f; d.reset = p.reset != 0;
         d.cameraNear = p.cameraNear; d.cameraFar = p.cameraFar; d.cameraFovAngleVertical = p.fovY;
         d.viewSpaceToMetersFactor = 1.f;
@@ -383,7 +442,6 @@ static void Evaluate(const WUParams& p)
     }
     else if (ok && p.backend == BackendXeSS)
     {
-        xVelScale(s_xess, p.mvScaleX, p.mvScaleY);
         xess_result_t r;
         if (d12)
         {
@@ -408,6 +466,49 @@ static void Evaluate(const WUParams& p)
     if (d12) D12End(p);
 }
 
+// ---- NVIDIA Reflex: sleep and latency markers on Unity's D3D11 device ----
+// C# sleeps on the main thread at the top of Unity's frame and sends the render-thread markers as
+// plugin events, which Unity runs in order with its own rendering commands. Those carry the frame
+// number in their event ID: its low 26 bits, above the 4 bits of the marker.
+static bool s_reflex;
+static NvU64 s_reflexFrame; // render thread: the last full frame number it saw
+
+static void ReflexInit()
+{
+    s_reflex = false;
+    if (!s_d11 || NvAPI_Initialize() != NVAPI_OK) return;
+    // off is the driver's default, so this only asks whether the driver takes Reflex on this device
+    NV_SET_SLEEP_MODE_PARAMS p = {};
+    p.version = NV_SET_SLEEP_MODE_PARAMS_VER;
+    s_reflex = NvAPI_D3D_SetSleepMode(s_d11, &p) == NVAPI_OK;
+}
+
+static void ReflexMark(NV_LATENCY_MARKER_TYPE type, NvU64 frame)
+{
+    NV_LATENCY_MARKER_PARAMS m = {};
+    m.version = NV_LATENCY_MARKER_PARAMS_VER;
+    m.frameID = frame;
+    m.markerType = type;
+    NvAPI_D3D_SetLatencyMarker(s_d11, &m);
+}
+
+enum { MarkSubmitStart = 1, MarkPresentStart = 2, MarkPresentEnd = 3, FrameBits = 26 };
+
+static void UNITY_INTERFACE_API OnMarkerEvent(int id)
+{
+    if (!s_reflex) return;
+    const NvU64 mask = (1ull << FrameBits) - 1;
+    NvU64 frame = (s_reflexFrame & ~mask) | (((unsigned)id >> 4) & mask);
+    if (frame + (mask >> 1) < s_reflexFrame) frame += mask + 1; // the low bits wrapped
+    s_reflexFrame = frame;
+    switch (id & 15)
+    {
+    case MarkSubmitStart: ReflexMark(RENDERSUBMIT_START, frame); break;
+    case MarkPresentStart: ReflexMark(RENDERSUBMIT_END, frame); ReflexMark(PRESENT_START, frame); break;
+    case MarkPresentEnd: ReflexMark(PRESENT_END, frame); break;
+    }
+}
+
 // ---- Unity events ----
 enum { EventDetect = 1, EventEvaluate = 2, EventRelease = 3 };
 
@@ -428,6 +529,7 @@ static void UNITY_INTERFACE_API OnDeviceEvent(UnityGfxDeviceEventType type)
             IUnityGraphicsD3D11* g = s_unity->Get<IUnityGraphicsD3D11>();
             s_d11 = g ? g->GetDevice() : nullptr;
             if (s_d11) s_d11->GetImmediateContext(&s_d11ctx);
+            ReflexInit();
         }
         else if (s_renderer == kUnityGfxRendererD3D12)
         {
@@ -446,6 +548,7 @@ static void UNITY_INTERFACE_API OnDeviceEvent(UnityGfxDeviceEventType type)
     else if (type == kUnityGfxDeviceEventShutdown)
     {
         ReleaseFeature();
+        s_reflex = false;
         if (s_ngxParams) { s_renderer == kUnityGfxRendererD3D12 ? NVSDK_NGX_D3D12_DestroyParameters(s_ngxParams) : NVSDK_NGX_D3D11_DestroyParameters(s_ngxParams); s_ngxParams = nullptr; }
         if (s_ngxInit) { s_renderer == kUnityGfxRendererD3D12 ? NVSDK_NGX_D3D12_Shutdown1(s_d12) : NVSDK_NGX_D3D11_Shutdown1(s_d11); s_ngxInit = false; }
         s_renderer = kUnityGfxRendererNull;
@@ -466,12 +569,35 @@ extern "C" void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API UnityPluginUnload()
 }
 
 // ---- C# ----
-extern "C" UNITY_INTERFACE_EXPORT void WU_SetModFolder(const wchar_t* dir)
+// The mod folder, with its packed DLLs unpacked; returns how many couldn't be.
+extern "C" UNITY_INTERFACE_EXPORT int WU_SetModFolder(const wchar_t* dir)
 {
     s_modDir = dir;
     if (!s_modDir.empty() && s_modDir.back() != L'\\') s_modDir += L'\\';
+    return UnpackAll();
 }
 extern "C" UNITY_INTERFACE_EXPORT int WU_Renderer() { return s_unity ? (int)s_renderer : -1; }
 extern "C" UNITY_INTERFACE_EXPORT int WU_Available() { return s_avail; }
 extern "C" UNITY_INTERFACE_EXPORT const char* WU_Message() { return s_message; }
 extern "C" UNITY_INTERFACE_EXPORT UnityRenderingEventAndData WU_EventFunc() { return OnRenderEvent; }
+
+// Reflex, called from C#'s main thread. Mode: 0 off, 1 on, 2 on + boost.
+extern "C" UNITY_INTERFACE_EXPORT int WU_ReflexAvailable() { return s_reflex ? 1 : 0; }
+extern "C" UNITY_INTERFACE_EXPORT int WU_ReflexMode(int mode)
+{
+    if (!s_reflex) return -1;
+    NV_SET_SLEEP_MODE_PARAMS p = {};
+    p.version = NV_SET_SLEEP_MODE_PARAMS_VER;
+    p.bLowLatencyMode = mode > 0;
+    p.bLowLatencyBoost = mode == 2;
+    p.bUseMarkersToOptimize = mode > 0; // every marker is sent while it's on
+    return (int)NvAPI_D3D_SetSleepMode(s_d11, &p);
+}
+extern "C" UNITY_INTERFACE_EXPORT void WU_ReflexSleep(unsigned long long frame)
+{
+    if (!s_reflex) return;
+    NvAPI_D3D_Sleep(s_d11);
+    ReflexMark(SIMULATION_START, frame);
+}
+extern "C" UNITY_INTERFACE_EXPORT void WU_ReflexSimulationEnd(unsigned long long frame) { if (s_reflex) ReflexMark(SIMULATION_END, frame); }
+extern "C" UNITY_INTERFACE_EXPORT UnityRenderingEvent WU_MarkerFunc() { return OnMarkerEvent; }

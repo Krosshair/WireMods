@@ -13,9 +13,9 @@ namespace WiresUpscalers
     [BepInPlugin("wire.valheim.upscalers", "Wire's Upscalers", Version)]
     public sealed class Plugin : BaseUnityPlugin
     {
-        public const string Version = "0.2.0";
+        public const string Version = "0.3.0";
         internal static Plugin Instance;
-        internal static ConfigEntry<int> UpscalerConfig, DlssModel;
+        internal static ConfigEntry<int> UpscalerConfig, DlssModel, ReflexConfig;
         internal static ConfigEntry<float> Sharpness;
         internal static ConfigEntry<bool> ShowAll;
         private Harmony _harmony;
@@ -38,7 +38,11 @@ namespace WiresUpscalers
             ShowAll = Config.Bind("Advanced", "Show every upscaler", false,
                 new ConfigDescription("Lists every upscaler and its settings even where this PC can't run them (for screenshots). One that can't run shows the game's own image.",
                     null, new ConfigurationManagerAttributes { IsAdvanced = true }));
+            ReflexConfig = Config.Bind("Latency", "NVIDIA Reflex", 0,
+                new ConfigDescription("Set in the game's graphics settings. 0 off, 1 on, 2 on + boost. NVIDIA GPUs only.", new AcceptableValueRange<int>(0, 2)));
             InstallNative();
+            Reflex.Apply();
+            ReflexConfig.SettingChanged += (_, __) => Reflex.Apply();
             _harmony = new Harmony("wire.valheim.upscalers");
             _harmony.PatchAll(typeof(Plugin).Assembly);
         }

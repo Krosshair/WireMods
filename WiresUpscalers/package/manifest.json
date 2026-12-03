@@ -1,7 +1,7 @@
 {
     "name": "WiresUpscalers",
-    "description": "NVIDIA DLSS, AMD FSR and Intel XeSS in the game's own graphics settings. Lightweight.",
-    "version_number": "0.2.0",
+    "description": "NVIDIA DLSS, AMD FSR and Intel XeSS in Valheim's graphics settings, plus NVIDIA Reflex. Lightweight.",
+    "version_number": "0.3.0",
     "website_url": "",
     "dependencies": []
 }

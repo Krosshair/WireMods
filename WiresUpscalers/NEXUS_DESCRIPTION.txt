@@ -1,38 +1,69 @@
-[size=5][b]Wire's Upscalers[/b][/size]
+[size=6][b]Wire's Upscalers[/b][/size]
 
-NVIDIA® DLSS, AMD FSR™ and Intel® XeSS for Valheim, right in the game's own graphics settings. DLSS works with RenoDX (HDR) and ReShade as a whole, since it's on DX11. Unlike… the other mod that adds upscaling, this one has no dependencies and no additional bloated menus.
+[b]NVIDIA® DLSS, AMD FSR™ and Intel® XeSS in Valheim's graphics settings, plus NVIDIA® Reflex.[/b]
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresUpscalers/images/banner.jpg[/img]
+
+[list]
+[*][b]Better anti-aliasing than Valheim's TAA.[/b] Sharper standing still, and it doesn't fall apart when you move.
+[*][b]Don't expect more FPS.[/b] Valheim is CPU-bound, so rendering at a lower resolution won't help much unless your GPU is really old. Leave it at Native and enjoy the better picture.
+[*][b]NVIDIA Reflex[/b] for lower input latency.
+[*][b]Works with RenoDX (HDR) and ReShade,[/b] since DLSS and Reflex run on DirectX 11.
+[*][b]No extra menus.[/b] It's all in Valheim's upscaling dropdown. Unlike… the other mod that adds upscaling, no dependencies and no bloated menus.
+[/list]
+
+[size=5][b]Settings[/b][/size]
+
+All in Settings → Graphics:
 
 [img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresUpscalers/images/menu.jpg[/img]
 
-[size=4][b]Comparison[/b][/size]
-Native DLAA, then Valheim's own TAA.
-[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresUpscalers/images/dlaa.jpg[/img]
-[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresUpscalers/images/taa.jpg[/img]
-In a still screenshot DLAA and Valheim's TAA look very alike. In game DLAA is much sharper: Valheim's TAA is good while nothing moves, and falls apart in motion and on fine detail, which a screenshot doesn't show.
-
-[size=4][b]How it works[/b][/size]
 [list]
-[*][b]Settings → Graphics:[/b] the upscalers are added to the Smooth/Pixelated row.
-[*][b]Resolution:[/b] your game's render scale. At 100% you get the upscaler's native anti-aliasing (DLAA and the like).
+[*][b]Upscaling method:[/b] pick one, next to Smooth and Pixelated.
+[*][b]3D resolution limit:[/b] Valheim's render scale. Keep it at Native, anything lower upscales.
 [*][b]DLSS model:[/b] Transformer 2 (DLSS 4.5), Transformer (DLSS 4) or CNN (DLSS 3).
-[*][b]Sharpening:[/b] a slider for every upscaler (AMD's RCAS, applied to the upscaled picture), off by default.
+[*][b]Sharpening:[/b] AMD's RCAS, works with every upscaler. Off by default.
+[*][b]NVIDIA® Reflex:[/b] Off, On or On + Boost, under vsync. Off by default.
 [/list]
-Only the upscalers your PC can run are listed:
+
+[size=5][b]What runs where[/b][/size]
+
+You only see what your PC supports:
+
 [list]
 [*][b]NVIDIA® DLSS:[/b] NVIDIA RTX GPUs, DirectX 11 or 12.
 [*][b]AMD FSR™ 3:[/b] DirectX 12 only (start Valheim with -force-d3d12).
 [*][b]AMD FSR™ 4:[/b] DirectX 12 and an AMD Radeon RX 9000 GPU.
 [*][b]Intel® XeSS:[/b] DirectX 12 on any GPU, or DirectX 11 on Intel Arc.
+[*][b]NVIDIA® Reflex:[/b] NVIDIA GPUs whose driver supports it (GTX 900 and newer), DirectX 11.
 [/list]
+
 FSR and XeSS are untested so far.
 
-[size=4][b]Install[/b][/size]
-Put the whole folder in your plugins folder, not just the dll. On first launch the mod copies one file, WiresUpscalersNative.dll, into valheim_Data\Plugins\x86_64: Unity only hands its graphics device to plugins from there. Nothing else outside the mod folder is touched.
-Replaces Wire's DLSS: disable or remove it.
+[size=5][b]Comparison[/b][/size]
 
-[size=4][b]Credits[/b][/size]
+Valheim's TAA on the left, native DLAA on the right.
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresUpscalers/images/comparison.jpg[/img]
+
+Standing still, stairs zoomed in 3x. TAA leaves the edges jagged, DLAA doesn't. In motion the difference is a lot bigger. FSR and XeSS replace TAA the same way.
+
+[size=5][b]Install[/b][/size]
+
+Use a mod manager, or put the whole folder in your plugins folder (not just the dll). If you have Wire's DLSS, remove it: this replaces it.
+
+On first launch the mod copies one file, WiresUpscalersNative.dll, into valheim_Data\Plugins\x86_64: Unity only hands its graphics device to plugins from there. Nothing else outside the mod folder is touched. The upscaler DLLs are packed to keep the download small and unpack into the mod folder on first start.
+
+Client side only.
+
+[size=5][b]Credits[/b][/size]
+
 NVIDIA, RTX and DLSS are trademarks of NVIDIA Corporation. AMD, FidelityFX and FSR are trademarks of Advanced Micro Devices, Inc. Intel and XeSS are trademarks of Intel Corporation. This mod is not affiliated with or endorsed by any of them.
-Includes NVIDIA DLSS, AMD FSR and Intel XeSS, unmodified, under their licences (included in the download).
 
-Disclaimer: the code is AI assisted since I barely know C#. Not fully AI nor human.
-https://ko-fi.com/krosshair
+Includes NVIDIA DLSS, AMD FSR and Intel XeSS, unmodified (packed losslessly, unpacked byte for byte), and uses NVIDIA NVAPI for Reflex and Google's brotli decoder to unpack, under their licences (included in the download).
+
+Disclaimer: development is AI assisted. Not fully human or AI.
+
+Donations: [url=https://ko-fi.com/krosshair]ko-fi.com/krosshair[/url]
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresUpscalers/images/footer.jpg[/img]

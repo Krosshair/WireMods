@@ -19,17 +19,24 @@ namespace WiresUpscalers
             public int inW, inH, outW, outH;
             public IntPtr color, depth, motion, output;
             public float jitterX, jitterY, mvScaleX, mvScaleY;
-            public float sharpness, frameTimeMs, cameraNear, cameraFar, fovY;
+            public float frameTimeMs, cameraNear, cameraFar, fovY;
             public int reset, hdr, depthInverted;
         }
 
-        [DllImport(Dll, CharSet = CharSet.Unicode)] private static extern void WU_SetModFolder(string dir);
+        [DllImport(Dll, CharSet = CharSet.Unicode)] private static extern int WU_SetModFolder(string dir);
         [DllImport(Dll)] private static extern int WU_Renderer();
         [DllImport(Dll)] private static extern int WU_Available();
         [DllImport(Dll)] private static extern IntPtr WU_Message();
         [DllImport(Dll)] private static extern IntPtr WU_EventFunc();
 
-        private static bool s_loaded, s_asked;
+        [DllImport(Dll)] internal static extern int WU_ReflexAvailable();
+        [DllImport(Dll)] internal static extern int WU_ReflexMode(int mode);
+        [DllImport(Dll)] internal static extern void WU_ReflexSleep(ulong frame);
+        [DllImport(Dll)] internal static extern void WU_ReflexSimulationEnd(ulong frame);
+        [DllImport(Dll)] internal static extern IntPtr WU_MarkerFunc();
+
+        internal static bool Loaded => s_loaded;
+        private static bool s_loaded;
         private static int s_ready;
         private static IntPtr s_event;
         private static string s_lastMessage = "";
@@ -42,20 +49,21 @@ namespace WiresUpscalers
         {
             try
             {
-                WU_SetModFolder(modDir);
+                // the vendors' DLLs come packed; unpacked here once, before anything loads them
+                int failed = WU_SetModFolder(modDir);
+                if (failed > 0) Plugin.Warn(failed + " packed upscaler file(s) couldn't be unpacked; check the mod folder can be written to.");
                 int renderer = WU_Renderer();
                 if (renderer < 0) { Plugin.Warn("Unity didn't hand the native part its graphics device; restart Valheim once."); return; }
                 s_event = WU_EventFunc();
                 for (int i = 0; i < s_params.Length; i++) s_params[i] = Marshal.AllocHGlobal(Marshal.SizeOf<Params>());
                 s_loaded = true;
                 // asked right away, so the settings menu knows by the time it opens
-                s_asked = true;
                 Issue(EventDetect, IntPtr.Zero);
             }
             catch (Exception e) { Plugin.Warn("Native part unavailable: " + e.Message); }
         }
 
-        // What this PC can run; asks the render thread once, ready a frame later.
+        // What this PC can run, ready a frame after Start asked.
         internal static int Available
         {
             get
@@ -63,11 +71,6 @@ namespace WiresUpscalers
                 if (!s_loaded) return 0;
                 if (s_ready != 0) return s_ready;
                 int a = WU_Available();
-                if ((a & Ready) == 0 && !s_asked)
-                {
-                    s_asked = true;
-                    Issue(EventDetect, IntPtr.Zero);
-                }
                 if ((a & Ready) != 0) { s_ready = a; LogMessage(); }
                 return a;
             }
