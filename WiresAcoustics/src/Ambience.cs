@@ -20,6 +20,13 @@ namespace WiresAcoustics
     {
         private static readonly AccessTools.FieldRef<AudioMan, AudioSource> AmbientLoop = AccessTools.FieldRefAccess<AudioMan, AudioSource>("m_ambientLoopSource");
         private static readonly AccessTools.FieldRef<AudioMan, AudioSource> WindLoop = AccessTools.FieldRefAccess<AudioMan, AudioSource>("m_windLoopSource");
+        private static readonly AccessTools.FieldRef<EnvMan, string> ForcedEnv = AccessTools.FieldRefAccess<EnvMan, string>("m_forceEnv");
+        // In a cave or dungeon the environment comes from the place (its EnvZone), and so does the
+        // ambient loop: the Frost Caves' drone, a crypt's air. That's the sound of where you are, not
+        // the outside coming through the walls, so it isn't muffled or sent to openings.
+        private static bool s_placeLoop;
+        private static bool PlaceLoop() => EnvMan.instance != null &&
+            (!string.IsNullOrEmpty(ForcedEnv(EnvMan.instance)) || !string.IsNullOrEmpty(EnvZone.GetEnvironment()));
         private const int Openings = 2;
         private const float OutsideBy = 1f; // how far outside its opening a copy sits (m)
         private static float s_gain = 1f, s_cutoff = 22000f, s_inside;
@@ -377,7 +384,7 @@ namespace WiresAcoustics
                 // Rain is no longer artificially emitted by one/two door
                 // sources. The separately measured ground-impact field
                 // accounts for all exposed exterior directions instead.
-                Play(slot, 0, amb, rainNow ? 0f :
+                Play(slot, 0, amb, rainNow || s_placeLoop ? 0f :
                     apertureGain * rainInside, width, listener);
                 Play(slot, 1, wind, apertureGain * s_inside, width, listener);
                 // Opening sources reuse the original looping recording.
@@ -497,6 +504,7 @@ namespace WiresAcoustics
             EnvSetup env = EnvMan.instance != null
                 ? EnvMan.instance.GetCurrentEnvironment() : null;
             AudioSource outdoor = AmbientLoop(man);
+            s_placeLoop = PlaceLoop();
             // Room jobs deliberately stop when the listener is stationary.
             // Valheim changes its ambient AudioClip independently of that
             // geometry. Rebind the existing opening sources from this
@@ -575,6 +583,7 @@ namespace WiresAcoustics
             float diffuseBed = rainPlaying ?
                 rainGain :
                 s_gain * (1f - Mathf.Clamp01(s_openingMix));
+            if (s_placeLoop) { diffuseBed = 1f; ambientCut = 22000f; }
             if (Mathf.Abs(diffuseBed - s_bedGain) > 1e-4f ||
                 Mathf.Abs(ambientCut - s_bedCut) > .5f)
             {
@@ -716,6 +725,7 @@ namespace WiresAcoustics
             s_insideTarget = 0f; s_bestOpening = 0f;
             s_openingMixTarget = s_openingMix = 0f;
             s_routedAmbientClip = s_lastRainClip = null;
+            s_placeLoop = false;
             s_identifiedWindClip = null; s_identifiedIsWind = false;
             s_exposureWindFrom = Vector3.zero; s_windWay = Vector3.zero;
             s_exposureTarget = s_exposure = 1f;

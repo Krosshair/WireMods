@@ -1,3 +1,7 @@
+## 0.8.5
+
+* Fixed: in every dungeon and cave (Burial Chambers, Sunken Crypts, Frost Caves, Infested Mines and the rest) the place's ambient loop could go quiet or silent deeper inside. It now plays as the sound of the place you're in.
+
 ## 0.8.4
 
 * Fixed: raising the ground with the hoe or cultivator sounded muffled, as if it came from under the ground. It now plays from the new surface.
