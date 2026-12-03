@@ -659,7 +659,7 @@ namespace WiresShadows
                 // draw them), items (drawn on their own), rugs, see-through ones, ones set not to cast,
                 // and lower-detail models (always the full-detail one: the spice rack's herbs and frame).
                 if (MachineHidden.Contains(r) || SwingHidden.Contains(r) || LogHidden.Contains(r) ||
-                    StandVisuals.Contains(r) || DropVisuals.Contains(r) || flat || looseItem || SeeThrough(r) ||
+                    StandVisuals.Contains(r) || DropVisuals.Contains(r) || flat || looseItem || SeeThrough(r) || Liquid(r) ||
                     r.shadowCastingMode == ShadowCastingMode.Off || FarLod(r))
                     continue;
                 // two-sided sheets drawn from both sides (DrawUntaggedOnePass)
@@ -740,6 +740,16 @@ namespace WiresShadows
                 if (m == null || CastsShadow(m))
                     return false;
             return true;
+        }
+
+        // Tar (Custom/Tar, the tar pits' pools): a black liquid, left out of the maps like water.
+        private static bool Liquid(Renderer r)
+        {
+            r.GetSharedMaterials(Materials);
+            foreach (Material m in Materials)
+                if (m != null && m.shader.name == "Custom/Tar")
+                    return true;
+            return false;
         }
 
         // A flat mesh (a banner, a hanging bundle of herbs, a painting): drawn

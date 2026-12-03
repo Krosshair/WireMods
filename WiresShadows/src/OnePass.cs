@@ -213,6 +213,58 @@ namespace WiresShadows
             return flat;
         }
 
+        // ---- Tessellated surfaces cast from below their bumps ----
+        // Valheim's ground (Custom/Heightmap) is cut finer and pushed out along its normals on the card, by
+        // up to its material's Displacement (0.05 near you, 0.2 on the distant ground). The maps had the
+        // plain mesh, so every dip of the surface you see lay behind it and went dark. Into the maps such a
+        // surface goes as a copy lowered along its normals by that Displacement: all of what you see is in
+        // front of it, as the stone walls' faces are. Any shader with Tessellation and Displacement gets it.
+        private static readonly int TessId = Shader.PropertyToID("_Tess"), DisplacementId = Shader.PropertyToID("_Displacement");
+        private static readonly Dictionary<Mesh, Mesh> LoweredMeshes = new Dictionary<Mesh, Mesh>();
+        private static readonly Dictionary<Vector3, Vector3> s_weld = new Dictionary<Vector3, Vector3>();
+
+        // The lowered copy to draw this part with, or null to draw it as it is.
+        private static Mesh Lowered(Renderer r, Material m)
+        {
+            if (m == null || !m.HasProperty(TessId) || !m.HasProperty(DisplacementId) || r.isPartOfStaticBatch) return null;
+            float depth = m.GetFloat(DisplacementId);
+            if (depth <= 0f || !r.TryGetComponent(out MeshFilter filter)) return null;
+            Mesh mesh = filter.sharedMesh;
+            if (mesh == null || !mesh.isReadable) return null;
+            if (LoweredMeshes.TryGetValue(mesh, out Mesh low) && low != null) return low;
+            Vector3[] v = mesh.vertices, n = mesh.normals;
+            if (n.Length != v.Length) return null;
+            // one direction per point, so a seam where normals split doesn't open a gap
+            s_weld.Clear();
+            for (int i = 0; i < v.Length; i++)
+                s_weld[v[i]] = s_weld.TryGetValue(v[i], out Vector3 sum) ? sum + n[i] : n[i];
+            for (int i = 0; i < v.Length; i++)
+                v[i] -= s_weld[v[i]].normalized * depth;
+            s_weld.Clear();
+            low = Object.Instantiate(mesh);
+            low.hideFlags = HideFlags.HideAndDontSave;
+            low.vertices = v;
+            low.RecalculateBounds();
+            LoweredMeshes[mesh] = low;
+            return low;
+        }
+
+        // A piece of ground rebuilt (dug, levelled) or unloaded: its copy goes, made again when next drawn.
+        internal static void GroundChanged(Mesh mesh)
+        {
+            if (mesh == null || !LoweredMeshes.TryGetValue(mesh, out Mesh low)) return;
+            if (low != null) Object.Destroy(low);
+            LoweredMeshes.Remove(mesh);
+        }
+
+        // A part, lowered if its surface is tessellated.
+        private static void DrawPart(CommandBuffer cb, Renderer r, Material draw, Material orig, int sub)
+        {
+            Mesh low = Lowered(r, orig);
+            if (low != null && sub < low.subMeshCount) cb.DrawMesh(low, r.localToWorldMatrix, draw, sub, 1);
+            else cb.DrawRenderer(r, draw, sub, 1);
+        }
+
         // ---- The same for moving maps: a swinging door, a piece just placed ----
         private struct RippledFace { internal int Slice, Face, Start, Count; internal Vector3 Light; internal float Near, Range; internal Rect Rect; }
         private static readonly List<Rippled> s_movingParts = new List<Rippled>();
@@ -293,7 +345,7 @@ namespace WiresShadows
                 r.GetSharedMaterials(Materials);
                 int sub = t.DirectSub[i];
                 if (sub >= Materials.Count || Materials[sub] == null || TakeRippled(r, Materials[sub], sub)) continue;
-                cb.DrawRenderer(r, ClipMaterial(Materials[sub], FrontBackShader), sub, 1);
+                DrawPart(cb, r, ClipMaterial(Materials[sub], FrontBackShader), Materials[sub], sub);
             }
         }
 
@@ -344,7 +396,7 @@ namespace WiresShadows
                 bool item = StandVisuals.Contains(r) || DropVisuals.Contains(r);
                 if (!item && orig != null && TakeRippled(r, orig, sub)) continue;
                 Material m = orig != null ? ClipMaterial(orig, FrontBackShader, item) : _frontBackMat;
-                cb.DrawRenderer(r, m, sub, 1);
+                DrawPart(cb, r, m, orig, sub);
             }
         }
 

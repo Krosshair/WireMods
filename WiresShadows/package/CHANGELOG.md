@@ -1,3 +1,8 @@
+## 0.7.1
+
+* Fixed: dark spots on the ground around fires and torches.
+* Tar no longer casts shadows from lights.
+
 ## 0.7.0
 
 * Cleaned up how lights are told of changes (placed, broken, machine, look changed) and removed the unused depth-and-colour map mode. No change in how it looks or runs intended.

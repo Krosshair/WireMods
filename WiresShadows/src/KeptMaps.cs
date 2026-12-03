@@ -134,4 +134,24 @@ namespace WiresShadows
             ShadowCache.TerrainChanged(pos, modifier.GetRadius() + 1f);
         }
     }
+
+    // Valheim rebuilds a piece of ground in the same mesh: its lowered copy (OnePass.Lowered) is out of date.
+    [HarmonyLib.HarmonyPatch(typeof(Heightmap), "RebuildRenderMesh")]
+    internal static class GroundRebuilt
+    {
+        private static void Postfix(Heightmap __instance)
+        {
+            if (__instance.TryGetComponent(out MeshFilter filter)) ShadowCache.GroundChanged(filter.sharedMesh);
+        }
+    }
+
+    // ...or unloads it, mesh and all.
+    [HarmonyLib.HarmonyPatch(typeof(Heightmap), "OnDestroy")]
+    internal static class GroundUnloaded
+    {
+        private static void Prefix(Heightmap __instance)
+        {
+            if (__instance.TryGetComponent(out MeshFilter filter)) ShadowCache.GroundChanged(filter.sharedMesh);
+        }
+    }
 }
