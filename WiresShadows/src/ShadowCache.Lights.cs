@@ -232,8 +232,8 @@ namespace WiresShadows
             AccessTools.FieldRefAccess<LightLod, float>("m_baseRange");
 
         // Lights that move every frame (a torch in a hand, a rolling glowing
-        // item, the building preview's light): the game's own per-frame
-        // shadows, as a vanilla shadowed light. A near plane keeps the light's
+        // item, the building preview's light): Unity's per-frame shadows,
+        // read by the light shader the mod's way (WireUnityCube). A near plane keeps the light's
         // own item or bracket out of them. Carried: only torches, a weapon's
         // aura shouldn't shade the weapon.
         internal static void MovingLight(Light light, bool on, string why)
@@ -263,6 +263,10 @@ namespace WiresShadows
                 }
                 light.shadowNearPlane = Mathf.Max(light.shadowNearPlane, own);
                 light.shadowStrength = 1f;
+                // The light shader reads Unity's map with the mod's own bias (WireUnityCube).
+                // Unity's normal bias would shrink the casters in that map on top of it, and the
+                // cached maps have none, so leave it out for the two to match.
+                light.shadowNormalBias = 0f;
             }
         }
 
@@ -773,6 +777,7 @@ namespace WiresShadows
                     if (!(r is ParticleSystemRenderer) && r.GetComponent<Collider>() == null &&
                         (StaticLayerMask & (1 << r.gameObject.layer)) == 0)
                         r.gameObject.layer = s_pieceLayer;
+            FarItems.Remove(item);
             if (!Items.Contains(item)) Items.Add(item);
             DropCaster d = GetDrop(item, item.transform.position);
             if (!d.Mounted && !d.Placed) PlaceDrop(d);
@@ -845,6 +850,7 @@ namespace WiresShadows
             if (System.Object.ReferenceEquals(item, null) || !Drops.TryGetValue(item, out DropCaster d))
             {
                 Items.Remove(item);
+                FarItems.Remove(item);
                 return;
             }
             _dropChangedFrame = Time.frameCount;
@@ -868,6 +874,7 @@ namespace WiresShadows
                 foreach (Renderer r in d.Renderers) DropVisuals.Remove(r);
             Drops.Remove(item);
             Items.Remove(item);
+            FarItems.Remove(item);
         }
 
         private static void CleanupDroppedItems()

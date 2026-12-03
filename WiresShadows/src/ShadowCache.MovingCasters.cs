@@ -155,6 +155,7 @@ namespace WiresShadows
                 Items.RemoveAll(it => it == null);
                 ReviewResting();
                 CleanupDroppedItems();
+                ReviewFarItems(main.transform.position);
             }
             Vector3 cameraPosition = main.transform.position;
             // what moving shadows are judged by: you (your character), not where the camera points

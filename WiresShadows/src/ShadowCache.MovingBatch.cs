@@ -397,6 +397,47 @@ namespace WiresShadows
         // edge (by the nearest moving thing). No source: judgement values.
         private static int FaintEvery(float share) => share < .5f ? 1 : share < .7f ? 2 : share < .85f ? 3 : 4;
 
+        // Dropped items come to rest, waiting to go into the cached maps together: once none has
+        // come to rest for as long as resting takes (ItemSettle), or the first has waited as long as
+        // a placed piece's moving shadow is kept (PlacementSeconds). In one frame, every face they
+        // cover is redrawn once, not once an item.
+        private static readonly List<DropCaster> SettleQueue = new List<DropCaster>();
+        private static float _firstSettleQueued, _lastSettleQueued;
+        private static void FlushSettled()
+        {
+            if (SettleQueue.Count == 0 ||
+                Time.time - _lastSettleQueued < ItemSettle && Time.time - _firstSettleQueued < PlacementSeconds)
+                return;
+            foreach (DropCaster d in SettleQueue)
+            {
+                // moved again, taken or gone since: not now (it comes back when it rests again)
+                if (d.Item == null || !d.Stable || d.Placed || d.Mounted || d.Body == null)
+                    continue;
+                if (!d.Body.IsSleeping()) { d.Stable = false; d.LastMotion = Time.time; continue; } // woken: it rests again first
+                d.Loose = true;
+                PlaceDrop(d);
+                BridgeDrop(d); // the resting branch takes it off the every-frame list next frame
+            }
+            SettleQueue.Clear();
+        }
+
+        // Items farther than moving shadows reach (Distance + 30 m, as GatherCasters): every item in
+        // the loaded area was checked each frame for as long as it lay there. Back on the every-frame
+        // list once in reach; a second's walk is well inside the 30 m past the shadow distance.
+        internal static readonly List<ItemDrop> FarItems = new List<ItemDrop>();
+        private static void ReviewFarItems(Vector3 cam)
+        {
+            float far = Plugin.Distance + 30f, far2 = far * far;
+            for (int i = FarItems.Count - 1; i >= 0; i--)
+            {
+                ItemDrop it = FarItems[i];
+                if (it != null && (it.transform.position - cam).sqrMagnitude > far2) continue;
+                if (it != null) Items.Add(it);
+                FarItems[i] = FarItems[FarItems.Count - 1];
+                FarItems.RemoveAt(FarItems.Count - 1);
+            }
+        }
+
         private void GatherCasters(Vector3 cam, List<Character> characters)
         {
             Casters.Clear();
@@ -419,7 +460,15 @@ namespace WiresShadows
                 if (it == null || !it.isActiveAndEnabled) continue;
                 Transform tr = it.transform;
                 Vector3 pos = tr.position;
-                if ((pos - cam).sqrMagnitude > far2) continue;
+                if ((pos - cam).sqrMagnitude > far2)
+                {
+                    // out of shadow reach: looked at once a second (ReviewFarItems), not every frame
+                    FarItems.Add(it);
+                    Items[i] = Items[Items.Count - 1];
+                    Items.RemoveAt(Items.Count - 1);
+                    i--;
+                    continue;
+                }
                 DropCaster d = GetDrop(it, pos);
                 if (!d.Mounted && !d.Placed && it.IsPiece()) PlaceDrop(d);
                 if (d.Mounted || d.Placed)
@@ -460,12 +509,14 @@ namespace WiresShadows
                     // every-frame list (it was checked and drawn into the moving maps every frame for
                     // as long as it lay there). Its moving shadow stays till the lights in view have
                     // it (a placement); if it's moved again it comes back (ReviewResting).
+                    // Not on its own: a broken build drops dozens that come to rest one after
+                    // another, and each one redrew the same faces of every light in reach. They
+                    // wait together (FlushSettled), keeping their moving shadow meanwhile.
                     if (!d.Mounted && d.Body != null && d.Body.IsSleeping())
                     {
-                        d.Loose = true;
-                        PlaceDrop(d);
-                        BridgeDrop(d);
-                        continue; // the resting branch above takes it off the list next frame
+                        if (SettleQueue.Count == 0) _firstSettleQueued = Time.time;
+                        _lastSettleQueued = Time.time;
+                        SettleQueue.Add(d);
                     }
                 }
                 d.CurrentPosition = pos;
@@ -485,6 +536,7 @@ namespace WiresShadows
                         Quantize(pos, 200f) * 7 + Quantize(tr.eulerAngles, 2f),
                         false, d.Renderers, false, KindDrop);
             }
+            FlushSettled();
             foreach (Swing w in Swings)
                 AddGroup(w.Center, w.Radius, Time.frameCount, false, w.Renderers, false, KindSwing); // moving every frame of the swing
             // just placed: still, so drawn once into the moving maps, not every frame

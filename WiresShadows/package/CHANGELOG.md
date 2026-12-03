@@ -1,3 +1,10 @@
+## 0.7.3
+
+* Shadows from fires and torches stay sharp on Valheim's Low shadow quality (it used to halve their maps).
+* Carried torches, ship and cart lights and other moving lights now have the same shadow edges as fires and placed torches.
+* Shadow maps now use the video memory Windows sets aside for Valheim instead of a fixed fifth of the card, so more lights keep their shadows where there is room.
+* Fixed: lag while lots of dropped items come to rest, such as after breaking pieces while building.
+
 ## 0.7.2
 
 * Fixed: dark spots on the ground around fires and torches.

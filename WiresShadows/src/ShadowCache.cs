@@ -710,15 +710,27 @@ namespace WiresShadows
                 CharacterRenderers.Remove(c);
         }
 
-        // Video memory. All of it was sized for a big card: on 8 GB and less the maps (above 2 GB
-        // with every moving map in use) push the game's own textures out to system memory, and
-        // everything slows. The maps may take a fifth of the card's memory (a judgement value, no
-        // source). What doesn't fit is given up in this order: moving maps (down to 6 near and 2
-        // distant lights), near slots (down to 12), near resolution (1024 -> 512), near slots (down
+        // Video memory. Maps that don't fit push the game's textures out to system memory, and
+        // everything slows. The maps may take what Windows' budget for the game leaves free
+        // (MapBudget); without that budget, a fifth of the card (a judgement value, no source).
+        // What doesn't fit is given up in this order: moving maps (down to 6 near and 2
+        // distant lights), near slots (down to 12), near resolution (halved, down to 512), near slots (down
         // to 8). Sizes as allocated below (Need).
         private const float VramShare = .2f;
+        private long _heldFixed; // the maps' bytes outside the pools (moving maps, scratch), as last set up
+
+        // Bytes the maps may use in all, `held` being what they hold now: Windows' budget for the game
+        // minus what everything else in it uses (VideoMemory), as games size their streaming.
+        private static long MapBudget(long held)
+        {
+            if (VideoMemory.Query(out long budget, out long usage))
+                return System.Math.Max(0L, budget - System.Math.Max(0L, usage - held));
+            int vram = SystemInfo.graphicsMemorySize; // MB
+            return vram > 0 ? (long)(vram * VramShare) << 20 : long.MaxValue / 4;
+        }
         private int _nearMovingCap = NearMax, _farMovingCap = Plugin.FarMovingLights;
         private int _fitKey = int.MinValue, _fitRes, _fitSlots, _fitNearMoving, _fitFarMoving;
+        private long _fitBudget; // MapBudget when the sizes were last worked out
 
         // Bytes a texel, as allocated below. The cached and moving maps are kept only as 16-bit
         // comparison depth (2 B); the colour versions (RHalf 2 B, RGHalf 4 B) are scratch faces and
@@ -756,15 +768,15 @@ namespace WiresShadows
 
         private void FitToMemory(ref int res, ref int slots, int far, int farRes)
         {
-            int vram = SystemInfo.graphicsMemorySize; // MB
-            int key = ((vram * 31 + res) * 31 + slots) * 31 + far;
+            // Worked out again only when the settings change: a budget that moves a little mustn't
+            // throw every map away. Pools still follow it as they grow (GrowPool).
+            int key = (res * 31 + slots) * 31 + far;
             if (key != _fitKey)
             {
                 _fitKey = key;
                 int r = res, s = slots, nm = slots, fm = Mathf.Min(Plugin.FarMovingLights, Mathf.Max(1, far));
-                long budget = (long)(vram * VramShare) << 20;
-                if (vram > 0)
-                    while (Need(r, s, far, farRes, nm + fm) > budget)
+                long budget = MapBudget(_tiered ? _heldFixed + PoolBytes() : 0L);
+                while (Need(r, s, far, farRes, nm + fm) > budget)
                     {
                         if (nm > 6) nm = Mathf.Max(6, nm - 2);
                         else if (fm > 2) fm--;
@@ -773,8 +785,8 @@ namespace WiresShadows
                         else if (s > 8) { s--; nm = Mathf.Min(nm, s); }
                         else break;
                     }
-                _fitRes = r; _fitSlots = s; _fitNearMoving = nm; _fitFarMoving = fm;
-                Plugin.Log.LogInfo("Video memory " + vram + " MB: shadow maps up to ~" + (Need(r, s, far, farRes, nm + fm) >> 20) +
+                _fitRes = r; _fitSlots = s; _fitNearMoving = nm; _fitFarMoving = fm; _fitBudget = budget;
+                Plugin.Log.LogInfo("Video memory for shadow maps " + (budget >> 20) + " MB: up to ~" + (Need(r, s, far, farRes, nm + fm) >> 20) +
                     " MB (" + s + " near lights at " + r + " px, moving shadows for " + nm + " near and " + fm + " distant lights).");
             }
             res = _fitRes;
@@ -799,10 +811,9 @@ namespace WiresShadows
                 }
                 return false;
             }
-            // Following the game: what Unity gives a point light near you at the
-            // current shadow quality (its reach fills the screen, capped at
-            // 1024; only Low comes out at 512).
-            int res = QualitySettings.shadowResolution == ShadowResolution.Low ? 512 : 1024;
+            // 1024 at every shadow quality: the maps are kept, not redrawn each frame, so a smaller
+            // size (Valheim gives 512 on Low) saves nothing worth the blur.
+            int res = 1024;
             int slots = SlotCount, far = FarCount, ultra = UltraCount;
             int farRes = res / 4;
             FitToMemory(ref res, ref slots, far + ultra, farRes);
@@ -824,13 +835,12 @@ namespace WiresShadows
             ResetDynPool();
             Shader.SetGlobalFloat("_WireDynRes", res);
 
-            // The cached maps' pools: what's left of the memory share after the moving maps and scratch.
+            // The cached maps' pools: what's left of the memory budget after the moving maps and scratch.
             long r2 = (long)res * res;
             long other = (long)(_fitNearMoving + _fitFarMoving) * 6 * r2 * 2 + r2 * 2 * 24
                 + (SystemInfo.supportsGeometryShaders ? r2 * 4 * 6 * (ScratchCubes - 1) : 0); // the batch's extra scratch cubes (RFloat)
-            int vram = SystemInfo.graphicsMemorySize;
-            long budget = vram > 0 ? ((long)(vram * VramShare) << 20) - other : long.MaxValue / 4;
-            _tiered = SetUpTiers(System.Math.Max(budget, 0L));
+            _heldFixed = other;
+            _tiered = SetUpTiers(System.Math.Max(_fitBudget - other, 0L));
             if (!_tiered)
             {
                 ReleaseTiers();

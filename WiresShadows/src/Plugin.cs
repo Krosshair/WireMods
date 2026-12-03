@@ -18,7 +18,7 @@ namespace WiresShadows
     {
         public const string Guid = "wire.valheim.shadows";
         public const string Name = "Wire's Shadows";
-        public const string Version = "0.7.2";
+        public const string Version = "0.7.3";
 
         private const string BundleResource = "wiresshadows.bundle"; // the shaders, built into the DLL
 
@@ -26,7 +26,6 @@ namespace WiresShadows
         // Benchmark temporarily turns the cached path off; normal play always uses it.
         internal static bool CachedShadows = true;
         internal const int Slots = 24;
-        internal const int Resolution = 1024;
         internal const int FarSlots = 40;
         internal const int UltraSlots = 24;
         internal const float UltraDistance = 150f;

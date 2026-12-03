@@ -93,14 +93,42 @@ Shader "Hidden/WireToonDeferredShading"
                 return o;
             }
 
+            #if (defined(POINT) || defined(POINT_COOKIE)) && defined(SHADOWS_CUBE)
+            // UnityDeferredCalculateLightParams for a point light, without its shadow: that one is read
+            // later, the mod's way (CalculateLight)
+            void WireUnityLightParams(unity_v2f_deferred i, out float3 outWorldPos, out float2 outUV,
+                out half3 outLightDir, out float outAtten, out float outFadeDist)
+            {
+                i.ray = i.ray * (_ProjectionParams.z / i.ray.z);
+                float2 uv = i.uv.xy / i.uv.w;
+                float depth = Linear01Depth(SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, uv));
+                float4 vpos = float4(i.ray * depth, 1);
+                float3 wpos = mul(unity_CameraToWorld, vpos).xyz;
+                float3 tolight = wpos - _LightPos.xyz;
+                float atten = tex2D(_LightTextureB0, (dot(tolight, tolight) * _LightPos.w).rr).r;
+                #if defined(POINT_COOKIE)
+                atten *= texCUBEbias(_LightTexture0, float4(mul(unity_WorldToLight, half4(wpos, 1)).xyz, -8)).w;
+                #endif
+                outWorldPos = wpos;
+                outUV = uv;
+                outLightDir = -normalize(tolight);
+                outAtten = atten;
+                outFadeDist = UnityComputeShadowFadeDistance(wpos, vpos.z);
+            }
+            #endif
+
             half4 CalculateLight(unity_v2f_deferred i, int slot)
             {
                 float3 wpos;
                 float2 uv;
                 float atten, fadeDist;
                 half3 lightDir;
+                #if (defined(POINT) || defined(POINT_COOKIE)) && defined(SHADOWS_CUBE)
+                WireUnityLightParams(i, wpos, uv, lightDir, atten, fadeDist);
+                #else
                 UnityDeferredCalculateLightParams(i, wpos, uv, lightDir, atten, fadeDist);
-                #if (defined(POINT) || defined(POINT_COOKIE)) && !defined(SHADOWS_CUBE)
+                #endif
+                #if defined(POINT) || defined(POINT_COOKIE)
                 float2 pixel = fwidth(uv); // before the early return: neighbouring pixels take part
                 #endif
                 // Out of the light's reach (the sphere covers pixels far behind or in front of it):
@@ -130,6 +158,17 @@ Shader "Hidden/WireToonDeferredShading"
                     float depth = Linear01Depth(raw);
                     float3 viewPos = i.ray * (_ProjectionParams.z / i.ray.z) * depth;
                     cameraRelative = mul((float3x3)unity_CameraToWorld, viewPos);
+                }
+                #endif
+                #if (defined(POINT) || defined(POINT_COOKIE)) && defined(SHADOWS_CUBE)
+                // Unity's own map, read the mod's way (WireUnityCube), only where the light faces the surface
+                if (dot(normal, lightDir) > 0)
+                {
+                    float raw = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, uv);
+                    cameraRelative = WireReconstructReceiver(uv, raw);
+                    faceNormal = WireFaceNormal(uv, pixel, raw, cameraRelative, WIRE_SIDE_DEPTHS(uv, pixel));
+                    float realtime = WireUnityCube(WireLightRelative(cameraRelative, _LightPos.xyz), normal, faceNormal);
+                    atten *= UnityMixRealtimeAndBakedShadows(realtime, UnityDeferredSampleShadowMask(uv), UnityComputeShadowFade(fadeDist));
                 }
                 #endif
                 return half4(WireShade(gbuffer0, gbuffer1, normal, faceNormal, cameraRelative, lightDir, atten, _LightColor.rgb, slot, _LightPos.xyz), 1);

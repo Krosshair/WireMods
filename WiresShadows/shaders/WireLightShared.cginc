@@ -132,6 +132,61 @@ float WireFiltered(int map, float cube, float res, float invRange, float3 v, flo
                    WireTierTap(map, onFace + u - w, cube, compare) + WireTierTap(map, onFace - u - w, cube, compare));
 }
 
+#if defined(SHADOWS_CUBE)
+// Lights the mod leaves to Unity (a torch in a hand, a lantern on a ship): Unity draws their cube map each
+// frame, read here the way the mod reads its own (WireFiltered): the point moved off its surface along the
+// smooth normal, 2 mm oriented bias, four comparisons half a texel out. Unity's map holds no slope bias,
+// so the one the mod's maps hold (WireShadowFrontBack, Biased) is undone on the receiver's side instead,
+// worked out from the receiving surface's plane: it is the surface that would shade itself.
+float WireUnityCube(float3 v, float3 normal, float3 faceNormal)
+{
+    uint size, sizeH;
+    _ShadowMapTexture.GetDimensions(size, sizeH);
+    float res = size;
+    float3 a = abs(v);
+    float m = max(max(a.x, a.y), a.z);
+    float plane = dot(faceNormal, v); // the receiving plane: faceNormal . p = plane
+    float facing = dot(normal, v) / length(v);
+    v += (facing < 0 ? normal : -normal) * (2 * m / res * sqrt(saturate(1 - facing * facing)));
+    a = abs(v);
+    m = max(max(a.x, a.y), a.z);
+    float3 onFace = v / m, u, w;
+    if (a.x >= m) { u = float3(0, 1, 0); w = float3(0, 0, 1); }
+    else if (a.y >= m) { u = float3(1, 0, 0); w = float3(0, 0, 1); }
+    else { u = float3(1, 0, 0); w = float3(0, 1, 0); }
+    float axial = m + (plane < 0 ? -0.002 : 0.002);
+    // Biased(): distance / (1 - slope * z) + longer, both per texel (2 / res of the face). On the plane 1 / z
+    // steps by (|N.u| + |N.w|) * 2 / res / |plane|, a ray's length over its depth by (|s| + |t|) / len.
+    // Lit where the map's distance reaches (receiver - longer) * (1 - slope * z).
+    float texel = 2 / res;
+    float len = length(onFace);
+    float slope = 1.5 * (abs(dot(faceNormal, u)) + abs(dot(faceNormal, w))) * texel / max(abs(plane), 1e-5);
+    float longer = 1.5 * axial * (abs(dot(onFace, u)) + abs(dot(onFace, w))) / len * texel;
+    axial = max(axial * len - longer, 1e-4) * max(1 - slope * axial, 1e-4) / len;
+    u /= res;
+    w /= res; // half a texel
+    float4 lit;
+    #if defined(SHADOWS_CUBE_IN_DEPTH_TEX)
+        float compare = -_LightProjectionParams.x + _LightProjectionParams.y / max(axial, 1e-5);
+        #if defined(UNITY_REVERSED_Z)
+            compare = 1.0 - compare;
+        #endif
+        lit.x = UNITY_SAMPLE_TEXCUBE_SHADOW(_ShadowMapTexture, float4(onFace + u + w, compare));
+        lit.y = UNITY_SAMPLE_TEXCUBE_SHADOW(_ShadowMapTexture, float4(onFace - u + w, compare));
+        lit.z = UNITY_SAMPLE_TEXCUBE_SHADOW(_ShadowMapTexture, float4(onFace + u - w, compare));
+        lit.w = UNITY_SAMPLE_TEXCUBE_SHADOW(_ShadowMapTexture, float4(onFace - u - w, compare));
+    #else
+        // the map holds the distance (length * _LightPositionRange.w), read point by point
+        float compare = axial * len * _LightPositionRange.w;
+        lit.x = SampleCubeDistance(onFace + u + w) >= compare;
+        lit.y = SampleCubeDistance(onFace - u + w) >= compare;
+        lit.z = SampleCubeDistance(onFace + u - w) >= compare;
+        lit.w = SampleCubeDistance(onFace - u - w) >= compare;
+    #endif
+    return lerp(_LightShadowData.r, 1.0, dot(lit, 0.25));
+}
+#endif
+
 float WireTierStatic(float3 v, float3 normal, float3 faceNormal, int slot)
 {
     int tier = (int)_WireMapTier[slot];

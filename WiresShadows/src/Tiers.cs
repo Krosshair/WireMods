@@ -90,10 +90,12 @@ namespace WiresShadows
         {
             int old = _poolUsed[tier].Count;
             if (cubes <= old) return true;
-            if (!force && PoolBytes() + (cubes - old) * CubeBytes(tier) > _poolBudget) return false;
+            // The budget as it is now: the game's own use of memory moves (a new area's textures).
+            if (!force) _poolBudget = System.Math.Max(0L, MapBudget(_heldFixed + PoolBytes()) - _heldFixed);
+            if (!force &&PoolBytes() + (cubes - old) * CubeBytes(tier) > _poolBudget) return false;
             // Room to spare, not one cube at a time: every growth is a new texture and a copy of every
             // map in it, a hitch on the frame it happens (walking about grew a pool by one cube a
-            // dozen times in a row). A quarter more, at least 4, as far as the memory share allows.
+            // dozen times in a row). A quarter more, at least 4, as far as the budget allows.
             int roomy = Mathf.Max(cubes, old + Mathf.Max(4, old / 4));
             if (force || PoolBytes() + (roomy - old) * CubeBytes(tier) <= _poolBudget) cubes = roomy;
             int r = TierRes(tier);
@@ -135,7 +137,7 @@ namespace WiresShadows
                 int used = 0;
                 foreach (bool u in _poolUsed[k]) if (u) used++;
                 int need = used + _waiting[k];
-                if (need > _poolUsed[k].Count) GrowPool(k, need); // over the memory share: AllocCube falls back as before
+                if (need > _poolUsed[k].Count) GrowPool(k, need); // over the budget: AllocCube falls back as before
             }
         }
 
