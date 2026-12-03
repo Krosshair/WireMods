@@ -1,6 +1,6 @@
 # Wire's Acoustics: context
 
-Released 0.8.2 (2026-11-26): water muffling removed (Underwater.cs, the Under water setting, and the filter's global gain/cutoff stage only it used; code in `_removed/NO_UNDERWATER_20261126`). Bonemaws went silent in water (reported on Discord). Ray traced sound: reverb from the real room, muffling by material, sound through openings, distance, air, ground, wind, HRTF.
+0.9.0 ready to publish (2026-12-03): sound placement update (below). Ray traced sound: reverb from the real room, muffling by material, sound through openings, distance, air, ground, wind, HRTF.
 
 ## Architecture
 - `Filter.cs` (AcousticFilter): per-sound OnAudioFilterRead on the audio thread: gain + 2-stage low-pass (occlusion, global), air FIR, ground dip, then `Spatialize` (HRTF) on stereo output only. Budget switches the callback's work on/off (a flag, never component enable: that stalls Unity's mixer).
@@ -14,6 +14,13 @@ Released 0.8.2 (2026-11-26): water muffling removed (Underwater.cs, the Under wa
 
 - Ambience.cs muffles AudioMan's ambient loop as "outside through the walls". In a cave/dungeon (EnvMan.m_forceEnv set by the interior's EnvZone, or a non-forced EnvZone) that loop is the place's own (Caves, Crypt, SunkenCrypt, InfectedMine, Queen, Morkhalla, TheHollow, DN_Bossroom all have one): left unmuffled, no opening copies (0.8.5, Nexus report 2026-12-03). Vanilla reverb zones are only disabled (Room.RemoveZone), never the cause.
 
+## Sound placement (Spots, Animated, WeaponParts, Area.Voice, Equip)
+- Spots.Place (EffectList.Create postfix) moves a character's sounds by KindOf (clip/name words, cached per clip + name): Voice to the head, Limb to the swinging part, Ground stays. Attack sounds: SwingPoint (trail base->tip weighted by speed^6 from the upper arm, Curle 1955: 80-90% out), else WeaponParts.Of: crossbow arms table (meshes not readable at runtime: measured offline by tools/armmid.js, keyed by vertex count + bounds), staff glow light (not UpgraderGlow), else mesh middle. Shots (Shots patch sets Shooter) go to the weapon. Spots.Pin is the one way to put a sound at a point and follow it.
+- Kick: LeftFoot (Kickstep.anim). Creature claws: Claw table (Bjorn/Unbjorn/spirit bear paws, Ulv bite LeftHand), measured with the scratch limbs.js (FK of .anim Euler curves, body-relative speed^6 up to the Hit event). Fenring (IK), Volture (wings), Elaking, Barka unclear: head.
+- Animated.cs: AnimationEffect events; no joint = feet: voices to head, weapon sounds to the weapon (Follow.Track, the model swaps on reload). Joint paths cached per rig.
+- Pieces (Area.Voice, pivot sounds only): fire loops to the nearest light, Smelter machines to their rig's joints (refinery grinder), else a sibling light (Galdr orb), else box middle. Ship sail sound to mid sail (Ashlands one was at the deck).
+- Checked and fine as Valheim has them: blast furnace bellows, smelter/kiln fires, windmill, spinning wheel, cart axle, bow draw at grip (he still hears the draw not following the bow, cause unknown), fishing float, saddle (drown only). Jump stays at the feet (onset, his call).
+
 ## Why it is like this / tried and dropped
 - HRTF: picked model (0.7.3) -> Brown & Duda (unreleased) -> smoothed SADIE II average (0.8.0). Dropped: raw average (unclear), medoid single person (sounds ahead heard from behind: +5 dB at 12.5-16 kHz ahead, Blauert's "behind" band), flat straight-ahead EQ.
 - Reverb: he tried and rejected a sourced reverb tone (materials per octave) and directional early reflections (image sources through shared HRTF lines). Both in `_removed/session_20261126`. Don't re-propose without a new reason. He dislikes big multi-feature builds: propose small, let him pick.
@@ -26,7 +33,7 @@ Released 0.8.2 (2026-11-26): water muffling removed (Underwater.cs, the Under wa
 - Cost in Valheim's Mono: net8 host P/Invoking `MonoBleedingEdge\EmbedRuntime\mono-2.0-bdwgc.dll` (EmbedRuntime dlls next to the host exe), assemblies path `valheim_Data\Managed`, runs a net472 test exe. Lives in the scratchpad, rebuild it when needed.
 - Main-thread cost: his WiresProfiler captures in `BepInEx\WiresProfiler\capture_*.txt` (Gale profile). Read them yourself.
 - Check the Gale DLL hash before trusting what he heard (Gale held a pre-0.8.0 DLL until 2026-11-26).
-- README sources + "judgement values" lists must stay current.
+- README sources + "judgement values" lists must stay current. The placement update left the README alone (his call: same mod, better).
 - Printf in bash eats `\v` / `\E` in Windows paths: write .cmd files with the Write tool.
 
 ## Next steps

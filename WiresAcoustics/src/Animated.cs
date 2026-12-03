@@ -19,17 +19,62 @@ namespace WiresAcoustics
             if (prefab == null) return false;
             Transform joint = null;
             string name = e.stringParameter;
-            if (!string.IsNullOrEmpty(name)) joint = Utils.FindChild(__instance.transform, name);
+            if (!string.IsNullOrEmpty(name)) joint = Find(__instance.transform, name);
             if (joint == null) joint = __instance.m_effectRoot ? __instance.m_effectRoot : __instance.transform;
             GameObject go = Object.Instantiate(prefab, joint.position, joint.rotation);
             if (!Follow.Moves(__instance.transform)) return false;
+            // no joint named: Valheim makes the sound at the creature's feet; a voice (a roar, a bite,
+            // a breath, by the sound's own name) comes from its head
+            Transform head = null;
+            if (string.IsNullOrEmpty(name) && Plugin.Placement.Value)
+            {
+                Character ch = __instance.GetComponentInParent<Character>();
+                head = ch != null ? ch.m_eye : null;
+            }
             foreach (ZSFX z in go.GetComponentsInChildren<ZSFX>(true))
                 if (z.GetComponentInChildren<ParticleSystem>(true) == null) // its particles anywhere under it stay where they were made
                 {
+                    if (head != null && Spots.IsVoice(z)) { Spots.Pin(z.transform, head.position, head, true); continue; }
+                    // no joint named: a weapon's sound goes to the weapon. Followed, not attached: a
+                    // crossbow's model is swapped for its loaded one as the reload ends.
+                    if (string.IsNullOrEmpty(name) && Spots.WeaponSound(__instance.transform, z, out Transform weapon, out Vector3 at))
+                    {
+                        Spots.Pin(z.transform, at, weapon, false);
+                        continue;
+                    }
                     if (Follow.Networked(z.gameObject)) Follow.Track(z.transform, joint); // never attach a networked object
                     else z.transform.SetParent(joint, true);
                 }
             return false;
+        }
+
+        // Valheim searches the whole rig by name for every sound event (Utils.FindChild). The way down
+        // to a joint (child indices) is kept per rig and joint name; checked by name when used.
+        private static readonly System.Collections.Generic.Dictionary<string, int[]> Paths =
+            new System.Collections.Generic.Dictionary<string, int[]>();
+        private static readonly System.Collections.Generic.List<int> Way = new System.Collections.Generic.List<int>(16);
+
+        private static Transform Find(Transform rig, string joint)
+        {
+            string key = rig.name + "/" + joint;
+            if (Paths.TryGetValue(key, out int[] path))
+            {
+                Transform t = rig;
+                foreach (int i in path)
+                {
+                    if (i >= t.childCount) { t = null; break; }
+                    t = t.GetChild(i);
+                }
+                if (t != null && t.name == joint) return t;
+            }
+            Transform found = Utils.FindChild(rig, joint);
+            if (found == null) return null;
+            Way.Clear();
+            for (Transform t = found; t != rig && t != null; t = t.parent) Way.Add(t.GetSiblingIndex());
+            Way.Reverse();
+            if (Paths.Count > 4096) Paths.Clear();
+            Paths[key] = Way.ToArray();
+            return found;
         }
     }
 }

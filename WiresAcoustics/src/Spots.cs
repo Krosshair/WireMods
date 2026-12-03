@@ -40,7 +40,114 @@ namespace WiresAcoustics
         private static int Mask => s_mask != 0 ? s_mask
             : (s_mask = LayerMask.GetMask("piece", "piece_nonsolid", "Default", "Default_small", "static_solid", "vehicle"));
 
-        internal static void Clear() { Owner = Bone = null; HasPoint = false; }
+        internal static ItemDrop.ItemData Item; // the item being equipped (Equip), for the sounds made at the root
+        internal static Humanoid Shooter;       // set around a ranged attack's shot (Shots)
+
+        internal static void Clear() { Owner = Bone = null; HasPoint = false; Item = null; }
+
+        private static Transform BoneOf(Character ch, HumanBodyBones bone)
+        {
+            Animator a = ch != null ? ch.GetComponentInChildren<Animator>() : null;
+            return a != null && a.isHuman ? a.GetBoneTransform(bone) : null;
+        }
+
+        // Valheim plays a tamed animal's petting, calming, taming and love sounds, and its eating, at
+        // its feet (the creature's pivot).
+        private static bool AnimalSound(Character ch, EffectList list)
+        {
+            if (ch.m_eye == null || ch is global::Player) return false;
+            Tameable tame = ch.GetComponent<Tameable>();
+            if (tame != null && (list == tame.m_petEffect || list == tame.m_sootheEffect || list == tame.m_tamedEffect)) return true;
+            Procreation love = ch.GetComponent<Procreation>();
+            if (love != null && list == love.m_loveEffects) return true;
+            return ch is Humanoid h && list == h.m_consumeItemEffects;
+        }
+
+        // Every sound part of an effect to the head. An effect with hearts keeps its sound in a child
+        // ("SFX"): that follows the head by position, the hearts stay where Valheim put them.
+        private static void ToHead(GameObject[] made, Transform root, Transform head)
+        {
+            foreach (GameObject go in made)
+            {
+                if (go == null) continue;
+                foreach (ZSFX z in go.GetComponentsInChildren<ZSFX>(true))
+                {
+                    if (z.gameObject == go) { MoveOne(go, root, head.position, head); continue; }
+                    if (z.GetComponentInChildren<ParticleSystem>(true) != null) continue;
+                    Pin(z.transform, head.position, head, false);
+                }
+            }
+            Note(head.name, made);
+        }
+
+        // Where the item being equipped goes, for Valheim's general equip sound (and the legs' own,
+        // which Valheim plays at the feet): where Valheim plays that item's own equip sound (the hand
+        // it went to, the helmet, chest height), legs armour halfway between hips and feet.
+        private static bool ItemSpot(Humanoid h, ItemDrop.ItemData item, out Transform bone, out Vector3 at)
+        {
+            bone = null; at = default;
+            VisEquipment vis = h.GetComponent<VisEquipment>();
+            if (vis == null) return false;
+            switch (item.m_shared.m_itemType)
+            {
+                case ItemDrop.ItemData.ItemType.Helmet:
+                    bone = vis.m_helmet; break;
+                case ItemDrop.ItemData.ItemType.Chest:
+                case ItemDrop.ItemData.ItemType.Shoulder:
+                case ItemDrop.ItemData.ItemType.Utility:
+                case ItemDrop.ItemData.ItemType.Trinket:
+                    at = h.transform.position + Vector3.up; return true;
+                case ItemDrop.ItemData.ItemType.Legs:
+                    Transform hips = BoneOf(h, HumanBodyBones.Hips), l = BoneOf(h, HumanBodyBones.LeftFoot), r = BoneOf(h, HumanBodyBones.RightFoot);
+                    if (hips == null || l == null || r == null) return false;
+                    at = (hips.position + (l.position + r.position) * .5f) * .5f;
+                    return true;
+                default:
+                    bone = item == h.RightItem ? vis.m_rightHand : item == h.LeftItem ? vis.m_leftHand : null; break;
+            }
+            if (bone == null) return false;
+            at = bone.position;
+            return true;
+        }
+
+        // Who is shooting, around the call that plays a ranged attack's shot and its bursts.
+        [HarmonyPatch]
+        private static class Shots
+        {
+            private static readonly AccessTools.FieldRef<Attack, Humanoid> Character =
+                AccessTools.FieldRefAccess<Attack, Humanoid>("m_character");
+
+            private static System.Collections.Generic.IEnumerable<System.Reflection.MethodBase> TargetMethods()
+            {
+                yield return AccessTools.Method(typeof(Attack), "ProjectileAttackTriggered");
+                yield return AccessTools.Method(typeof(Attack), "FireProjectileBurst");
+            }
+
+            private static void Prefix(Attack __instance, out Humanoid __state)
+            {
+                __state = Shooter;
+                Shooter = Plugin.Enabled.Value ? Character(__instance) : null;
+            }
+
+            private static void Finalizer(Humanoid __state) => Shooter = __state;
+        }
+
+        // A ship's sail sound plays only while the sail is up. Valheim's raft, karve and longship have
+        // it in the middle of the unfurled sail (within 0.6 m); the Ashlands longship has it at the
+        // deck, 9 m below its sail. Every ship's goes to the middle of its unfurled sail, once.
+        [HarmonyPatch(typeof(ShipEffects), "Awake")]
+        private static class SailSound
+        {
+            private static void Postfix(ShipEffects __instance)
+            {
+                if (!Plugin.Enabled.Value || !Plugin.Placement.Value || __instance.m_sailSound == null) return;
+                Ship ship = __instance.GetComponentInParent<Ship>();
+                Transform bottom = ship != null ? ship.m_sailUnfurledPosition : null;
+                Transform top = ship != null && ship.m_sailBottomTransform != null ? ship.m_sailBottomTransform.parent : null;
+                if (bottom == null || top == null) return;
+                __instance.m_sailSound.transform.position = (top.position + bottom.position) * 0.5f;
+            }
+        }
 
         // EffectList.Create postfix (Follow), before the sounds are followed or measured. May set the owner.
         internal static void Place(EffectList list, GameObject[] made, Vector3 basePos, Transform baseParent, ref Transform given)
@@ -63,6 +170,16 @@ namespace WiresAcoustics
                     if (Area.CenterOf(st.transform, out Vector3 mid)) { Move(made, root, mid, null); Note(st.name + " middle", made); }
                     return;
                 }
+                // a tamed animal's sounds (petted, calmed, tamed, in love, eating): its own voice
+                if (AnimalSound(ch, list)) { ToHead(made, root, ch.m_eye); return; }
+                // a dodge roll is the whole body tumbling: its hips, not its feet
+                if (ch is global::Player dodger && list == dodger.m_dodgeEffects &&
+                    BoneOf(ch, HumanBodyBones.Hips) is Transform hips)
+                {
+                    Move(made, root, hips.position, hips);
+                    Note(hips.name, made);
+                    return;
+                }
                 BaseAI ai = root.GetComponent<BaseAI>();
                 MonsterAI mai = ai as MonsterAI;
                 bool call = ai != null && (list == ai.m_idleSound || list == ai.m_alertedEffects ||
@@ -72,7 +189,7 @@ namespace WiresAcoustics
                 {
                     // one attack often plays a voice and a swing together: each goes where it's made
                     Transform hand = h != null ? WeaponHand(h, list) ?? ItemSound(h, list) : null;
-                    Transform limb = hand ?? h?.GetComponent<VisEquipment>()?.m_rightHand;
+                    Transform limb = hand ?? KickFoot(h, list) ?? Claw(h, list) ?? h?.GetComponent<VisEquipment>()?.m_rightHand;
                     Transform head = ch.m_eye;
                     // The swung weapon has an actual rendered blade/head
                     // extending from the hand. Resolve its mesh bounds once
@@ -86,6 +203,15 @@ namespace WiresAcoustics
                         ZSFX z = go != null ? go.GetComponent<ZSFX>() : null;
                         if (z == null) continue;
                         Kind k = call ? Kind.Voice : KindOf(z);
+                        if (k == Kind.Limb && weaponVisual != null &&
+                            (go.transform.parent == null || go.transform.parent == root) &&
+                            SwingPoint(h, weaponVisual, hand, out Vector3 loud))
+                        {
+                            // the whoosh's loudest part of the striking edge, a point on the weapon
+                            MoveOne(go, root, loud, weaponVisual);
+                            Note(go, "weapon swing point -> " + weaponVisual.name);
+                            continue;
+                        }
                         if (k == Kind.Limb && weaponArea &&
                             (go.transform.parent == null || go.transform.parent == root))
                         {
@@ -106,6 +232,16 @@ namespace WiresAcoustics
                             Note(go, "weapon sweep -> " + weaponVisual.name);
                             continue;
                         }
+                        // anything else an attack plays (a thrust, a throw, a cast) is the weapon's
+                        // own: its part (a staff's glow, a crossbow's arms) or its middle
+                        if (k == Kind.Other && weaponVisual != null &&
+                            (go.transform.parent == null || go.transform.parent == root) &&
+                            WeaponParts.Of(CurrentAttack(h).GetWeapon(), weaponVisual, out Vector3 weaponPart))
+                        {
+                            MoveOne(go, root, weaponPart, weaponVisual);
+                            Note(go, "weapon part -> " + weaponVisual.name);
+                            continue;
+                        }
                         Transform to = k == Kind.Voice ? head
                             : k == Kind.Limb ? (limb ?? head)
                             : k == Kind.Ground ? null
@@ -117,8 +253,31 @@ namespace WiresAcoustics
                     return;
                 }
                 if (h == null || Owner != root) return;
+                if (Item != null && ItemSpot(h, Item, out Transform slot, out Vector3 spot))
+                {
+                    Move(made, root, spot, slot);
+                    Note("equip " + Item.m_shared.m_itemType, made);
+                    return;
+                }
                 if (Bone != null) { Move(made, root, Bone.position, Bone); Note(Bone.name, made); }
                 else if (HasPoint) { Move(made, root, Point, null); Note("item spot", made); }
+                return;
+            }
+            // a shot (bow, crossbow, staff, grappling hook): Valheim plays it where the projectile
+            // starts, a point in front of the shooter that stays behind as they move. It's the
+            // weapon's: its part, following it.
+            if (root == null && baseParent == null && Shooter != null && Attacking(Shooter, list) &&
+                WeaponVisual(Shooter, list) is Transform gun &&
+                WeaponParts.Of(CurrentAttack(Shooter).GetWeapon(), gun, out Vector3 muzzle))
+            {
+                given = Shooter.transform;
+                foreach (GameObject go in made)
+                {
+                    ZSFX z = go != null ? go.GetComponent<ZSFX>() : null;
+                    if (z == null || go.transform.parent != null || KindOf(z) == Kind.Voice) continue;
+                    MoveOne(go, null, muzzle, gun);
+                    Note(go, "shot -> " + gun.name);
+                }
                 return;
             }
             if (given != null || baseParent != null) return;
@@ -171,7 +330,7 @@ namespace WiresAcoustics
             ItemDrop.ItemData w = a?.GetWeapon();
             if (w == null) return false;
             ItemDrop.ItemData.SharedData s = w.m_shared;
-            return list == a.m_startEffect || list == a.m_triggerEffect || list == a.m_trailStartEffect ||
+            return list == a.m_startEffect || list == a.m_triggerEffect || list == a.m_trailStartEffect || list == a.m_burstEffect ||
                    list == s.m_startEffect || list == s.m_triggerEffect || list == s.m_trailStartEffect;
         }
 
@@ -190,6 +349,85 @@ namespace WiresAcoustics
             return left ? vis.m_leftHand : vis.m_rightHand;
         }
 
+        // The unarmed kick shares its swing sounds with the punch, so they went to the right hand.
+        // Valheim's kick (Kickstep.anim) swings the left leg forward while the right one steps back.
+        private static Transform KickFoot(Humanoid h, EffectList list)
+        {
+            if (h == null || !Attacking(h, list) || CurrentAttack(h).m_attackAnimation != "unarmed_kick") return null;
+            return BoneOf(h, HumanBodyBones.LeftFoot);
+        }
+
+        // A creature's swipe sound is made at its feet. The limb that swings, measured from each
+        // attack's animation (the most whoosh, speed to the 6th, up to the hit): a bear's swipes,
+        // claws and slam are one front paw, an Ulv's bite lunges with its left hand. Other creatures
+        // weren't clear from their animations (driven by IK, or flapping wings) and keep the head.
+        private static readonly System.Collections.Generic.Dictionary<string, string> Claws =
+            new System.Collections.Generic.Dictionary<string, string>
+            {
+                { "attack_swipe_l", "Front_Foot.L" }, { "attack_swipe_combo", "Front_Foot.L" },
+                { "attack_slam", "Front_Foot.L" }, { "attack_swipe_r", "Front_Foot.R" },
+                { "attack_claws", "Front_Foot.R" },
+            };
+
+        private static Transform Claw(Humanoid h, EffectList list)
+        {
+            if (h == null || h is global::Player || !Attacking(h, list)) return null;
+            string anim = CurrentAttack(h).m_attackAnimation;
+            string name = Utils.GetPrefabName(h.gameObject);
+            string bone = name == "Ulv" ? (anim == "attack_bite" ? "LeftHand" : null)
+                : name.StartsWith("Bjorn") || name == "Unbjorn" ? (Claws.TryGetValue(anim, out string b) ? b : null)
+                : null;
+            return bone != null ? Utils.FindChild(h.GetVisual() != null ? h.GetVisual().transform : h.transform, bone) : null;
+        }
+
+        // Where a swing's whoosh is loudest. Valheim marks each melee weapon's striking part with
+        // its swing trail's "base" and "tip" (the blade, an axe's or mace's head). The air peeling
+        // off a moving part is louder with the 6th power of its speed (Curle 1955), and its speed
+        // grows with the distance from what the swing turns around (the shoulder of the holding
+        // arm, else the hand). That weighting along base to tip lands 80 to 90% of the way out.
+        // Weapons without a trail (spears) keep the mesh middle.
+        private static readonly System.Collections.Generic.Dictionary<int, Vector3[]> Trails =
+            new System.Collections.Generic.Dictionary<int, Vector3[]>();
+
+        private static bool SwingPoint(Humanoid h, Transform weapon, Transform hand, out Vector3 at)
+        {
+            at = default;
+            int id = weapon.GetInstanceID();
+            if (!Trails.TryGetValue(id, out Vector3[] ends))
+            {
+                if (Trails.Count > 4096) Trails.Clear();
+                Transform b = null, t = null;
+                foreach (Transform c in weapon.GetComponentsInChildren<Transform>(true))
+                {
+                    if (b == null && c.name == "base") b = c;
+                    else if (t == null && c.name == "tip") t = c;
+                }
+                ends = b != null && t != null
+                    ? new[] { weapon.InverseTransformPoint(b.position), weapon.InverseTransformPoint(t.position) }
+                    : null;
+                Trails[id] = ends;
+            }
+            if (ends == null) return false;
+            Vector3 from = weapon.TransformPoint(ends[0]), to = weapon.TransformPoint(ends[1]);
+            VisEquipment vis = h.GetComponent<VisEquipment>();
+            bool left = vis != null && hand == vis.m_leftHand;
+            Transform shoulder = BoneOf(h, left ? HumanBodyBones.LeftUpperArm : HumanBodyBones.RightUpperArm);
+            Vector3 pivot = shoulder != null ? shoulder.position : hand != null ? hand.position : from;
+            Vector3 sum = Vector3.zero;
+            float total = 0f;
+            for (int i = 0; i < 32; i++)
+            {
+                Vector3 p = Vector3.Lerp(from, to, (i + .5f) / 32f);
+                float d2 = (p - pivot).sqrMagnitude;
+                float w = d2 * d2 * d2;
+                sum += p * w;
+                total += w;
+            }
+            if (total <= 0f) return false;
+            at = sum / total;
+            return true;
+        }
+
         // An attacking weapon's visible model, not its grip/hand joint. The
         // real rendered mesh supplies its size; natural claws/unarmed hits
         // have no shown model and retain the anatomical placement instead.
@@ -199,9 +437,7 @@ namespace WiresAcoustics
             ItemDrop.ItemData weapon = CurrentAttack(h).GetWeapon();
             VisEquipment vis = h.GetComponent<VisEquipment>();
             if (vis == null) return null;
-            GameObject shown = weapon == h.RightItem ? RightShown(vis)
-                : weapon == h.LeftItem ? LeftShown(vis) : null;
-            return shown != null ? shown.transform : null;
+            return Shown(h, vis, weapon);
         }
 
         // The hand of the item whose drawing (a bow) or building (a hammer) sound this is, or null.
@@ -222,21 +458,77 @@ namespace WiresAcoustics
             return null;
         }
 
+        // A sound an animation plays with no joint named (Animated) is made at the character's feet.
+        // The crossbow's and grappling hook's reload, the lightning staff's recharge, the fire staff's
+        // launch and the Dvergr's crossbow and staff sounds are all like that: while the character
+        // holds a weapon, anything but a voice or a ground sound goes to the weapon's middle.
+        internal static bool WeaponSound(Transform animated, ZSFX z, out Transform weapon, out Vector3 at)
+        {
+            weapon = null; at = default;
+            if (!Plugin.Placement.Value || animated == null || z == null) return false;
+            Humanoid h = animated.GetComponentInParent<Humanoid>();
+            if (h == null) return false;
+            Kind k = KindOf(z);
+            if (k == Kind.Voice || k == Kind.Ground) return false;
+            ItemDrop.ItemData w = h.GetCurrentWeapon();
+            VisEquipment vis = h.GetComponent<VisEquipment>();
+            if (w == null || vis == null) return false;
+            weapon = Shown(h, vis, w);
+            return weapon != null && WeaponParts.Of(w, weapon, out at);
+        }
+
+        // A sound part put at a point on a moving thing: a point event there, following it. Attached
+        // when it may be (never a networked object), else followed by position (Follow.Track).
+        internal static void Pin(Transform sound, Vector3 at, Transform on, bool attach)
+        {
+            sound.position = at;
+            AudioSource audio = sound.GetComponent<AudioSource>();
+            if (audio != null)
+            {
+                AcousticFilter f = AcousticFilter.For(audio);
+                f.LocalizedEvent = true;
+                f.WeaponSource = false;
+                f.AreaKnown = false;
+            }
+            if (attach && !Follow.Networked(sound.gameObject)) sound.SetParent(on, true);
+            else Follow.Track(sound, on);
+        }
+
+        // The model of an item in a hand, as shown, or null.
+        private static Transform Shown(Humanoid h, VisEquipment vis, ItemDrop.ItemData item)
+        {
+            GameObject shown = item == h.RightItem ? RightShown(vis) : item == h.LeftItem ? LeftShown(vis) : null;
+            return shown != null ? shown.transform : null;
+        }
+
         private enum Kind { Other, Voice, Limb, Ground }
         private static readonly string[] VoiceWords = { "vocal", "voice", "_vo_", "growl", "roar", "snarl", "scream", "shout", "grunt", "bite", "spit", "attacking", "taunt", "breath" };
         private static readonly string[] LimbWords = { "swing", "whoosh", "whsh", "swipe", "swish", "slash", "claw", "trail", "stab", "chain", "lift", "flurry", "whip" };
         private static readonly string[] GroundWords = { "stomp", "slam", "impact", "land", "jump" };
 
         // What a sound is, from the game's own names for it (the effect and its first clip).
+        // Worked out once per effect name and first clip (both decide it), then read back.
+        private static readonly System.Collections.Generic.Dictionary<long, Kind> Kinds =
+            new System.Collections.Generic.Dictionary<long, Kind>();
+
         private static Kind KindOf(ZSFX z)
         {
-            string n = z.name.ToLowerInvariant();
-            if (z.m_audioClips != null && z.m_audioClips.Length > 0 && z.m_audioClips[0] != null) n += " " + z.m_audioClips[0].name.ToLowerInvariant();
-            foreach (string w in VoiceWords) if (n.Contains(w)) return Kind.Voice;
-            foreach (string w in LimbWords) if (n.Contains(w)) return Kind.Limb;
-            foreach (string w in GroundWords) if (n.Contains(w)) return Kind.Ground;
-            return Kind.Other;
+            AudioClip clip = z.m_audioClips != null && z.m_audioClips.Length > 0 ? z.m_audioClips[0] : null;
+            string name = z.name;
+            long key = ((long)(clip != null ? clip.GetInstanceID() : 0) << 32) | (uint)name.GetHashCode();
+            if (Kinds.TryGetValue(key, out Kind k)) return k;
+            string n = name.ToLowerInvariant();
+            if (clip != null) n += " " + clip.name.ToLowerInvariant();
+            k = Kind.Other;
+            foreach (string w in VoiceWords) if (n.Contains(w)) { k = Kind.Voice; break; }
+            if (k == Kind.Other) foreach (string w in LimbWords) if (n.Contains(w)) { k = Kind.Limb; break; }
+            if (k == Kind.Other) foreach (string w in GroundWords) if (n.Contains(w)) { k = Kind.Ground; break; }
+            if (Kinds.Count > 4096) Kinds.Clear();
+            Kinds[key] = k;
+            return k;
         }
+
+        internal static bool IsVoice(ZSFX z) => z != null && KindOf(z) == Kind.Voice;
 
         // Sound objects made at the root (unparented, or attached to the root): moved, and attached to bone if given.
         private static void Move(GameObject[] made, Transform root, Vector3 at, Transform bone)

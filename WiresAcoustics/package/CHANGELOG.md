@@ -1,3 +1,20 @@
+## 0.9.0
+
+* Fixed: kicks sounded from your right arm. They now come from the kicking foot.
+* Fixed: reloading a crossbow or grappling hook, recharging the lightning staff, the fire staff's launch and the Dvergr's crossbow and staff sounds came from the feet. They now come from the weapon.
+* Improved: a melee swing's whoosh comes from where the swinging blade or head is fastest, near its end, instead of the middle of the whole weapon.
+* Fixed: shots from bows, crossbows, staffs and the grappling hook stayed in the air in front of you. They now come from the weapon and move with it.
+* Improved: crossbow and grappling hook reloads and shots come from the crossbow's arms, staff casts, recharges and shots from the staff's glowing head.
+* Fixed: atgeir thrusts, spear pokes and throws and bomb throws sounded from your hand. They now come from the weapon.
+* Fixed: many creatures' roars, bites and breaths sounded from their feet. They now come from the head.
+* Fixed: petting, calming and taming an animal, a tamed animal in love and animals eating sounded from their feet. They now come from the head.
+* Fixed: the equip sound played at your feet, and so did equipping legs armour. They now come from where the item goes: your hand, head, chest or legs.
+* Fixed: a dodge roll sounded from your feet. It now comes from your body and rolls with it.
+* Improved: the eitr refinery's working sound comes from its grinder, where the gears turn, instead of the middle of the whole machine.
+* Fixed: the Ashlands longship's sail sound came from the deck. It now comes from the sail, like on the other ships.
+* Improved: the Galdr table's hum comes from its floating orb instead of the middle of the table.
+* Fixed: bear swipes, claws and slams sounded from the head. They now come from the swinging paw. Same for the Ulv's lunging bite, from its claw.
+
 ## 0.8.5
 
 * Fixed: in every dungeon and cave (Burial Chambers, Sunken Crypts, Frost Caves, Infested Mines and the rest) the place's ambient loop could go quiet or silent deeper inside. It now plays as the sound of the place you're in.

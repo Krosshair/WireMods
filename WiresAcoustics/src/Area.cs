@@ -144,6 +144,15 @@ namespace WiresAcoustics
                     }
                     if (fire != null) { sound.position = fire.transform.position; return; }
                 }
+                // A machine's working sound (the eitr refinery's) comes from the parts its work
+                // animation turns: its rig's joints, the rig's root left out.
+                if (owner.GetComponent<Smelter>() != null) { if (MovingParts(owner, out Vector3 parts)) { sound.position = parts; return; } }
+                // A hum kept with a glow in the prefab (the Galdr table's, beside its floating orb's
+                // light): from that glow.
+                else
+                    foreach (Transform t in sound.parent)
+                        if (t.gameObject.activeInHierarchy && t.GetComponent<Light>() is Light glow && glow.enabled)
+                        { sound.position = t.position; return; }
                 if (CenterOf(owner, out Vector3 mid)) sound.position = mid;
                 return;
             }
@@ -156,6 +165,23 @@ namespace WiresAcoustics
                 if (d < bestD) { bestD = d; best = l; }
             }
             if (best != null) sound.position = best.transform.position;
+        }
+
+        // The middle of the joints of a piece's shown animated model (world). Its joints turn in
+        // place, so the point holds while it works.
+        private static bool MovingParts(Transform owner, out Vector3 at)
+        {
+            at = default;
+            int n = 0;
+            foreach (SkinnedMeshRenderer skin in owner.GetComponentsInChildren<SkinnedMeshRenderer>(false))
+            {
+                if (skin == null || !skin.enabled || skin.bones == null) continue;
+                foreach (Transform b in skin.bones)
+                    if (b != null && b != skin.rootBone) { at += b.position; n++; }
+            }
+            if (n == 0) return false;
+            at /= n;
+            return true;
         }
 
         // The top of a chest's box (world), where its lid opens: where its open and close sounds come

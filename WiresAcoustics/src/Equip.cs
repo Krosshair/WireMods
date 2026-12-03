@@ -34,7 +34,12 @@ namespace WiresAcoustics
         [HarmonyPatch(typeof(Humanoid), nameof(Humanoid.EquipItem))]
         private static class Equipping
         {
-            private static void Prefix(Humanoid __instance, out bool __state) => __state = Take(__instance);
+            // the item goes with it: Valheim's general equip sound is placed where that item goes
+            private static void Prefix(Humanoid __instance, ItemDrop.ItemData item, out bool __state)
+            {
+                __state = Take(__instance);
+                if (__state) Spots.Item = item;
+            }
             private static void Finalizer(bool __state) => Release(__state);
         }
 
