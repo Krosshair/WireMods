@@ -1,3 +1,7 @@
+## 1.0.1
+- Smaller download: the DLL is 166 KB instead of 283 KB. The icons lost hidden metadata, they look exactly the same.
+- README and store description rewritten, with new, cleaner pictures.
+
 ## 1.0.0
 - The code is cleaned up: the main file is split by topic, settings that had several names inside have one, and code that was there twice or did nothing is gone. About 400 lines less. Nothing looks or works differently.
 - Slightly less work on each nameplate: health is read once instead of twice for the HP numbers, and the hover check runs once for fading instead of twice.

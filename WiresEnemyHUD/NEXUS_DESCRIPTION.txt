@@ -2,43 +2,36 @@
 
 [b]Valheim's health bars tell you almost nothing. These tell you how to win the fight.[/b]
 
-[list]
-[*][b]What hurts it:[/b] its weaknesses and resistances, as little icons under its bar.
-[*][b]When to go all in:[/b] a stagger bar, and a countdown of how long your hits deal double damage.
-[*][b]How much is left:[/b] HP numbers, and DPS on bosses.
-[*][b]What's going on:[/b] burning, poisoned, frozen, shielded, and whether it has noticed you.
-[/list]
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresEnemyHUD/images/hero.jpg[/img]
 
-All of it in Valheim's style, small enough to stay out of the way, and every bit can be changed or turned off. Works on creatures, bosses, other players and modded creatures.
-
-The ORIGINAL Valheim 1.0 health bar mod.
-
-[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresEnemyHUD/docs/health-bar-legend.jpg[/img]
-
-[size=5][b]Is it for you?[/b][/size]
+In short:
 
 [list]
-[*][b]You're new:[/b] learn what works on what by playing, without a wiki on your second screen.
-[*][b]You like a challenge:[/b] it doesn't change the fight at all, it only lets you plan it. Keep just the parts you want.
-[*][b]You play with friends:[/b] see who's rested, freezing or waiting on a potion cooldown, and how hard you're hitting the boss together.
-[*][b]You play with mods:[/b] weaknesses are read from the creature, so modded ones work right away. Enemies with three stars or more show their count.
-[*][b]You like Valheim the way it is:[/b] pick the Vanilla preset and turn on only what you miss.
+[*][b]Know what to hit it with.[/b] Every enemy shows what it's weak to and what it shrugs off, right under its bar.
+[*][b]Know when to go all in.[/b] A stagger bar, and a countdown of how long your hits deal double damage.
+[*][b]Know how much is left.[/b] HP numbers, boss DPS and how much a bubble shield can still take.
+[*][b]Know what's going on.[/b] Burning, poisoned, wet or frozen, and whether it has noticed you.
+[*][b]Stays out of the way.[/b] Small, in Valheim's style, and every part can be changed or turned off.
 [/list]
+
+Works on creatures, bosses, other players and modded creatures. The original Valheim 1.0 health bar mod.
 
 [size=5][b]Know what to hit it with[/b][/size]
 
-No more guessing why your weapon barely scratches something. Weaknesses come first, in color. Resistances follow in gray, immunities in darker gray.
+No more guessing why your weapon barely scratches something. Weaknesses sit nearest the end of the bar, in color. Resistances follow in gray, immunities in darker gray.
+
+Look at the greydwarf: the orange fire icon says burn it, the gray poison one says don't bother.
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresEnemyHUD/images/icons.jpg[/img]
 
 [list]
 [*][b]Your weapon counts:[/b] the damage types of the weapon in your hand stand out, so you know at a glance if it's a good pick. Or show only those.
 [*][b]Hits answer back:[/b] hit a weakness and its icon flashes white and swells. Hit a resistance and it goes dark.
 [*][b]Bosses too:[/b] weaknesses left of the name, resistances right of it.
-[*][b]On your weapons:[/b] item tooltips show the same icons, so you learn them quickly.
+[*][b]Modded creatures:[/b] weaknesses are read from the creature, so they work right away.
 [/list]
 
-[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresEnemyHUD/docs/damage-icons-legend.jpg[/img]
-
-Every shape and color can be changed, or use the icons of Valheim's skills and status effects instead (really not recommended).
+Every shape and color can be changed, or use the icons of Valheim's skills and status effects instead.
 
 [size=5][b]Know when to go all in[/b][/size]
 
@@ -46,31 +39,39 @@ Every shape and color can be changed, or use the icons of Valheim's skills and s
 [*][b]Stagger bar:[/b] watch it fill up, then break them.
 [*][b]Stagger countdown:[/b] a yellow bar drains while the enemy is staggered, which is exactly how long your hits deal double damage.
 [*][b]Critical flash:[/b] the bar flashes white when a backstab or a hit on a staggered enemy lands.
-[*][b]Bubble bars:[/b] see how much a Staff of Protection or fuling shaman bubble can still take. Yours gets a bar next to your health.
 [/list]
 
 [size=5][b]Know how much is left[/b][/size]
 
+Look at the boss bar: HP and the damage everyone deals to it per second. Below, the yellow end of the draugr's bar is what your next hit would take, the fuling shaman's bubble sits above its health, and a friend shielded by a Staff of Protection gets a purple one.
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresEnemyHUD/images/health.jpg[/img]
+
 [list]
 [*][b]HP numbers[/b] on creatures, players and bosses: current, current/max or percent.
 [*][b]Boss DPS,[/b] from all the damage the boss takes.
-[*][b]Hit predictions[/b] (off by default): how much your next hit would take from the enemy you look at, before you swing. They count resistances, sneak attacks, combo finishers and staggers.
+[*][b]Bubble bars:[/b] how much a Staff of Protection or fuling shaman bubble can still take. Yours gets a bar next to your health.
+[*][b]Hit predictions[/b] (off by default): how much your next hit would take, before you swing. They count resistances, sneak attacks, combo finishers and staggers.
 [/list]
-
-[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresEnemyHUD/docs/added-in-0.8.0.jpg[/img]
 
 [size=5][b]Know what's going on[/b][/size]
 
+Look at the abomination: it's burning, so a fire icon sits left of its bar. The greydwarf is wet, so its icons change with it: fire hurts it less now, frost and lightning more.
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresEnemyHUD/images/status.jpg[/img]
+
 [list]
-[*][b]Burning, frozen, shocked, poisoned or hit by spirit:[/b] an icon next to the health bar.
-[*][b]Other effects[/b] such as wet, tarred or harpooned show too.
+[*][b]Burning, frozen, shocked, poisoned or hit by spirit:[/b] left of the bar. Wet, tarred, harpooned and the like: right of it.
+[*][b]Players:[/b] rested, Forsaken powers, potions and their cooldowns, cold and more.
 [*][b]Did it see me?[/b] The name changes color when an enemy notices you and when it's hunting you.
 [*][b]Friend or foe:[/b] friendly creatures have green bars.
+[*][b]On your weapons:[/b] item tooltips show the same icons, so you learn them quickly.
+[*][b]Stars:[/b] enemies with three stars or more show their count.
 [/list]
 
-[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresEnemyHUD/docs/added-in-0.8.4.jpg[/img]
+A 7-star boar, thanks to Wire's Aldr. Valheim stops at 2 stars; Enemy HUD shows however many there are.
 
-[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresEnemyHUD/docs/added-in-0.8.6.jpg[/img]
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresAldr/images/highstarboar.jpg[/img]
 
 [size=5][b]Bars that are there when you need them[/b][/size]
 
@@ -81,14 +82,23 @@ Every shape and color can be changed, or use the icons of Valheim's skills and s
 [*][b]Out of the way:[/b] other players' names fade until you aim at them. Enemies can do the same.
 [/list]
 
+[size=5][b]Is it for you?[/b][/size]
+
+[list]
+[*][b]You're new:[/b] learn what works on what by playing, without a wiki on your second screen.
+[*][b]You like a challenge:[/b] it doesn't change the fight at all, it only lets you plan it. Keep just the parts you want.
+[*][b]You play with friends:[/b] see who's rested, freezing or waiting on a potion cooldown, and how hard you're hitting the boss together.
+[*][b]You like Valheim the way it is:[/b] pick the Vanilla preset and turn on only what you miss.
+[/list]
+
 [size=5][b]Questions[/b][/size]
 
 [list]
-[*][b]Do others need it?[/b] No. It works with just you. Players who have it too share stagger, bubbles, status effects, critical hits and hit responses for the creatures their game runs, and for themselves.
+[*][b]Do others need it?[/b] No. Players who have it too share stagger, bubbles, status effects, critical hits and hit responses for the creatures their game runs, and for themselves.
 [*][b]Is it too much?[/b] Start from the Vanilla preset and add what you like. Icons and HP numbers can also show only on what you're looking at, and the rest can fade.
-[*][b]Where are the settings?[/b] In the config, or in-game with a configuration manager.
+[*][b]Where are the settings?[/b] In the config, or in-game with a configuration manager (such as Shudnal's Configuration Manager).
 [/list]
 
-Disclaimer: the code is AI assisted. No AI image generation was used.
+Disclaimer: development is AI assisted. Not fully human or AI. No AI image generation was used.
 
 Donations: [url=https://ko-fi.com/krosshair]ko-fi.com/krosshair[/url]

@@ -1,0 +1,94 @@
+[size=6][b]Wire's Enemy HUD[/b][/size]
+
+[b]Valheim's health bars tell you almost nothing. These tell you how to win the fight.[/b]
+
+[list]
+[*][b]What hurts it:[/b] its weaknesses and resistances, as little icons under its bar.
+[*][b]When to go all in:[/b] a stagger bar, and a countdown of how long your hits deal double damage.
+[*][b]How much is left:[/b] HP numbers, and DPS on bosses.
+[*][b]What's going on:[/b] burning, poisoned, frozen, shielded, and whether it has noticed you.
+[/list]
+
+All of it in Valheim's style, small enough to stay out of the way, and every bit can be changed or turned off. Works on creatures, bosses, other players and modded creatures.
+
+The ORIGINAL Valheim 1.0 health bar mod.
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresEnemyHUD/docs/health-bar-legend.jpg[/img]
+
+[size=5][b]Is it for you?[/b][/size]
+
+[list]
+[*][b]You're new:[/b] learn what works on what by playing, without a wiki on your second screen.
+[*][b]You like a challenge:[/b] it doesn't change the fight at all, it only lets you plan it. Keep just the parts you want.
+[*][b]You play with friends:[/b] see who's rested, freezing or waiting on a potion cooldown, and how hard you're hitting the boss together.
+[*][b]You play with mods:[/b] weaknesses are read from the creature, so modded ones work right away. Enemies with three stars or more show their count.
+[*][b]You like Valheim the way it is:[/b] pick the Vanilla preset and turn on only what you miss.
+[/list]
+
+[size=5][b]Know what to hit it with[/b][/size]
+
+No more guessing why your weapon barely scratches something. Weaknesses come first, in color. Resistances follow in gray, immunities in darker gray.
+
+[list]
+[*][b]Your weapon counts:[/b] the damage types of the weapon in your hand stand out, so you know at a glance if it's a good pick. Or show only those.
+[*][b]Hits answer back:[/b] hit a weakness and its icon flashes white and swells. Hit a resistance and it goes dark.
+[*][b]Bosses too:[/b] weaknesses left of the name, resistances right of it.
+[*][b]On your weapons:[/b] item tooltips show the same icons, so you learn them quickly.
+[/list]
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresEnemyHUD/docs/damage-icons-legend.jpg[/img]
+
+Every shape and color can be changed, or use the icons of Valheim's skills and status effects instead (really not recommended).
+
+[size=5][b]Know when to go all in[/b][/size]
+
+[list]
+[*][b]Stagger bar:[/b] watch it fill up, then break them.
+[*][b]Stagger countdown:[/b] a yellow bar drains while the enemy is staggered, which is exactly how long your hits deal double damage.
+[*][b]Critical flash:[/b] the bar flashes white when a backstab or a hit on a staggered enemy lands.
+[*][b]Bubble bars:[/b] see how much a Staff of Protection or fuling shaman bubble can still take. Yours gets a bar next to your health.
+[/list]
+
+[size=5][b]Know how much is left[/b][/size]
+
+[list]
+[*][b]HP numbers[/b] on creatures, players and bosses: current, current/max or percent.
+[*][b]Boss DPS,[/b] from all the damage the boss takes.
+[*][b]Hit predictions[/b] (off by default): how much your next hit would take from the enemy you look at, before you swing. They count resistances, sneak attacks, combo finishers and staggers.
+[/list]
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresEnemyHUD/docs/added-in-0.8.0.jpg[/img]
+
+[size=5][b]Know what's going on[/b][/size]
+
+[list]
+[*][b]Burning, frozen, shocked, poisoned or hit by spirit:[/b] an icon next to the health bar.
+[*][b]Other effects[/b] such as wet, tarred or harpooned show too.
+[*][b]Did it see me?[/b] The name changes color when an enemy notices you and when it's hunting you.
+[*][b]Friend or foe:[/b] friendly creatures have green bars.
+[/list]
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresEnemyHUD/docs/added-in-0.8.4.jpg[/img]
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresEnemyHUD/docs/added-in-0.8.6.jpg[/img]
+
+[size=5][b]Bars that are there when you need them[/b][/size]
+
+[list]
+[*][b]Easier to read:[/b] twice as thick, with see-through backgrounds.
+[*][b]There when it matters:[/b] hit or parry something and its bar shows, however far away it is. Look at a creature up to 50 m away and you see it too.
+[*][b]Always on screen:[/b] a troll's bar slides along the top edge instead of vanishing above you.
+[*][b]Out of the way:[/b] other players' names fade until you aim at them. Enemies can do the same.
+[/list]
+
+[size=5][b]Questions[/b][/size]
+
+[list]
+[*][b]Do others need it?[/b] No. It works with just you. Players who have it too share stagger, bubbles, status effects, critical hits and hit responses for the creatures their game runs, and for themselves.
+[*][b]Is it too much?[/b] Start from the Vanilla preset and add what you like. Icons and HP numbers can also show only on what you're looking at, and the rest can fade.
+[*][b]Where are the settings?[/b] In the config, or in-game with a configuration manager.
+[/list]
+
+Disclaimer: the code is AI assisted. No AI image generation was used.
+
+Donations: [url=https://ko-fi.com/krosshair]ko-fi.com/krosshair[/url]
