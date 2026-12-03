@@ -1,6 +1,6 @@
 # Wire's Acoustics: context
 
-0.9.0 ready to publish (2026-12-03): sound placement update (below). Ray traced sound: reverb from the real room, muffling by material, sound through openings, distance, air, ground, wind, HRTF.
+Released 0.9.1 (2026-12-03; 0.9.0 went out with the DLL saying 0.8.5 except on Nexus): sound placement update (below). Ray traced sound: reverb from the real room, muffling by material, sound through openings, distance, air, ground, wind, HRTF.
 
 ## Architecture
 - `Filter.cs` (AcousticFilter): per-sound OnAudioFilterRead on the audio thread: gain + 2-stage low-pass (occlusion, global), air FIR, ground dip, then `Spatialize` (HRTF) on stereo output only. Budget switches the callback's work on/off (a flag, never component enable: that stalls Unity's mixer).

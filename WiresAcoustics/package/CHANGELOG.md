@@ -1,3 +1,7 @@
+## 0.9.1
+
+* Fixed: Wire's Acoustics showed its version as 0.8.5 in BepInEx.
+
 ## 0.9.0
 
 * Fixed: kicks sounded from your right arm. They now come from the kicking foot.
