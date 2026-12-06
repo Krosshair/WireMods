@@ -1,0 +1,205 @@
+// Standalone native DSP prototype. No Unity hooks or game changes.
+#include <emmintrin.h>
+#include <intrin.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+#include <new>
+#define EXPORT extern "C" __declspec(dllexport)
+static inline float sum4(__m128 v){float x[4];_mm_storeu_ps(x,v);return ((x[0]+x[1])+x[2])+x[3];}
+static inline __m128 mul(const float* a,const float* b){return _mm_mul_ps(_mm_loadu_ps(a),_mm_loadu_ps(b));}
+static inline float fir(const float* h,const float* x,int n){
+ __m128 a=_mm_setzero_ps(),b=a;
+ if(n==64){
+ #define TAP(J) a=_mm_add_ps(a,mul(h+J,x+J));b=_mm_add_ps(b,mul(h+J+4,x+J+4));
+ TAP(0) TAP(8) TAP(16) TAP(24) TAP(32) TAP(40) TAP(48) TAP(56)
+ #undef TAP
+ }else for(int j=0;j<n;j+=8){a=_mm_add_ps(a,mul(h+j,x+j));b=_mm_add_ps(b,mul(h+j+4,x+j+4));}
+ return sum4(_mm_add_ps(a,b));
+}
+static inline void cp(const float* a,float* b,int n){memcpy(b,a,n*sizeof(float));}
+static bool finite(const float* x,int n){
+ const __m128i mask=_mm_set1_epi32(0x7f800000);
+ int i=0;
+ for(;i+16<=n;i+=16){
+  __m128i a=_mm_cmpeq_epi32(_mm_and_si128(_mm_loadu_si128((const __m128i*)(x+i)),mask),mask);
+  __m128i b=_mm_cmpeq_epi32(_mm_and_si128(_mm_loadu_si128((const __m128i*)(x+i+4)),mask),mask);
+  __m128i c=_mm_cmpeq_epi32(_mm_and_si128(_mm_loadu_si128((const __m128i*)(x+i+8)),mask),mask);
+  __m128i d=_mm_cmpeq_epi32(_mm_and_si128(_mm_loadu_si128((const __m128i*)(x+i+12)),mask),mask);
+  if(_mm_movemask_epi8(_mm_or_si128(_mm_or_si128(a,b),_mm_or_si128(c,d))))return false;
+ }
+ for(;i<n;i++)if(!std::isfinite(x[i]))return false;
+ return true;
+}
+static void impulseStereo(const float* l,const float* r,float* data,int n){
+ int i=0;const __m128 zero=_mm_setzero_ps();
+ for(;i+4<=n;i+=4){
+  __m128 a=_mm_add_ps(_mm_loadu_ps(l+i),zero),b=_mm_add_ps(_mm_loadu_ps(r+i),zero);
+  _mm_storeu_ps(data+i*2,_mm_unpacklo_ps(a,b));_mm_storeu_ps(data+i*2+4,_mm_unpackhi_ps(a,b));
+ }
+ for(;i<n;i++){data[2*i]=l[i]+0.f;data[2*i+1]=r[i]+0.f;}
+}
+static void weights(float f,const float* table,__m128& a,__m128& b){
+ float p=f*128.f;int r=(int)p;if(r>=128)r=127;__m128 t=_mm_set1_ps(p-r);const float* w=table+r*8;
+ a=_mm_loadu_ps(w);b=_mm_loadu_ps(w+4);
+ a=_mm_add_ps(a,_mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(w+8),a),t));
+ b=_mm_add_ps(b,_mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(w+12),b),t));
+}
+static inline float sumDelay(__m128 v){float x[4];_mm_storeu_ps(x,v);return ((x[0]+x[1])+x[2])+x[3];}
+static void delay(const float* x,float* o,int n,float from,float to,const float* table){
+ __m128 a,b;
+ if(from==to){int whole=(int)from;if(from==whole){cp(x-3-whole,o,n);return;}
+ const float* q=x-3-whole-1;weights(1.f-(from-whole),table,a,b);
+ for(int i=0;i<n;i++,q++)o[i]=sumDelay(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(q-3),a),_mm_mul_ps(_mm_loadu_ps(q+1),b)));
+ return;}
+ float step=(to-from)/n;
+ for(int i=0;i<n;i++){float d=from+step*(i+1);if(d<0)d=0;int whole=(int)d;const float* q=x+i-3-whole-1;weights(1.f-(d-whole),table,a,b);
+ o[i]=sumDelay(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(q-3),a),_mm_mul_ps(_mm_loadu_ps(q+1),b)));}
+}
+extern void WireFirBlock8(const float*,const float*,const float*,const float*,int,float*,int);
+static bool supportsAvx2(){
+ int r[4]={};__cpuid(r,0);if(r[0]<7)return false;
+ __cpuid(r,1);if((r[2]&0x18000000)!=0x18000000||(_xgetbv(0)&6)!=6)return false;
+ __cpuidex(r,7,0);return (r[1]&(1<<5))!=0;
+}
+static const bool s_avx2=supportsAvx2();
+struct Ear {
+ int N,past,maxFrames; bool initialized=false;int tableId=0;
+ float dL=0,dR=0,dtL=0,dtR=0,x=0,y=0,z=0,amount=-1;
+ std::vector<float> state,scratch;
+ Ear(int n,int p,int f):N(n),past(p),maxFrames(f),state(4*n+p+2*(n-1)+3),scratch(p+f+2*(n-1+f)+2*n){}
+ bool run(const float* mono,const float* side,float* data,int n,float X,float Y,float Z,float Amount,bool start,int id,const float* targetL,const float* targetR,float delayL,float delayR,const float* sinc){
+  if(n<=0||n>maxFrames||!mono||!data||!targetL||!targetR||!sinc||delayL<0||delayR<0||delayL>past-12||delayR>past-12)return false;
+  if(!initialized||tableId!=id){start=true;initialized=true;tableId=id;}
+  float* hL=state.data(),*hR=hL+N,*tL=hR+N,*tR=tL+N,*pIn=tR+N,*pL=pIn+past,*pR=pL+N-1,*pS=pR+N-1;
+  bool impulse=Amount==0&&(start||amount==0),moved=start||X!=x||Y!=y||Z!=z||Amount!=amount;
+  if(moved){x=X;y=Y;z=Z;amount=Amount;cp(targetL,tL,N);cp(targetR,tR,N);dtL=delayL;dtR=delayR;}
+  if(start){cp(tL,hL,N);cp(tR,hR,N);dL=dtL;dR=dtR;std::fill(pIn,pIn+past,mono[0]);std::fill(pL,pL+N-1,mono[0]);std::fill(pR,pR+N-1,mono[0]);std::fill(pS,pS+3,side?side[0]:0.f);moved=false;}
+  float* line=scratch.data(),*lineL=line+past+n,*lineR=lineL+N-1+n,*sL=lineR+N-1+n,*sR=sL+N;
+  cp(pIn,line,past);cp(mono,line+past,n);cp(pL,lineL,N-1);cp(pR,lineR,N-1);
+  delay(line+past,lineL+N-1,n,dL,dtL,sinc);
+  if(dL==dR&&dtL==dtR)cp(lineL+N-1,lineR+N-1,n);else delay(line+past,lineR+N-1,n,dR,dtR,sinc);
+  dL=dtL;dR=dtR;
+  if(moved){float steps=1.f/((n+7)/8);for(int i=0;i<N;i++){sL[i]=(tL[i]-hL[i])*steps;sR[i]=(tR[i]-hR[i])*steps;}}
+  if(impulse&&finite(lineL,N-1+n)&&finite(lineR,N-1+n)){impulseStereo(lineL+N-1,lineR+N-1,data,n);}
+  else if(s_avx2&&!moved){
+   int end=n&~7;
+   if(end)WireFirBlock8(hL,hR,lineL,lineR,N,data,end);
+   for(int i=end;i<n;i++){data[2*i]=fir(hL,lineL+i,N);data[2*i+1]=fir(hR,lineR+i,N);}
+  }else for(int at=0;at<n;at+=8){int end=std::min(n,at+8);
+   if(moved)for(int j=0;j<N;j+=4){_mm_storeu_ps(hL+j,_mm_add_ps(_mm_loadu_ps(hL+j),_mm_loadu_ps(sL+j)));_mm_storeu_ps(hR+j,_mm_add_ps(_mm_loadu_ps(hR+j),_mm_loadu_ps(sR+j)));}
+   if(s_avx2&&end-at==8)WireFirBlock8(hL,hR,lineL+at,lineR+at,N,data+2*at,8);
+   else for(int i=at;i<end;i++){data[2*i]=fir(hL,lineL+i,N);data[2*i+1]=fir(hR,lineR+i,N);}
+  }
+  if(moved){cp(tL,hL,N);cp(tR,hR,N);}
+  cp(line+n,pIn,past);cp(lineL+n,pL,N-1);cp(lineR+n,pR,N-1);
+  for(int i=0;side&&i<n;i++){float s=i<3?pS[i]:side[i-3];data[2*i]+=s;data[2*i+1]-=s;}
+  for(int i=0;i<3;i++)pS[i]=side&&n>=3?side[n-3+i]:0.f;
+  return true;
+ }
+};
+static inline float expf64(float x){return (float)std::exp((double)x);}
+static inline float logf64(float x){return (float)std::log((double)x);}
+static inline float loglerp(float a,float b,float t){float la=logf64(a),lb=logf64(b);return expf64(la+(lb-la)*std::min(1.f,std::max(0.f,t)));}
+struct Params {
+ int rate,flags,airId,entries,earId,taps,past;
+ float gain,cutoff,airDist,airBypass,dipDb,dipHz,x,y,z,amount,delayL,delayR;
+ const float* airTaps;
+ const uint8_t* airCounts;
+ const float* hL;const float* hR;const float* sinc;
+};
+enum { Hrtf=1,Stereo=2,Snap=4,Active=8,Callback=16 };
+struct Dsp {
+ int maxN,maxPast,maxFrames;
+ Ear ear;
+ float state[173]={};
+ float gain=1.f,cutoff=22000.f,airDist=-1.f,airX=0,dipDb=0,dipHz=350.f;
+ bool primed=false,airOn=false,dipOn=false,snap=true;
+ int airId=0,airGroups=4,dipRate=0;
+ float mono=0,mono2=0,side=0,side2=0,glide=0;
+ int glideFrames=0,glideRate=0;
+ std::vector<float> scratch;
+ Dsp(int n,int p,int f):maxN(n),maxPast(p),maxFrames(f),ear(n,p,f),scratch(2*f){}
+ float Glide(int n,int rate){if(glideFrames!=n||glideRate!=rate){glideFrames=n;glideRate=rate;glide=1.f-expf64(-n/(.15f*rate));}return glide;}
+ bool AirFilter(const Params& p,float g,bool restart){
+  airDist=restart||airDist<0?p.airDist:airDist+(p.airDist-airDist)*g;
+  if(!p.airTaps||airDist<=p.airBypass){airOn=false;airId=0;return false;}
+  if(!airOn||restart){std::fill(state+32,state+152,0.f);airOn=true;}
+  float x=std::min(airDist,1000.f)/2.f;
+  if(airId==p.airId&&airX==x)return true;
+  airId=p.airId;airX=x;int i=std::min((int)x,p.entries-2);float f=x-i;auto a=p.airTaps+i*16;
+  for(int k=0;k<16;k++)state[16+15-k]=a[k]+(a[k+16]-a[k])*f;
+  airGroups=std::max(p.airCounts[i],p.airCounts[i+1])/4;
+  return true;
+ }
+ bool DipFilter(const Params& p,float g,bool restart){
+  float prevDb=dipDb,prevHz=dipHz;bool was=dipOn;
+  if(restart){dipDb=p.dipDb;dipHz=p.dipHz;}else{dipDb+=(p.dipDb-dipDb)*g;dipHz=loglerp(dipHz,p.dipHz,g);}
+  if(dipDb<.2f){dipOn=false;return false;}
+  if(!dipOn||restart){std::fill(state+157,state+173,0.f);dipOn=true;}
+  if(was&&dipRate==p.rate&&prevDb==dipDb&&prevHz==dipHz)return true;
+  dipRate=p.rate;
+  const float pi=3.14159265358979323846f;
+  float A=(float)std::pow(10.0,(double)(-dipDb/40.f)),w=2.f*pi*std::min(dipHz,.45f*p.rate)/p.rate;
+  float alpha=(float)std::sin((double)w)/(2.f*.7f),cos=(float)std::cos((double)w),a0=1.f+alpha/A;
+  state[152]=(1.f+alpha*A)/a0;state[153]=-2.f*cos/a0;state[154]=(1.f-alpha*A)/a0;state[155]=-2.f*cos/a0;state[156]=(1.f-alpha/A)/a0;
+  return true;
+ }
+ static void Dip(float* x,int stride,int n,const float* c,float* s){
+  float b0=c[0],b1=c[1],b2=c[2],a1=c[3],a2=c[4],s1=s[0],s2=s[1];
+  for(int i=0,k=0;i<n;i++,k+=stride){float v=x[k],y=b0*v+s1;s1=b1*v-a1*y+s2;s2=b2*v-a2*y;x[k]=y;}
+  s[0]=s1;s[1]=s2;
+ }
+ void Air(float* x,int stride,int n,const float* r,float* history,int groups){
+  // The ear workspace is not live until the subsequent Ear::run.
+  float* b=ear.scratch.data();cp(history,b,15);for(int i=0;i<n;i++)b[15+i]=x[i*stride];
+  __m128 r0=_mm_loadu_ps(r),r1=_mm_loadu_ps(r+4),r2=_mm_loadu_ps(r+8),r3=_mm_loadu_ps(r+12);
+  for(int i=0;i<n;i++){
+   const float* p=b+i;__m128 a;
+   if(groups<=1)a=_mm_mul_ps(r3,_mm_loadu_ps(p+12));
+   else if(groups==2)a=_mm_add_ps(_mm_mul_ps(r2,_mm_loadu_ps(p+8)),_mm_mul_ps(r3,_mm_loadu_ps(p+12)));
+   else if(groups==3)a=_mm_add_ps(_mm_add_ps(_mm_mul_ps(r1,_mm_loadu_ps(p+4)),_mm_mul_ps(r2,_mm_loadu_ps(p+8))),_mm_mul_ps(r3,_mm_loadu_ps(p+12)));
+   else a=_mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_mul_ps(r0,_mm_loadu_ps(p)),_mm_mul_ps(r1,_mm_loadu_ps(p+4))),_mm_mul_ps(r2,_mm_loadu_ps(p+8))),_mm_mul_ps(r3,_mm_loadu_ps(p+12)));
+   x[i*stride]=sum4(a);
+  }
+  cp(b+n,history,15);
+ }
+ void Smooth(const Params& p,float g,float& g0,float& g1,float& a){
+  g0=gain;g1=std::abs(p.gain-gain)<1e-4f?p.gain:gain+(p.gain-gain)*g;cutoff=loglerp(cutoff,p.cutoff,g);gain=g1;
+  a=cutoff>=20000.f?1.f:1.f-expf64(-2.f*3.14159265358979323846f*cutoff*1.5538f/p.rate);
+ }
+ bool run(float* data,int n,int ch,const Params& p){
+  if(!data||n<=0||n>maxFrames||ch<=0||ch>8||p.rate<=0)return false;
+  if((p.flags&Active)==0)return true;
+  if(p.flags&Snap)snap=true;
+  if((p.flags&Callback)&&gain<1e-4f&&p.gain<1e-4f){std::fill(data,data+n*ch,0.f);gain=p.gain;std::fill(state,state+16,0.f);primed=false;return true;}
+  bool restart=snap;
+  if(snap){snap=false;gain=p.gain;cutoff=p.cutoff;std::fill(state,state+16,0.f);primed=false;}
+  float g=Glide(n,p.rate),g0,g1,a;
+  if((p.flags&Hrtf)&&ch==2){
+   Smooth(p,g,g0,g1,a);
+   if(!p.hL||!p.hR)return true;
+   if(p.taps<8||p.taps%8||p.taps>maxN||p.past<15||p.past>maxPast)return false;
+   if(ear.N!=p.taps||ear.past!=p.past){ear.N=p.taps;ear.past=p.past;ear.initialized=false;}
+   bool start=!primed,stereo=(p.flags&Stereo)!=0;
+   if(start){primed=true;mono=mono2=(data[0]+data[1])*.5f;side=side2=stereo?(data[0]-data[1])*.5f:0.f;}
+   float inv=1.f/n,dg=g1-g0,*m=scratch.data(),*s=m+n;
+   for(int i=0,k=0;i<n;i++,k+=2){
+    float gainNow=g0+dg*(i*inv),v=(data[k]+data[k+1])*.5f;mono+=a*(v-mono);mono2+=a*(mono-mono2);m[i]=mono2*gainNow;
+    if(stereo){float v=(data[k]-data[k+1])*.5f;side+=a*(v-side);side2+=a*(side-side2);s[i]=side2*gainNow;}
+   }
+   if(AirFilter(p,g,start)){Air(m,1,n,state+16,state+32,airGroups);if(stereo)Air(s,1,n,state+16,state+47,airGroups);}
+   if(DipFilter(p,g,start)){Dip(m,1,n,state+152,state+157);if(stereo)Dip(s,1,n,state+152,state+159);}
+   return ear.run(m,stereo?s:nullptr,data,n,p.x,p.y,p.z,p.amount,start,p.earId,p.hL,p.hR,p.delayL,p.delayR,p.sinc);
+  }
+  bool air=AirFilter(p,g,restart),dip=DipFilter(p,g,restart);primed=false;
+  if(!air&&!dip&&gain>=.999f&&p.gain>=.999f&&cutoff>=20000.f&&p.cutoff>=20000.f){for(int c=0;c<ch;c++)state[c]=state[c+8]=data[(n-1)*ch+c];return true;}
+  Smooth(p,g,g0,g1,a);float inv=1.f/n,dg=g1-g0;
+  for(int i=0,k=0;i<n;i++){float gainNow=g0+dg*i*inv;for(int c=0;c<ch;c++,k++){float y1=state[c]+=a*(data[k]-state[c]);float y=state[c+8]+=a*(y1-state[c+8]);data[k]=y*gainNow;}}
+  if(air)for(int c=0;c<ch;c++)Air(data+c,ch,n,state+16,state+32+c*15,airGroups);
+  if(dip)for(int c=0;c<ch;c++)Dip(data+c,ch,n,state+152,state+157+2*c);
+  return true;
+ }
+};

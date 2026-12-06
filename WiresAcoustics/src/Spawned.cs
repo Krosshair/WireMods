@@ -17,7 +17,7 @@ namespace WiresAcoustics
             AudioMan man = AudioMan.instance;
             foreach (AudioSource src in root.GetComponentsInChildren<AudioSource>(true))
             {
-                if (src == null || src.GetComponent<AcousticFilter>() != null) continue;
+                if (src == null || src.GetComponent<AcousticFilter>() != null || src.GetComponent<PooledSoundRelay>() != null) continue;
                 if (man != null && man.m_guiMixer != null && src.outputAudioMixerGroup == man.m_guiMixer) continue;
                 src.gameObject.AddComponent<AcousticFilter>().Active = false; // switched on by Budget while it matters
                 s_sources++;

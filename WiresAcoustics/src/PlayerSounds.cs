@@ -91,7 +91,7 @@ namespace WiresAcoustics
                 if (go == null) continue;
                 foreach (ZSFX z in go.GetComponentsInChildren<ZSFX>(true))
                 {
-                    if (z.GetComponent<AudioSource>() == null) continue;
+                    if (EmitterPool.SourceFor(z) == null) continue;
                     AcousticFilter f = z.GetComponent<AcousticFilter>();
                     if (f == null) f = z.gameObject.AddComponent<AcousticFilter>();
                     f.Cue = true;

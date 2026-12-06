@@ -2,20 +2,18 @@ using System.Collections.Generic;
 using Unity.Collections;
 using Unity.Jobs;
 using UnityEngine;
-using UnityEngine.Jobs;
 
 namespace WiresAcoustics
 {
     // Where each sound is relative to your head (the HRTF) and how far (distance fade, air, wind): read
-    // by a Unity job on worker threads (transform access), scheduled each frame and picked up the next.
+    // from a snapshot of source positions, with direction and Doppler math on a worker job.
     // The main thread copies the direction into the filters every frame, the rest 4 times a second.
     //
     // The list of sounds changes in place: a sound starting or ending is one add or one swap-remove,
     // applied between jobs (sounds start and end many times a second, so the list is never rebuilt).
     internal static class Directions
     {
-        private static TransformAccessArray s_taa;
-        private static NativeArray<Vector4> s_dirs; // direction from the camera, distance from it
+        private static NativeArray<Vector3> s_dirs; // source world position
         private static NativeArray<Vector4> s_ears; // direction from the sound to your character's head, distance
         private static readonly List<AcousticFilter> List = new List<AcousticFilter>(256);
         private static readonly List<AcousticFilter> Changed = new List<AcousticFilter>(64);
@@ -29,22 +27,21 @@ namespace WiresAcoustics
         private static Vector3 s_lastEar;
         private static float s_lastAt = -1f;
 
-        private struct Job : IJobParallelForTransform
+        private struct Job : IJobParallelFor
         {
-            public Vector3 Pos, Ear;
-            public float Dt; // since the last job; 0: skip the speed (first job, a teleport)
-            public NativeArray<Vector4> Dirs, Ears;
+            public Vector3 Ear;
+            public float Dt, Response; // common Doppler smoothing for this job
+            [ReadOnly] public NativeArray<Vector3> Dirs;
+            public NativeArray<Vector4> Ears;
             public NativeArray<Vector2> Dop;
 
-            public void Execute(int i, TransformAccess t)
+            public void Execute(int i)
             {
-                if (!t.isValid) return;
-                Vector3 p = t.position;
+                Vector3 p = Dirs[i];
                 // Store the source's actual world position. Applying the
                 // previous frame's camera rotation here would make direct
                 // and routed sounds use different temporal reference frames.
                 // The main thread transforms it against the CURRENT camera.
-                Dirs[i] = new Vector4(p.x, p.y, p.z, (p - Pos).magnitude);
                 Vector3 e = Ear - p;
                 float me = e.magnitude;
                 Vector3 toEar = me > .01f ? e / me : Vector3.up;
@@ -56,9 +53,7 @@ namespace WiresAcoustics
                     float v = Mathf.Clamp((me - dp.x) / Dt, -Doppler.MaxSpeed, Doppler.MaxSpeed);
                     // At 60 Hz this matches the earlier .2 smoothing factor, but
                     // now its time constant is independent of frame rate.
-                    const float tau = .07469f;
-                    float response = 1f - Mathf.Exp(-Dt / tau);
-                    dp.y += (v - dp.y) * response;
+                    dp.y += (v - dp.y) * Response;
                 }
                 dp.x = me;
                 Dop[i] = dp;
@@ -68,7 +63,7 @@ namespace WiresAcoustics
         // From the filter, whenever it may need tracking or no longer does (applied at the next Step).
         internal static void Want(AcousticFilter f)
         {
-            if (f.Queued) return;
+            if (f.Queued || (f.Slot < 0 && !f.Tracked)) return;
             f.Queued = true;
             Changed.Add(f);
         }
@@ -79,7 +74,7 @@ namespace WiresAcoustics
             AnalyticWorker.CompleteReady();
             if (s_pending)
             {
-                // Transform-access jobs are asynchronous. If physics or
+                // If physics or
                 // other workers are busy, keep the previous spatial state
                 // instead of forcing a main-thread job completion stall.
                 if (!s_job.IsCompleted) return;
@@ -97,46 +92,30 @@ namespace WiresAcoustics
                 if (slow) s_slowNext = now + SlowEvery;
                 Vector3 wind = Vector3.zero;
                 if (slow && EnvMan.instance != null) wind = EnvMan.instance.GetWindDir() * EnvMan.instance.GetWindIntensity();
+                bool real = Plugin.RealDistance.Value, doppler = real && Plugin.DopplerOn.Value;
+                bool carry = slow && Plugin.Wind.Value;
+                float exposure = carry && Plugin.Occlusion.Value ? Ambience.WindExposure : 1f;
+                float hr = Room.GroundReceiverHeight, porous = Room.GroundPorous, softness = Room.GroundSoftness;
+                GroundTerms receiver = slow && real && !(porous <= .01f) ? GroundTerms.At(hr) : default;
                 for (int i = 0; i < List.Count; i++)
                 {
                     AcousticFilter f = List[i];
                     if (f == null) continue;
-                    Vector4 r = s_dirs[i], er = s_ears[i];
+                    Vector4 er = s_ears[i];
                     f.LastDist = er.w;
-                    f.Doppler = f.Placed && Plugin.RealDistance.Value && Plugin.DopplerOn.Value ? Doppler.Speed / (Doppler.Speed + s_dop[i].y) : 1f;
+                    f.Doppler = f.Placed && doppler ? Doppler.Speed / (Doppler.Speed + s_dop[i].y) : 1f;
                     if (f.Kind == AcousticFilter.Kinds.Other && (f.Doppler != 1f || f.OtherPitchKnown)) Doppler.ApplyOther(f);
-                    Vector3 worldSource = new Vector3(r.x, r.y, r.z);
-                    Vector3 direction = worldSource - lp;
-                    float currentDist = direction.magnitude;
-                    Vector3 local = currentDist > .01f ?
-                        inv * (direction / currentDist) : Vector3.forward;
+                    Vector3 worldSource = s_dirs[i];
                     if (slow && f.Placed)
                     {
-                        Vector3 toListener = new Vector3(er.x, er.y, er.z); // from the sound toward you
-                        // Approximate Valheim's normalized wind strength as
-                        // 0..12 m/s, projected along the source-listener path.
-                        // The measured 2.5 and 5 m/s FHWA ground-level
-                        // propagation curves are interpolated, NOT linearly
-                        // extrapolated above the strongest studied wind.
-                        // Listener ground material and height are already
-                        // derived from the existing Room probes.
-                        float speed = 12f * Vector3.Dot(wind, toListener);
-                        float exposure = Plugin.Occlusion.Value ? Ambience.WindExposure : 1f;
-                        float carryDb = WindCarryDb(speed, er.w, exposure,
-                            Room.GroundSoftness, Room.GroundReceiverHeight,
-                            Plugin.Wind.Value);
-                        f.DistanceGain = f.PastRange(er.w) * Mathf.Pow(10f, carryDb / 20f);
-                        // Source shape and propagation are distinct:
-                        // the former is handled when setting spatial width
-                        // below, the latter is the path angular dispersion.
-                    }
-                    if (slow && f.Placed)
-                    {
+                        float carryDb = carry ? WindCarryDb(12f * Vector3.Dot(wind,
+                            new Vector3(er.x, er.y, er.z)), er.w, exposure, softness, hr, true) : 0f;
+                        f.DistanceGain = f.PastRange(er.w) * (carryDb == 0f ? 1f : Mathf.Pow(10f, carryDb / 20f));
                         f.SetAir(er.w);
-                        Ground(f, worldSource);
+                        Ground(f, worldSource, real, hr, porous, receiver);
                     }
                     // a playing loop: its wall check again if you or it moved, or a building changed
-                    if (f.WatchLoop || f.AnalyticActive)
+                    if (f.Active && (f.WatchLoop || f.AnalyticActive))
                     {
                         Vector3 physicalSource = s_jobEar - new Vector3(er.x, er.y, er.z) * er.w;
                         if (f.WatchLoop)
@@ -148,22 +127,28 @@ namespace WiresAcoustics
                         if (f.AnalyticActive)
                             AnalyticWorker.Request(f, Hearing.At, physicalSource);
                     }
-                    if (f.Hrtf && f.Placed &&
-                        (f.Kind == AcousticFilter.Kinds.Sfx ||
-                         f.Kind == AcousticFilter.Kinds.Other ||
-                         f.Kind == AcousticFilter.Kinds.Voice))
+                    // Keep the worker's distance and Doppler history even
+                    // while stopped. A new ZSFX start sets its direction before
+                    // playback, so an inactive one needs no direction publish.
+                    if (!f.Hrtf) continue;
+                    bool publish = f.Kind != AcousticFilter.Kinds.Ambient && !(f.Dormant && !f.Active);
+                    bool width = f.Placed && (f.Kind == AcousticFilter.Kinds.Sfx ||
+                        f.Kind == AcousticFilter.Kinds.Other || f.Kind == AcousticFilter.Kinds.Voice);
+                    if (!width && !publish) continue;
+                    Vector3 direction = worldSource - lp;
+                    float currentDist = direction.magnitude;
+                    if (width)
                     {
                         float physicalWidth = !f.LocalizedEvent && f.AreaRadius > 0f
                             ? Area.WidthAt(f.AreaRadius, currentDist) : 0f;
-                        f.Width = Mathf.Max(f.BaseWidth,
-                            Mathf.Max(physicalWidth, f.RouteSpread));
+                        f.Width = Mathf.Max(f.BaseWidth, Mathf.Max(physicalWidth, f.RouteSpread));
                     }
-                    // Heard through an opening or round a corner: from there
-                    if (f.Hrtf && f.Kind != AcousticFilter.Kinds.Ambient)
+                    if (publish)
                     {
                         Vector3 heard = f.Routed ? f.RoutePoint : Vector3.zero;
                         Vector3 toHeard = heard - lp;
-                        f.SetDirection(heard != Vector3.zero && toHeard.sqrMagnitude > 1e-4f ? inv * toHeard.normalized : local);
+                        f.SetDirection(heard != Vector3.zero && toHeard.sqrMagnitude > 1e-4f ? inv * toHeard.normalized :
+                            currentDist > .01f ? inv * (direction / currentDist) : Vector3.forward);
                     }
                 }
                 AnalyticWorker.Submit();
@@ -175,8 +160,17 @@ namespace WiresAcoustics
             // a jump of your head (a teleport, a portal): no speed from it
             float dt = s_lastAt >= 0f && (Hearing.At - s_lastEar).sqrMagnitude < Doppler.Jump * Doppler.Jump ? t - s_lastAt : 0f;
             s_lastEar = Hearing.At; s_lastAt = t;
-            s_job = new Job { Pos = listener.position, Ear = Hearing.At, Dt = dt,
-                              Dirs = s_dirs, Ears = s_ears, Dop = s_dop }.ScheduleReadOnly(s_taa, 16); // read-only: never holds up the game moving things
+            // Read positions before scheduling; a live TransformAccessArray read
+            // fences writes and destruction of tracked objects in Unity, even
+            // when the job is marked read-only.
+            for (int i = 0; i < List.Count; i++)
+            {
+                AcousticFilter f = List[i];
+                s_dirs[i] = f != null ? f.transform.position : default;
+            }
+            s_job = new Job { Ear = Hearing.At, Dt = dt,
+                              Response = dt > 1e-4f ? 1f - Mathf.Exp(-dt / .07469f) : 0f,
+                              Dirs = s_dirs, Ears = s_ears, Dop = s_dop }.Schedule(List.Count, 16);
             JobHandle.ScheduleBatchedJobs();
             s_pending = true;
         }
@@ -199,19 +193,17 @@ namespace WiresAcoustics
         // nothing changes near a sound. The ground is taken as flat at the height under you, of the
         // kind round you (Room). Fitted as one dip (a peaking filter, Q 0.7: on average within
         // 0.7 dB of the table's bands, at most 3.4; ISO itself states 3 dB).
-        private static readonly float[] GroundBands = { 125f, 250f, 500f, 1000f };
+        private static readonly float[] GroundBandLogs = { Mathf.Log(125f), Mathf.Log(250f), Mathf.Log(500f), Mathf.Log(1000f) };
         private static readonly float[] s_ground = new float[4], s_groundNear = new float[4];
 
-        private static void Ground(AcousticFilter f, Vector3 source)
+        private static void Ground(AcousticFilter f, Vector3 source, bool real, float hr, float G, GroundTerms receiver)
         {
-            if (!Plugin.RealDistance.Value || f.Source == null) { f.GroundDipDb = 0f; return; }
-            float hr = Room.GroundReceiverHeight, G = Room.GroundPorous;
+            if (!real || G <= .01f || f.Source == null) { f.GroundDipDb = 0f; return; }
             float hs = Mathf.Max(0f, source.y - (Hearing.At.y - hr));
             Vector3 flat = source - Hearing.At; flat.y = 0f;
             float dp = flat.magnitude, near = Mathf.Max(1f, f.Source.minDistance);
-            if (dp <= near || G <= .01f) { f.GroundDipDb = 0f; return; }
-            GroundTable(hs, hr, dp, G, s_ground);
-            GroundTable(hs, hr, near, G, s_groundNear);
+            if (dp <= near) { f.GroundDipDb = 0f; return; }
+            GroundTables(hs == hr ? receiver : GroundTerms.At(hs), receiver, dp, near, G, s_ground, s_groundNear);
             // the band dips against near the sound; centre where they're deepest
             float deepest = 0f, weight = 0f, logSum = 0f;
             for (int i = 0; i < 4; i++)
@@ -220,7 +212,7 @@ namespace WiresAcoustics
                 if (dip <= 0f) continue;
                 if (dip > deepest) deepest = dip;
                 weight += dip * dip;
-                logSum += dip * dip * Mathf.Log(GroundBands[i]);
+                logSum += dip * dip * GroundBandLogs[i];
             }
             f.GroundDipDb = deepest;
             if (weight > 0f) f.GroundDipHz = Mathf.Exp(logSum / weight);
@@ -228,23 +220,52 @@ namespace WiresAcoustics
 
         // As + Ar at 125, 250, 500 and 1000 Hz (dB); the middle region only touches hard ground and
         // the bands above 1 kHz are the same at every distance.
-        private static void GroundTable(float hs, float hr, float dp, float G, float[] o)
+        private struct GroundTerms
         {
-            for (int i = 0; i < 4; i++) o[i] = 0f;
+            internal float A, B, C, D, E;
+            internal static GroundTerms At(float h)
+            {
+                float h2 = h * h, e09 = Mathf.Exp(-.09f * h2);
+                return new GroundTerms {
+                    A = 3f * Mathf.Exp(-.12f * (h - 5f) * (h - 5f)),
+                    B = 5.7f * e09, C = 8.6f * e09,
+                    D = 14f * Mathf.Exp(-.46f * h2), E = 5f * Mathf.Exp(-.9f * h2)
+                };
+            }
+        }
+
+        private static void GroundTables(GroundTerms emitter, GroundTerms receiver,
+            float dp, float reference, float G, float[] o, float[] nearO)
+        {
+            for (int i = 0; i < 4; i++) o[i] = nearO[i] = 0f;
+            float far = 1f - Mathf.Exp(-dp / 50f), near = 1f - Mathf.Exp(-reference / 50f);
+            float farDecay = 1f - Mathf.Exp(-2.8e-6f * dp * dp);
+            float nearDecay = 1f - Mathf.Exp(-2.8e-6f * reference * reference);
             for (int side = 0; side < 2; side++)
             {
-                float h = side == 0 ? hs : hr, near = 1f - Mathf.Exp(-dp / 50f), h2 = h * h;
-                o[0] += G * (1.5f + 3f * Mathf.Exp(-.12f * (h - 5f) * (h - 5f)) * near + 5.7f * Mathf.Exp(-.09f * h2) * (1f - Mathf.Exp(-2.8e-6f * dp * dp)));
-                o[1] += G * (1.5f + 8.6f * Mathf.Exp(-.09f * h2) * near);
-                o[2] += G * (1.5f + 14f * Mathf.Exp(-.46f * h2) * near);
-                o[3] += G * (1.5f + 5f * Mathf.Exp(-.9f * h2) * near);
+                GroundTerms h = side == 0 ? emitter : receiver;
+                o[0] += G * (1.5f + h.A * far + h.B * farDecay);
+                o[1] += G * (1.5f + h.C * far);
+                o[2] += G * (1.5f + h.D * far);
+                o[3] += G * (1.5f + h.E * far);
+                nearO[0] += G * (1.5f + h.A * near + h.B * nearDecay);
+                nearO[1] += G * (1.5f + h.C * near);
+                nearO[2] += G * (1.5f + h.D * near);
+                nearO[3] += G * (1.5f + h.E * near);
             }
         }
 
         private static void Apply()
         {
             if (Changed.Count == 0) return;
-            if (!s_taa.isCreated) s_taa = new TransformAccessArray(256);
+            int needed = List.Count;
+            foreach (AcousticFilter f in Changed)
+                if (!ReferenceEquals(f, null) && f.Tracked && f.Slot < 0) needed++;
+            if (needed > 0)
+            {
+                Grow(needed);
+                if (List.Capacity < needed) List.Capacity = Mathf.NextPowerOfTwo(needed);
+            }
             foreach (AcousticFilter f in Changed)
             {
                 if (ReferenceEquals(f, null)) continue;
@@ -254,14 +275,11 @@ namespace WiresAcoustics
                 {
                     f.Slot = List.Count;
                     List.Add(f);
-                    s_taa.Add(f.transform);
-                    Grow();
                     s_dop[f.Slot] = new Vector2(-1f, 0f); // no speed till it has a distance
                 }
                 else if (!want && f.Slot >= 0)
                 {
                     int i = f.Slot, last = List.Count - 1;
-                    s_taa.RemoveAtSwapBack(i);
                     AcousticFilter moved = List[last];
                     List[i] = moved;
                     if (!ReferenceEquals(moved, null)) moved.Slot = i;
@@ -274,15 +292,15 @@ namespace WiresAcoustics
             Changed.Clear();
         }
 
-        private static void Grow()
+        private static void Grow(int count)
         {
-            if (s_dirs.IsCreated && s_dirs.Length >= List.Count) return;
-            int cap = Mathf.NextPowerOfTwo(Mathf.Max(256, List.Count));
+            if (s_dirs.IsCreated && s_dirs.Length >= count) return;
+            int cap = Mathf.NextPowerOfTwo(Mathf.Max(256, count));
             var dop = new NativeArray<Vector2>(cap, Allocator.Persistent);
             if (s_dop.IsCreated) { NativeArray<Vector2>.Copy(s_dop, dop, s_dop.Length); s_dop.Dispose(); }
             s_dop = dop;
             if (s_dirs.IsCreated) { s_dirs.Dispose(); s_ears.Dispose(); }
-            s_dirs = new NativeArray<Vector4>(cap, Allocator.Persistent);
+            s_dirs = new NativeArray<Vector3>(cap, Allocator.Persistent);
             s_ears = new NativeArray<Vector4>(cap, Allocator.Persistent);
         }
 
@@ -307,7 +325,6 @@ namespace WiresAcoustics
             foreach (AcousticFilter f in Changed) if (!ReferenceEquals(f, null)) f.Queued = false;
             List.Clear();
             Changed.Clear();
-            if (s_taa.isCreated) s_taa.Dispose();
             if (s_dirs.IsCreated) { s_dirs.Dispose(); s_ears.Dispose(); }
             if (s_dop.IsCreated) s_dop.Dispose();
         }

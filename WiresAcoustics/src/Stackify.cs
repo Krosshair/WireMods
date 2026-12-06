@@ -68,7 +68,7 @@ namespace WiresAcoustics
             private static void Prefix(ZSFX __instance)
             {
                 if (!s_active || s_chest == null || __instance == null) return;
-                AudioSource audio = __instance.GetComponent<AudioSource>();
+                AudioSource audio = EmitterPool.SourceFor(__instance);
                 if (audio == null || audio.spatialBlend < .5f) return;
                 AcousticFilter f = AcousticFilter.For(audio);
                 f.ShapeRoot = s_chest.transform;

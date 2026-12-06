@@ -131,12 +131,7 @@ namespace WiresAcoustics
             return nb;
         }
 
-        internal static float LengthGain(Vector3 listener, Portal p, Vector3 sound)
-        {
-            float direct = (sound - listener).magnitude;
-            float path = (p.Point - listener).magnitude + (sound - p.Point).magnitude;
-            return Mathf.Min(1f, direct / Mathf.Max(.01f, path)); // the longer way spreads the sound further (1/r)
-        }
+
 
         internal static string Summary()
         {

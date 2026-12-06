@@ -75,6 +75,23 @@ namespace WiresAcoustics
             return sound.root;
         }
 
+        // A held start is still the same playback. Reuse its preparation only
+        // while the same cached shape and scale remain, and no dynamic
+        // placement (fire, machine, attached non-character sound) is needed.
+        internal static bool ReusePrepared(AcousticFilter f, Transform sound)
+        {
+            if (!f.AreaKnown || f.FireLoop) return false;
+            Transform owner = f.ShapeRoot;
+            if (ReferenceEquals(owner, null))
+                return sound.parent == null && f.ShapeHalf.Equals(Vector3.zero);
+            if (owner == null || !f.AreaMeasuredScale.Equals(owner.lossyScale)) return false;
+            var cache = f.WeaponSource ? WeaponShapes : Shapes;
+            if (!cache.TryGetValue(owner.GetInstanceID(), out Shape shape) || !shape.Valid ||
+                !shape.Center.Equals(f.ShapeCenter) || !shape.Half.Equals(f.ShapeHalf)) return false;
+            return f.WeaponSource || sound.parent == null || !sound.IsChildOf(owner) ||
+                   owner.GetComponent<Character>() != null;
+        }
+
         // Once per sound: what it belongs to and that thing's box (cached per object).
         internal static void Measure(AcousticFilter f, Transform sound)
         {
@@ -101,7 +118,7 @@ namespace WiresAcoustics
             f.AreaRadius = 0f;
             if (owner == null) return;
             Shape s;
-            if (!(f.WeaponSource ? WeaponCached(owner, out s) : Cached(owner, out s)))
+            if (!Cached(owner, out s, f.WeaponSource))
                 return;
             // A weapon sweep has already been positioned at the visible
             // weapon's midpoint; generic prefab recentering must not move it.
@@ -109,6 +126,7 @@ namespace WiresAcoustics
             // The cached half-size is in the owner's LOCAL coordinates.
             // Derive acoustic dimensions in metres using actual world scale.
             Vector3 scale = owner.lossyScale;
+            f.AreaMeasuredScale = scale;
             Vector3 size = new Vector3(s.Half.x * Mathf.Abs(scale.x),
                 s.Half.y * Mathf.Abs(scale.y), s.Half.z * Mathf.Abs(scale.z));
             // Shape affects the apparent source width and origin, never its
@@ -135,13 +153,7 @@ namespace WiresAcoustics
                 // pivot in their prefabs) burns in its firebox, where the prefab has its fire's light.
                 if (sound.name.IndexOf("fire", System.StringComparison.OrdinalIgnoreCase) >= 0)
                 {
-                    Light fire = null;
-                    float near = float.MaxValue;
-                    foreach (Light l in owner.GetComponentsInChildren<Light>(true))
-                    {
-                        float d = (l.transform.position - sound.position).sqrMagnitude;
-                        if (d < near) { near = d; fire = l; }
-                    }
+                    Light fire = NearestLight(owner, sound.position, true);
                     if (fire != null) { sound.position = fire.transform.position; return; }
                 }
                 // A machine's working sound (the eitr refinery's) comes from the parts its work
@@ -156,14 +168,7 @@ namespace WiresAcoustics
                 if (CenterOf(owner, out Vector3 mid)) sound.position = mid;
                 return;
             }
-            Light best = null;
-            float bestD = float.MaxValue;
-            foreach (Light l in owner.GetComponentsInChildren<Light>(false))
-            {
-                if (l == null || !l.enabled) continue;
-                float d = (l.transform.position - sound.position).sqrMagnitude;
-                if (d < bestD) { bestD = d; best = l; }
-            }
+            Light best = NearestLight(owner, sound.position, false);
             if (best != null) sound.position = best.transform.position;
         }
 
@@ -208,26 +213,35 @@ namespace WiresAcoustics
         {
             bool have = CenterOf(owner, out at);
             Vector3 mid = have ? at : owner.position;
-            float best = float.MaxValue;
-            foreach (Light l in owner.GetComponentsInChildren<Light>(false))
-            {
-                if (l == null || !l.enabled) continue;
-                float d = (l.transform.position - mid).sqrMagnitude;
-                if (d < best) { best = d; at = l.transform.position; have = true; }
-            }
+            Light light = NearestLight(owner, mid, false);
+            if (light != null) { at = light.transform.position; have = true; }
             return have;
         }
 
-        private static bool Cached(Transform owner, out Shape s)
+        private static Light NearestLight(Transform owner, Vector3 at, bool includeInactive)
+        {
+            Light best = null;
+            float bestD = float.MaxValue;
+            foreach (Light l in owner.GetComponentsInChildren<Light>(includeInactive))
+            {
+                if (!includeInactive && (l == null || !l.enabled)) continue;
+                float d = (l.transform.position - at).sqrMagnitude;
+                if (d < bestD) { bestD = d; best = l; }
+            }
+            return best;
+        }
+
+        private static bool Cached(Transform owner, out Shape s, bool weapon = false)
         {
             s = default;
             if (owner == null) return false;
+            var cache = weapon ? WeaponShapes : Shapes;
             int id = owner.GetInstanceID();
-            if (!Shapes.TryGetValue(id, out s))
+            if (!cache.TryGetValue(id, out s))
             {
-                if (Shapes.Count > 8192) Shapes.Clear();
-                s = Of(owner);
-                Shapes[id] = s;
+                if (cache.Count > (weapon ? 4096 : 8192)) cache.Clear();
+                s = weapon ? WeaponOf(owner) : Of(owner);
+                cache[id] = s;
             }
             return s.Valid;
         }
@@ -239,24 +253,12 @@ namespace WiresAcoustics
         internal static bool WeaponCenterOf(Transform weapon, out Vector3 center)
         {
             center = default;
-            if (!WeaponCached(weapon, out Shape shape)) return false;
+            if (!Cached(weapon, out Shape shape, true)) return false;
             center = weapon.TransformPoint(shape.Center);
             return true;
         }
 
-        private static bool WeaponCached(Transform weapon, out Shape shape)
-        {
-            shape = default;
-            if (weapon == null) return false;
-            int id = weapon.GetInstanceID();
-            if (!WeaponShapes.TryGetValue(id, out shape))
-            {
-                if (WeaponShapes.Count > 4096) WeaponShapes.Clear();
-                shape = WeaponOf(weapon);
-                WeaponShapes[id] = shape;
-            }
-            return shape.Valid;
-        }
+
 
         private static Shape WeaponOf(Transform weapon)
         {
@@ -277,11 +279,7 @@ namespace WiresAcoustics
                     ref local, ref have);
             }
             if (!have) return Of(weapon); // a collider-only weapon model
-            Vector3 half = local.extents, scale = weapon.lossyScale;
-            if (half.x * Mathf.Abs(scale.x) > Biggest ||
-                half.y * Mathf.Abs(scale.y) > Biggest ||
-                half.z * Mathf.Abs(scale.z) > Biggest) return default;
-            return new Shape { Center = local.center, Half = half, Valid = true };
+            return ShapeFromBounds(weapon, local);
         }
 
         private static Shape Of(Transform owner)
@@ -300,7 +298,11 @@ namespace WiresAcoustics
                     if (c == null || c.isTrigger || !c.enabled) continue;
                     AddCollider(owner, c, ref local, ref have);
                 }
-            if (!have) return default;
+            return have ? ShapeFromBounds(owner, local) : default;
+        }
+
+        private static Shape ShapeFromBounds(Transform owner, Bounds local)
+        {
             Vector3 half = local.extents;
             Vector3 scale = owner.lossyScale;
             if (half.x * Mathf.Abs(scale.x) > Biggest ||

@@ -33,6 +33,25 @@ namespace WiresAcoustics
             return result;
         }
 
+        internal struct Sample
+        {
+            internal float X, Y, Z, Radius, Horizontal, Cos, Sin;
+        }
+        private static readonly Sample[] Samples = MakeSamples();
+        private static Sample[] MakeSamples()
+        {
+            var samples = new Sample[MaxSamples];
+            for (int i = 1; i <= samples.Length; i++)
+            {
+                float a = Halton(i, 2), b = Halton(i, 3), c = Halton(i, 5);
+                float phi = 2f * Mathf.PI * a, z = 2f * b - 1f;
+                samples[i - 1] = new Sample { X = 2f * a - 1f, Y = z, Z = 2f * c - 1f,
+                    Radius = Mathf.Pow(c, 1f / 3f), Horizontal = Mathf.Sqrt(Mathf.Max(0f, 1f - z * z)),
+                    Cos = Mathf.Cos(phi), Sin = Mathf.Sin(phi) };
+            }
+            return samples;
+        }
+
         internal static Projection Project(AcousticFilter f,
             Vector3 listener, Vector3 source)
         {
@@ -83,10 +102,18 @@ namespace WiresAcoustics
         }
 
         internal static int Count(AcousticFilter f, Vector3 listener,
-            Vector3 source, int maxSamples = 16)
+            Vector3 source, int maxSamples, out Projection p)
         {
+            p = default;
             if (maxSamples <= 0) return 0;
-            Projection p = Project(f, listener, source);
+            // A point source has no extra samples; its projection is never
+            // consumed by the ray builder. Avoid constructing a basis for it.
+            bool localized = f != null && f.LocalizedEvent;
+            if (localized) return 0;
+            float radius = Plugin.SourceSphereRadius != null ? Plugin.SourceSphereRadius.Value : 0f;
+            if (radius <= .010001f && !(f != null && f.AreaKnown &&
+                f.ShapeRoot != null && f.ShapeHalf.sqrMagnitude > 1e-4f)) return 0;
+            p = Project(f, listener, source);
             // A sound authored at an object's pivot need not be near the
             // actual emitting shape. Budget rays by the measured geometry,
             // not the (possibly hidden or offset) arbitrary spawn point.
@@ -109,22 +136,24 @@ namespace WiresAcoustics
         internal static Vector3 Point(in Projection p, Vector3 source,
             int index, int count)
         {
-            int i = index + 1;
+            return Point(in p, Samples[index]);
+        }
+
+        internal static Sample SampleAt(int index) => Samples[index];
+
+        internal static Vector3 Point(in Projection p, Sample sample)
+        {
             if (p.Box)
             {
                 // Halton lattice inside the cached oriented volume.
                 // The three transformed half-axes already include scale.
-                return p.Center + p.AxisX * (2f * Halton(i, 2) - 1f) +
-                       p.AxisY * (2f * Halton(i, 3) - 1f) +
-                       p.AxisZ * (2f * Halton(i, 5) - 1f);
+                return p.Center + p.AxisX * sample.X + p.AxisY * sample.Y + p.AxisZ * sample.Z;
             }
-            float phi = 2f * Mathf.PI * Halton(i, 2);
-            float z = 2f * Halton(i, 3) - 1f;
-            float r = p.Radius * Mathf.Pow(Halton(i, 5), 1f / 3f);
-            float radial = r * Mathf.Sqrt(Mathf.Max(0f, 1f - z * z));
-            return p.Center + p.Right * (radial * Mathf.Cos(phi)) +
-                   p.Up * (radial * Mathf.Sin(phi)) +
-                   p.Forward * (r * z);
+            float r = p.Radius * sample.Radius;
+            float radial = r * sample.Horizontal;
+            return p.Center + p.Right * (radial * sample.Cos) +
+                   p.Up * (radial * sample.Sin) +
+                   p.Forward * (r * sample.Y);
         }
     }
 }

@@ -20,6 +20,7 @@ namespace WiresAcoustics
         private const float Frequency = 2000f;
         private const float Bypass = 20000f;
         private static int s_sampleRate = 48000;
+        internal static int SampleRate => s_sampleRate;
         // Two-kHz angular-distance constant depends only on sample rate.
         // Compute it when the output format changes, not once per sound path.
         private static double s_bandK = BandK(48000);

@@ -1,7 +1,0 @@
-{
-    "name": "WiresAcoustics",
-    "description": "Ray traced sound for Valheim.",
-    "version_number": "0.6.0",
-    "website_url": "",
-    "dependencies": []
-}

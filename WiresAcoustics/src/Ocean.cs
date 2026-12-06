@@ -1,6 +1,5 @@
 using HarmonyLib;
 using Unity.Collections;
-using Unity.Jobs;
 using UnityEngine;
 
 namespace WiresAcoustics
@@ -29,7 +28,6 @@ namespace WiresAcoustics
         private const float Interval = 1f, Wet = .3f, Surf = 1f, Follow = .05f;
         private static NativeArray<RaycastCommand> s_cmds;
         private static NativeArray<RaycastHit> s_hits;
-        private static JobHandle s_job;
         private static bool s_pending, s_have;
         private static float s_next, s_nextCheck;
         private static Vector3 s_lastCastPosition;
@@ -57,22 +55,21 @@ namespace WiresAcoustics
             if (l == null || ZoneSystem.instance == null) return;
             if (!ReferenceEquals(s_zoneSystem, ZoneSystem.instance))
             {
-                if (s_pending) { s_job.Complete(); s_pending = false; }
+                s_pending = false;
                 s_zoneSystem = ZoneSystem.instance;
                 SeaZones.Clear();
                 s_have = false; s_everCast = false; s_next = 0f;
                 RestoreUnlocated(src);
             }
-            if (s_pending && s_job.IsCompleted)
+            if (s_pending)
             {
-                s_job.Complete(); s_pending = false;
+                s_pending = false;
                 bool wasLocated = s_have;
                 Read();
                 if (wasLocated && !s_have) RestoreUnlocated(src);
             }
             float now = Time.time;
-            // The same native result arrays cannot be reused while
-            // their previous RaycastCommand job is still running.
+            // Consume the previous result before reusing its buffers.
             if (!s_pending && now >= s_next)
             {
                 s_next = now + Interval;
@@ -190,7 +187,7 @@ namespace WiresAcoustics
                     s_cmds[i++] = new RaycastCommand(new Vector3(p.x, top, p.z), Vector3.down, q, Height * 2f);
                 }
             }
-            s_job = RayJobs.Submit(s_cmds, s_hits, 16, 1);
+            RayJobs.Submit(s_cmds, s_hits, 16, 1);
             s_pending = true;
         }
 
@@ -253,7 +250,7 @@ namespace WiresAcoustics
 
         internal static void Shutdown()
         {
-            if (s_pending) { s_job.Complete(); s_pending = false; }
+            s_pending = false;
             s_have = false; s_everCast = false; s_next = 0f;
             s_nextCheck = 0f;
             s_zoneSystem = null;

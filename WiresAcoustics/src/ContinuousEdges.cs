@@ -43,7 +43,7 @@ namespace WiresAcoustics
         // or a new Update/LateUpdate/FixedUpdate loop.
         internal static bool EvaluateVolume(AcousticFilter f,
             Vector3 listener, Vector3 source,
-            Vector3[] sampled, int offset, int sampleCount,
+            Unity.Collections.NativeArray<Vector3> sampled, int offset, int sampleCount,
             out float gain, out float cutoff, out Vector3 heard)
         {
             gain = 1f; cutoff = 22000f; heard = source;
@@ -72,7 +72,7 @@ namespace WiresAcoustics
                     Vector3 point = i < 0 ? source : sampled[offset + i];
                     if (!VolumeFresnel.Transfer(listener, point,
                         record.At, record.N, edge, openDir, span,
-                        f.EdgeWallGain, f.EdgeWallCutoff,
+                        f.EdgeWallGain, f.EdgeWallCutoff, true,
                         out float g, out float cut, out float bend))
                     {
                         complete = false;
@@ -136,30 +136,11 @@ namespace WiresAcoustics
             if (edgeCount != 1) return false;
 
             Vector3 direct = source - listener;
-            float along = Vector3.Dot(direct, record.N);
-            if (Mathf.Abs(along) < .0001f) return false;
-            float t = Vector3.Dot(record.At - listener, record.N) / along;
-            if (t <= 0f || t >= 1f) return false;
-
-            // Knife-edge Fresnel geometry uses the source/receiver path
-            // lengths to the SCREEN intersection, not projections along
-            // the screen normal. For an oblique line the latter shrink
-            // both distances and artificially strengthen diffraction.
-            FresnelEdge.PathDistances(direct.magnitude, t,
-                                      out float d1, out float d2);
-            if (d1 <= .001f || d2 <= .001f) return false;
-
             Vector3 edge = record.Edges[edgeIndex];
-            Vector3 crossing = listener + direct * t;
-            float signed = Vector3.Dot(crossing - edge,
-                                       Corners.Dir(record.N, edgeIndex));
-            // Don't extrapolate beyond the region actually probed.
-            if (Mathf.Abs(signed) > record.Span + Corners.Spacing)
-                return false;
-
-            FresnelEdge.Transfer(signed, d1, d2,
-                                 f.EdgeWallGain, f.EdgeWallCutoff,
-                                 out float gain, out float cutoff, out float bend);
+            if (!VolumeFresnel.Transfer(listener, source, record.At, record.N, edge,
+                Corners.Dir(record.N, edgeIndex), record.Span + Corners.Spacing,
+                f.EdgeWallGain, f.EdgeWallCutoff, false, out float gain, out float cutoff,
+                out float bend)) return false;
 
             f.AcousticPath = "single-edge-fresnel";
             f.AcousticRouteCount = 1;

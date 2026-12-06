@@ -1,0 +1,359 @@
+using System;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using HarmonyLib;
+using UnityEngine;
+using Object=UnityEngine.Object;
+
+namespace WiresAcoustics
+{
+    // The native path is optional and tied to the exact player binary.
+    // Unknown engine builds keep the existing managed filter.
+    internal static unsafe class NativeAudio
+    {
+        private const string Library = "WireNativeBinding.dll";
+        private const string EngineHash = "95174EDD85B47B326A3A22995F483A2D5CEA929A4BB91B71FAFEF8E15A162D58";
+        internal const int Hrtf = 1, Stereo = 2, Snap = 4, Active = 8, Prime = 32;
+        internal static volatile bool Available;
+        private static AccessTools.FieldRef<Object,IntPtr> s_cached;
+        private static int s_frames;
+        private static bool s_enabled = true, s_libraryReady;
+        private static bool s_reported, s_mixHook, s_mixReported, s_traceHook, s_recording, s_adaptiveReported, s_hdrCacheReported, s_masterReported, s_f8, s_flushHook; private static int s_saving;
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct Inputs
+        {
+            internal int Flags;
+            internal float Gain, Cutoff, Air, Dip, Hz, X, Y, Z, Width;
+        }
+
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        private static extern IntPtr GetModuleHandleW(string name);
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        private static extern IntPtr LoadLibraryW(string path);
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        private static extern uint GetModuleFileNameW(IntPtr module, StringBuilder path, int capacity);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WireInstallDescriptorHook(int instanceOffset);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WireRestoreDescriptorHook();
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WireInstallMixHook();
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WireRestoreMixHook();
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern uint WireMixSeen();
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WireInstallCompressorHook();
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WireRestoreCompressorHook();
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WireSetAdaptive(int value);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern uint WireAdaptiveSeen();
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WireSetMasterPeak(int value);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern uint WireMasterPeakSeen();
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WireSetMixTrace(int value);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WireTraceStart(int frame,int id,float delay,int kind);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WireInstallFlushTrace();
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WireRestoreFlushTrace();
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        internal static extern void WireTraceFrame(int frame,float dt,float vanilla,float mod,float step,float schedule,float batch,float rays,int gc);
+        internal static bool TraceActive => Available && s_recording;
+        internal static long TraceClock() => TraceActive ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
+        internal static float TraceMs(long ticks) => (float)(ticks * (1000.0 / System.Diagnostics.Stopwatch.Frequency));
+        internal static void NotePlayDuration(AudioSource source,long start,int kind)
+        {
+            if(start==0L)return;
+            float ms=TraceMs(System.Diagnostics.Stopwatch.GetTimestamp()-start);
+            if(ms>=.25f)WireTraceStart(Time.frameCount,source.GetInstanceID(),ms,kind);
+        }
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl, CharSet=CharSet.Unicode)]
+        private static extern int WireSaveMixTrace(string path);
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int key);
+        internal static void SetAdaptive(bool value) { if(Available && s_traceHook)WireSetAdaptive(value?1:0); }
+        internal static void SetMasterPeak(bool value) { if(Available && s_traceHook)WireSetMasterPeak(value?1:0); }
+        internal static void SetTrace(bool value)
+        {
+            if(!Available||!s_traceHook)return;
+            s_recording=value&&WireSetMixTrace(1)==1;
+            if(!value)WireSetMixTrace(0);
+            else if(!s_recording)Plugin.Log.LogWarning("Audio trace buffers unavailable");
+            if(s_recording&&!s_flushHook)s_flushHook=WireInstallFlushTrace()==1;
+
+            if(!s_recording)s_f8=false;
+        }
+        internal static void NoteStart(AudioSource source,float delay,int kind)
+        {
+            if(TraceActive)WireTraceStart(Time.frameCount,source.GetInstanceID(),delay,kind);
+        }
+        private static void SaveTrace(bool exit)
+        {
+            if(!TraceActive)return;
+            if(Interlocked.CompareExchange(ref s_saving,1,0)!=0)return;
+            WireTraceStart(Time.frameCount,0,0,12);
+            string path=Path.Combine(BepInEx.Paths.BepInExRootPath,"WireAudioTrace-"+DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")+(exit?"-exit":"")+".tsv");
+            Action save=()=>{try{int v=WireSaveVoiceTrace(path+".voices.bin");int n=WireSaveMixTrace(path);Plugin.Log.LogInfo("Audio trace: "+n+" mixer, "+v+" voice records, "+path);}catch(Exception e){Plugin.Log.LogWarning("Audio trace: "+e.Message);}finally{Interlocked.Exchange(ref s_saving,0);}};
+            if(exit)save();else ThreadPool.QueueUserWorkItem(_=>save());
+        }
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WireSetMixEnabled(int value);
+        internal static void SetMixEnabled(bool value)
+        {
+            if(Available && s_mixHook)WireSetMixEnabled(value?1:0);
+        }
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern UIntPtr WireInputsSize();
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern IntPtr WireBindOwner(IntPtr owner,int id,int taps,int past,int frames,Inputs* p);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WireUnbindOwner(IntPtr owner,int id,IntPtr handle);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WireEnableRoute(IntPtr handle);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern ulong WireToken(IntPtr handle);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WireTraceSource(IntPtr handle,int source);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WireSetHdrRoute(IntPtr handle,int on);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WireSetHdrMetadata(IntPtr handle,float scale,int cached);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern uint WireHdrCacheSeen();
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl, CharSet=CharSet.Unicode)]
+        private static extern int WireSaveVoiceTrace(string path);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WirePublish(IntPtr handle,Inputs* p);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WireReadManaged(IntPtr owner,int id,ulong token,float* data,int frames,int channels);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern float WireObservedGain(IntPtr handle);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern float WireObservedCutoff(IntPtr handle);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WireSetFormat(int rate,float strength);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WireSetEnabled(int value);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WireUploadEars(int rows,int cols,int taps,int past,float* heights,float* data,float* delays,float* sinc);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WireUploadAir(int rate,int entries,float bypass,float* data,byte* counts);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WireSetDiagnostics(int meter,int diagnostic,int probe);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WireEnsureMeter(IntPtr handle);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WireReadMeter(IntPtr handle,out double input,out double output,out long samples,out long dropped);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        internal static extern long WireTakeTicks(out int calls,out int hrtf);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        internal static extern void WireTakeDiagnostics(out long full,out long plain,out long peak,out int a,out int b,out int silent);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        internal static extern void WireObservedFormat(out int channels,out int length);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WireCollect();
+
+        private static string Hash(byte[] bytes)
+        {
+            using (var sha=SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","");
+        }
+
+        private static string ModulePath(IntPtr handle)
+        {
+            var name=new StringBuilder(32768);
+            uint n=GetModuleFileNameW(handle,name,name.Capacity);
+            return n>0&&n<name.Capacity?name.ToString():null;
+        }
+
+        // Load once before the existing startup audio reset, without installing
+        // source DSP hooks or binding format-specific state until after reset.
+        private static bool LoadNativeLibrary()
+        {
+            if(s_libraryReady)return true;
+            if(Application.platform!=RuntimePlatform.WindowsPlayer || IntPtr.Size!=8)return false;
+            IntPtr engine=GetModuleHandleW("UnityPlayer.dll");
+            string path=engine==IntPtr.Zero?null:ModulePath(engine);
+            if (path==null) return false;
+            using(var sha=SHA256.Create())
+            using(var input=File.OpenRead(path))
+                if (BitConverter.ToString(sha.ComputeHash(input)).Replace("-","")!=EngineHash) return false;
+
+            byte[] binary;
+            using(var input=typeof(NativeAudio).Assembly.GetManifestResourceStream(Library))
+            {
+                if(input==null)return false;
+                using(var reader=new BinaryReader(input)) { binary=reader.ReadBytes(checked((int)input.Length)); if(binary.Length!=input.Length)return false; }
+            }
+            string hash=Hash(binary);
+            string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"WireMods","Native",hash);
+            Directory.CreateDirectory(folder);
+            string file=Path.Combine(folder,Library);
+            if(!File.Exists(file))
+            {
+                string staging=file+"."+Guid.NewGuid().ToString("N")+".new";
+                File.WriteAllBytes(staging,binary);
+                try{File.Move(staging,file);}catch(IOException){if(!File.Exists(file))throw;}
+            }
+            if(Hash(File.ReadAllBytes(file))!=hash)return false;
+            IntPtr existing=GetModuleHandleW(Library);
+            if(existing!=IntPtr.Zero&&!string.Equals(ModulePath(existing),file,StringComparison.OrdinalIgnoreCase))return false;
+            IntPtr module=LoadLibraryW(file);
+            if(module==IntPtr.Zero||GetModuleHandleW(Library)!=module)return false;
+            s_libraryReady=true;
+            return true;
+        }
+
+        internal static void Initialize()
+        {
+            if (Application.platform!=RuntimePlatform.WindowsPlayer || IntPtr.Size!=8) return;
+            bool hooked=false;
+            try
+            {
+                if(!LoadNativeLibrary())return;
+                if((ulong)WireInputsSize()!=(ulong)sizeof(Inputs))return;
+                var method=AccessTools.Method(typeof(Object),"GetOffsetOfInstanceIDInCPlusPlusObject");
+                if(method==null||!(method.Invoke(null,null) is int offset)||offset!=8)return;
+                s_cached=AccessTools.FieldRefAccess<Object,IntPtr>("m_CachedPtr");
+                AudioSettings.GetDSPBufferSize(out s_frames,out _);
+                if(s_frames<=0)return;
+                if(WireInstallDescriptorHook(offset)!=1)return;
+                hooked=true;Available=true;HdrProfiles.Load();
+                if(!Ears.SyncNative())throw new InvalidOperationException("Native HRTF table");
+                AcousticFilter.SyncNativeFormat();
+                SetEnabled(Plugin.Enabled.Value);
+                s_mixHook=WireInstallMixHook()==1;SetMixEnabled(Plugin.DynamicMix.Value);
+                s_traceHook=s_mixHook&&WireInstallCompressorHook()==1;
+                if(s_traceHook){SetAdaptive(Plugin.AdaptiveMix.Value);SetMasterPeak(Plugin.MasterPeak.Value);SetTrace(Plugin.AudioTrace.Value);}
+                else Plugin.Log.LogWarning("Mixer trace/adaptive callback unavailable; keeping previous mix");
+                if(!s_mixHook)Plugin.Log.LogWarning("SFX headroom mixer hook unavailable; keeping the game mixer");
+                Plugin.Log.LogInfo("Native acoustic DSP path available");
+            }
+            catch(Exception e)
+            {
+                Available=false;
+                if(s_flushHook)WireRestoreFlushTrace();if(s_traceHook)WireRestoreCompressorHook();if(s_mixHook)WireRestoreMixHook();if(hooked)WireRestoreDescriptorHook();
+                Plugin.Log.LogWarning("Native acoustic DSP unavailable: "+e.Message);
+            }
+        }
+
+        internal static void SetFormat(int rate,float strength)
+        {
+            if(Available)WireSetFormat(rate,strength);
+        }
+        internal static void SetEnabled(bool value)
+        {
+            if(!Available||s_enabled==value)return;
+            s_enabled=value;WireSetEnabled(value?1:0);
+        }
+        internal static bool UploadEars(int rows,int cols,int taps,int past,float[] heights,float[] data,float[] delays,float[] sinc)
+        {
+            if(!Available)return false;
+            fixed(float* h=heights,t=data,d=delays,s=sinc)
+                return WireUploadEars(rows,cols,taps,past,h,t,d,s)==1;
+        }
+        internal static bool UploadAir(int rate,float bypass,float[] taps,byte[] counts)
+        {
+            if(!Available)return false;
+            fixed(float* t=taps)fixed(byte* c=counts)
+                return WireUploadAir(rate,counts?.Length??0,bypass,t,c)==1;
+        }
+        internal static void SetDiagnostics(bool meter,bool diagnostics)
+        {
+            if(Available)WireSetDiagnostics(meter?1:0,diagnostics?1:0,0);
+        }
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern uint WireRouteSeen();
+        internal static void Collect()
+        {
+            if(!Available)return;
+            WireCollect();
+            if(s_traceHook)
+            {
+                if(!s_adaptiveReported&&WireAdaptiveSeen()!=0){s_adaptiveReported=true;Plugin.Log.LogInfo("SFX HDR window confirmed");}
+                if(!s_hdrCacheReported&&WireHdrCacheSeen()!=0){s_hdrCacheReported=true;Plugin.Log.LogInfo("Cached clip normalization active in SFX HDR window");}
+                if(!s_masterReported&&WireMasterPeakSeen()!=0){s_masterReported=true;Plugin.Log.LogInfo("Master peak protection confirmed");}
+                if(TraceActive){bool down=(GetAsyncKeyState(0x77)&0x8000)!=0;if(down&&!s_f8)SaveTrace(false);s_f8=down;}
+            }
+            if(s_mixHook&&!s_mixReported&&WireMixSeen()!=0)
+            {
+                s_mixReported=true;
+                Plugin.Log.LogInfo("SFX authored level retained; HDR window available");
+            }
+            if(!s_reported && (WireRouteSeen()&1)!=0)
+            {
+                s_reported=true;
+                Plugin.Log.LogInfo("Native FMOD acoustic callback confirmed");
+            }
+        }
+        internal static void Shutdown()
+        {
+            if(!Available)return;
+            SaveTrace(true);Available=false;WireSetEnabled(0);if(s_flushHook)WireRestoreFlushTrace();if(s_traceHook)WireRestoreCompressorHook();if(s_mixHook)WireRestoreMixHook();WireRestoreDescriptorHook();WireCollect();
+        }
+
+        internal sealed class Voice
+        {
+            private readonly IntPtr m_owner;
+            private readonly int m_id;
+            private readonly ulong m_token;
+            private IntPtr m_handle;
+            private float m_hdrScale=1f;
+            private bool m_hdrCached;
+            internal void SetHdrMetadata(float scale,bool cached)
+            {
+                if(m_handle==IntPtr.Zero||(m_hdrScale==scale&&m_hdrCached==cached))return;
+                m_hdrScale=scale;m_hdrCached=cached;
+                WireSetHdrMetadata(m_handle,scale,cached?1:0);
+            }
+            private Voice(IntPtr owner,int id,IntPtr handle)
+            {m_owner=owner;m_id=id;m_handle=handle;m_token=WireToken(handle);}
+
+            internal static Voice Create(Component owner,Inputs p,int sourceId,bool hdr)
+            {
+                if(!Available||owner==null)return null;
+                IntPtr native=s_cached(owner);
+                if(native==IntPtr.Zero)return null;
+                Ears ears=Ears.Current;
+                if(ears==null)return null;
+                int id=owner.GetInstanceID();
+                IntPtr h=WireBindOwner(native,id,ears.N,ears.Past,s_frames,&p);
+                if(h==IntPtr.Zero)return null;WireTraceSource(h,sourceId);WireSetHdrRoute(h,hdr?1:0);return new Voice(native,id,h);
+            }
+
+            // Registration exists before the managed route is committed.
+            // A callback that wins the race keeps its original managed state.
+            internal void Enable(){if(m_handle!=IntPtr.Zero)WireEnableRoute(m_handle);}
+            internal void Publish(Inputs p){if(m_handle!=IntPtr.Zero)WirePublish(m_handle,&p);}
+            internal bool Read(float[] data,int channels)
+            {
+                if(channels<=0||channels>8||data.Length<channels||data.Length%channels!=0)return true;
+                fixed(float* p=data)return WireReadManaged(m_owner,m_id,m_token,p,data.Length/channels,channels)==1;
+            }
+            internal float Gain=>WireObservedGain(m_handle);
+            internal float Cutoff=>WireObservedCutoff(m_handle);
+            internal void EnsureMeter()=>WireEnsureMeter(m_handle);
+            internal void ReadMeter(out double input,out double output,out long samples,out long dropped)=>
+                WireReadMeter(m_handle,out input,out output,out samples,out dropped);
+            internal void Dispose()
+            {
+                IntPtr h=m_handle;
+                if(h==IntPtr.Zero)return;
+                m_handle=IntPtr.Zero;
+                Inputs inactive=default;
+                WirePublish(h,&inactive);
+                WireUnbindOwner(m_owner,m_id,h);
+            }
+        }
+    }
+}

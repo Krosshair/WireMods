@@ -19,3 +19,7 @@ WiresHealthAwareness/src/heartbeat.wav
 */_assets/before_*/
 */_assets/*_tests/
 *Decompile*
+
+# Local development backups (all mods)
+backup/
+*.bak

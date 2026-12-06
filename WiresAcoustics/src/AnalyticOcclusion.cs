@@ -41,29 +41,55 @@ namespace WiresAcoustics
         private static float Component(Vector3 v, int i) =>
             i == 0 ? v.x : i == 1 ? v.y : v.z;
 
-        internal static bool BoxCoverage(BoxCollider box, Vector3 listener,
-                                         Vector3 source, float radius,
-                                         out float covered) =>
-            BoxCoverage(box, listener, source, radius, out covered,
-                        out _, out _, out _, out _);
-
-        // Signed edge clearance is in METERS, positive outside, negative
-        // behind the nearest edge. The chosen face maximizes projected area.
-        // Its selection can still change for a nearly cubic collider; this
-        // is a documented approximation, not a source of arbitrary gain.
-        internal static bool BoxCoverage(BoxCollider box, Vector3 listener,
-                                         Vector3 source, float radius,
-                                         out float covered, out float clearance,
-                                         out float d1, out float d2,
-                                         out Vector3 edge)
+        internal interface BoxSpace
         {
-            covered = 0f; clearance = 0f; d1 = d2 = 0f;
-            edge = source;
-            if (box == null || !box.enabled ||
-                !box.gameObject.activeInHierarchy || radius <= 0f)
+            Vector3 Direction(Vector3 value);
+            Vector3 Point(Vector3 relative);
+            Vector3 Origin();
+            Vector3 Inverse(Vector3 world);
+        }
+
+        private struct LiveBox : BoxSpace
+        {
+            internal BoxCollider Box;
+            public Vector3 Direction(Vector3 v) => Box.transform.TransformDirection(v);
+            public Vector3 Point(Vector3 v) => Box.transform.TransformPoint(Box.center + v);
+            public Vector3 Origin() => Box.transform.TransformPoint(Box.center);
+            public Vector3 Inverse(Vector3 v) => Box.transform.InverseTransformPoint(v) - Box.center;
+        }
+
+        internal struct Snapshot : BoxSpace
+        {
+            internal Matrix4x4 World, Inverted;
+            internal Quaternion Rotation;
+            internal Vector3 Center;
+            public Vector3 Direction(Vector3 v) => Rotation * v;
+            public Vector3 Point(Vector3 v) => World.MultiplyPoint3x4(Center + v);
+            public Vector3 Origin() => World.MultiplyPoint3x4(Center);
+            public Vector3 Inverse(Vector3 v) => Inverted.MultiplyPoint3x4(v) - Center;
+        }
+
+        private static bool BoxCoverage(BoxCollider box, Vector3 listener, Vector3 source,
+            float radius, out float covered, out float clearance, out float d1, out float d2,
+            out Vector3 edge)
+        {
+            covered = clearance = d1 = d2 = 0f; edge = source;
+            if (box == null || !box.enabled || !box.gameObject.activeInHierarchy || radius <= 0f)
                 return false;
             Vector3 scale = box.transform.lossyScale;
             Vector3 size = box.size;
+            return Coverage(new LiveBox { Box = box }, size, scale, listener, source, radius,
+                out covered, out clearance, out d1, out d2, out edge);
+        }
+
+        // Both the immediate and worker paths use the same geometric model,
+        // with their original coordinate conversions preserved.
+        internal static bool Coverage<T>(T space, Vector3 size, Vector3 scale, Vector3 listener,
+            Vector3 source, float radius, out float covered, out float clearance,
+            out float d1, out float d2, out Vector3 edge) where T : struct, BoxSpace
+        {
+            covered = clearance = d1 = d2 = 0f; edge = source;
+            if (radius <= 0f) return false;
             float sx = Mathf.Abs(size.x * scale.x);
             float sy = Mathf.Abs(size.y * scale.y);
             float sz = Mathf.Abs(size.z * scale.z);
@@ -71,9 +97,9 @@ namespace WiresAcoustics
             float length = delta.magnitude;
             if (length <= 1e-5f) return false;
             Vector3 facing = delta / length;
-            Vector3 nx = box.transform.TransformDirection(Vector3.right);
-            Vector3 ny = box.transform.TransformDirection(Vector3.up);
-            Vector3 nz = box.transform.TransformDirection(Vector3.forward);
+            Vector3 nx = space.Direction(Vector3.right);
+            Vector3 ny = space.Direction(Vector3.up);
+            Vector3 nz = space.Direction(Vector3.forward);
             float px = Mathf.Abs(Vector3.Dot(facing, nx)) * sy * sz;
             float py = Mathf.Abs(Vector3.Dot(facing, ny)) * sx * sz;
             float pz = Mathf.Abs(Vector3.Dot(facing, nz)) * sx * sy;
@@ -82,12 +108,11 @@ namespace WiresAcoustics
             Vector3 worldNormal = normal == 0 ? nx : normal == 1 ? ny : nz;
             float denom = Vector3.Dot(delta, worldNormal);
             if (Mathf.Abs(denom) < 1e-5f) return false;
-            Vector3 center = box.transform.TransformPoint(box.center);
+            Vector3 center = space.Origin();
             float t = Vector3.Dot(center-listener, worldNormal) / denom;
             if (t <= 0f || t >= 1f) return true; // no intervening plane
 
-            Vector3 hit = box.transform.InverseTransformPoint(listener + delta*t)
-                        - box.center;
+            Vector3 hit = space.Inverse(listener + delta*t);
             float su = Mathf.Abs(Component(scale,u));
             float sv = Mathf.Abs(Component(scale,v));
             float projectedRadius = radius * t;
@@ -115,7 +140,7 @@ namespace WiresAcoustics
             else edgeLocal[v] = Mathf.Sign(cv == 0f ? 1f : cv)*hv;
             edgeLocal[u] = Mathf.Clamp(edgeLocal[u],-hu,hu);
             edgeLocal[v] = Mathf.Clamp(edgeLocal[v],-hv,hv);
-            edge = box.transform.TransformPoint(box.center+edgeLocal);
+            edge = space.Point(edgeLocal);
             d1 = t * length;
             d2 = (1f - t) * length;
             return true;
@@ -151,56 +176,55 @@ namespace WiresAcoustics
                              out float d1, out float d2,
                              out Vector3 edge)) return false;
 
-            // An emitter barely crossing the geometric wall shadow still
-            // reaches the listener by knife-edge diffraction. Use the
-            // documented Fresnel pressure-field solution with the authored
-            // material transmission, not a binary attenuate-or-bypass.
-            float lowThrough = Mathf.Sqrt(Mathf.Clamp01(f.AnalyticLow));
-            float midThrough = Mathf.Sqrt(Mathf.Clamp01(f.AnalyticMid));
-            float lowAtEdge = covered > 0f
-                ? FresnelEdge.Intensity(clearance,d1,d2,125f,lowThrough) : 1f;
-            float midAtEdge = covered > 0f
-                ? FresnelEdge.Intensity(clearance,d1,d2,2000f,midThrough) : 1f;
             f.AnalyticEdgePoint = edge;
-            float directEnergy = 1f - covered*(1f-lowAtEdge);
-            f.AnalyticBendShare = covered *
-                Mathf.Max(0f, lowAtEdge - f.AnalyticLow) /
-                Mathf.Max(1e-6f, directEnergy);
-
-            // Each emitting region contributes ENERGY. The geometrically
-            // uncovered area arrives directly; the covered area is bent
-            // around the nearest screen edge or transmitted through it.
-            float low = 1f - covered*(1f-lowAtEdge);
-            float mid = 1f - covered*(1f-midAtEdge);
-            float strength = AcousticMath.OcclusionStrength;
-            f.AnalyticBendShare *= Mathf.Clamp01(strength);
-            if (strength <= 0f) return true;
-            if (Mathf.Abs(strength-1f) > 1e-5f)
-            {
-                low = Mathf.Pow(Mathf.Max(1e-8f,low),strength);
-                mid = Mathf.Pow(Mathf.Max(1e-8f,mid),strength);
-            }
-            SpectralPaths.Decode(low,Mathf.Min(low,mid),out gain,out cutoff);
+            Transmission(covered, clearance, d1, d2, f.AnalyticLow, f.AnalyticMid,
+                AcousticMath.OcclusionStrength, out f.AnalyticBendShare, out float low, out float high);
+            SpectralPaths.Decode(low, high, out gain, out cutoff);
             return true;
         }
+
+        // Same Fresnel transmission and strength policy for synchronous and worker evaluations.
+        internal static void Transmission(float covered, float clearance, float d1, float d2,
+            float wallLow, float wallMid, float strength, out float bend, out float low, out float high)
+        {
+            float lowThrough = Mathf.Sqrt(Mathf.Clamp01(wallLow));
+            float midThrough = Mathf.Sqrt(Mathf.Clamp01(wallMid));
+            float lowAtEdge = covered > 0f
+                ? FresnelEdge.Intensity(clearance, d1, d2, 125f, lowThrough) : 1f;
+            float midAtEdge = covered > 0f
+                ? FresnelEdge.Intensity(clearance, d1, d2, 2000f, midThrough) : 1f;
+            low = 1f - covered * (1f - lowAtEdge);
+            float mid = 1f - covered * (1f - midAtEdge);
+            bend = covered * Mathf.Max(0f, lowAtEdge - wallLow) / Mathf.Max(1e-6f, low);
+            bend *= Mathf.Clamp01(strength);
+            if (strength <= 0f) { low = high = 1f; return; }
+            if (Mathf.Abs(strength - 1f) > 1e-5f)
+            {
+                low = Mathf.Pow(Mathf.Max(1e-8f, low), strength);
+                mid = Mathf.Pow(Mathf.Max(1e-8f, mid), strength);
+            }
+            high = Mathf.Min(low, mid);
+        }
+
+        internal static bool Ready(AcousticFilter f) =>
+            f.AnalyticActive && f.AnalyticWall != null && f.Active && f.Placed &&
+            f.Source != null && f.Source.isPlaying && Plugin.Enabled.Value && Plugin.Occlusion.Value;
+
+        internal static bool SamePose(AcousticFilter f, Vector3 listener, Vector3 source, float strength) =>
+            f.AnalyticPoseValid && f.AnalyticWorldGen == Occlusion.WorldGen &&
+            (listener - f.AnalyticLastEar).sqrMagnitude < 1e-10f &&
+            (source - f.AnalyticLastSource).sqrMagnitude < 1e-10f &&
+            Mathf.Abs(strength - f.AnalyticLastStrength) < 1e-5f &&
+            Mathf.Abs(f.AnalyticIndirectGain - f.AnalyticLastIndirect) < 1e-5f;
 
         // Run from WA's existing tracked-source update. The cached surface
         // and material are constant; only relative geometry is recalculated.
         internal static void Refresh(AcousticFilter f,Vector3 listener,
                                      Vector3 source)
         {
-            if(!f.AnalyticActive || f.AnalyticWall == null ||
-               !f.Active || !f.Placed || f.Source == null ||
-               !f.Source.isPlaying || !Plugin.Enabled.Value ||
-               !Plugin.Occlusion.Value) return;
+            if (!Ready(f)) return;
             float strength = AcousticMath.OcclusionStrength;
-            if (f.AnalyticPoseValid &&
-                f.AnalyticWorldGen == Occlusion.WorldGen &&
-                (listener-f.AnalyticLastEar).sqrMagnitude < 1e-10f &&
-                (source-f.AnalyticLastSource).sqrMagnitude < 1e-10f &&
-                Mathf.Abs(strength-f.AnalyticLastStrength) < 1e-5f &&
-                Mathf.Abs(f.AnalyticIndirectGain-f.AnalyticLastIndirect) < 1e-5f)
-                return; // stationary source/listener: ZERO expensive geometry math
+            if (SamePose(f, listener, source, strength)) return;
             if(!Evaluate(f,listener,source,out float gain,
                          out float cutoff,out float covered))
             {
@@ -208,6 +232,19 @@ namespace WiresAcoustics
                 f.AnalyticPoseValid = false;
                 return;
             }
+            Apply(f, listener, source, strength, gain, cutoff, covered);
+        }
+
+        internal static void Route(AcousticFilter f, Vector3 source)
+        {
+            float bend = Mathf.Clamp01(f.AnalyticBendShare);
+            f.Routed = bend > .001f;
+            f.RoutePoint = Vector3.Lerp(source, f.AnalyticEdgePoint, bend);
+        }
+
+        internal static void Apply(AcousticFilter f, Vector3 listener, Vector3 source, float strength,
+            float gain, float cutoff, float covered)
+        {
             f.AnalyticPoseValid = true;
             f.AnalyticLastEar = listener;
             f.AnalyticLastSource = source;
@@ -216,12 +253,7 @@ namespace WiresAcoustics
             f.AnalyticWorldGen = Occlusion.WorldGen;
             f.LastCoverage = covered;
             f.LastOcc = covered;
-            if (!f.AnalyticHasPortal)
-            {
-                float bend = Mathf.Clamp01(f.AnalyticBendShare);
-                f.Routed = bend > .001f;
-                f.RoutePoint = Vector3.Lerp(source,f.AnalyticEdgePoint,bend);
-            }
+            if (!f.AnalyticHasPortal) Route(f, source);
             if (f.AnalyticIndirectGain > 0f && covered > 0f)
             {
                 float path = f.AnalyticIndirectGain * Mathf.Sqrt(covered);

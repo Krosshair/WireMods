@@ -18,7 +18,7 @@ namespace WiresAcoustics
             foreach (AudioSource src in Object.FindObjectsByType<AudioSource>(
                 FindObjectsInactive.Include, FindObjectsSortMode.None))
             {
-                if (src == null) continue;
+                if (src == null || src.GetComponent<PooledSoundRelay>() != null) continue;
                 // Diagnostic for the specific clip-less source observed on
                 // scene entry, including its native play-on-awake setting.
                 if (src.gameObject.name == "Amb_MainMenu")

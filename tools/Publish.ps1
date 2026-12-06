@@ -159,7 +159,7 @@ Say "Packed $Zip ($([Math]::Round((Get-Item $Zip).Length / 1KB)) KB)" 'Green'
 # ---------- Thunderstore / Hexium (same API) ----------
 function Publish-TsLike($site, $api, $team, $tokenName, $categories) {
     try {
-        $info = Invoke-RestMethod -Uri "$api/package/$team/$PkgName/" -Method Get
+        $info = Invoke-RestMethod -TimeoutSec 60 -Uri "$api/package/$team/$PkgName/" -Method Get
         $latest = $info.latest.version_number
         if ($latest -and ((VersionParts $Ver) -le (VersionParts $latest))) { return "skipped: $Ver is not newer than published $latest" }
         Say "[$site] published $latest -> $Ver"
@@ -174,7 +174,7 @@ function Publish-TsLike($site, $api, $team, $tokenName, $categories) {
     if (-not $token) { return "skipped: $tokenName not set (run tools\Setup.ps1)" }
     $h = @{ Authorization = "Bearer $token" }
     $bytes = [IO.File]::ReadAllBytes($Zip)
-    $init = Invoke-RestMethod -Uri "$api/usermedia/initiate-upload/" -Method Post -Headers $h -ContentType 'application/json' `
+    $init = Invoke-RestMethod -TimeoutSec 60 -Uri "$api/usermedia/initiate-upload/" -Method Post -Headers $h -ContentType 'application/json' `
         -Body (@{ filename = [IO.Path]::GetFileName($Zip); file_size_bytes = $bytes.Length } | ConvertTo-Json)
     $uuid = $init.user_media.uuid
     $phase = 'multipart upload'
@@ -183,11 +183,11 @@ function Publish-TsLike($site, $api, $team, $tokenName, $categories) {
         foreach ($p in $init.upload_urls) {
             $chunk = New-Object byte[] $p.length
             [Array]::Copy($bytes, [long]$p.offset, $chunk, 0, [long]$p.length)
-            $r = Invoke-WebRequest -Uri $p.url -Method Put -Body $chunk -UseBasicParsing
+            $r = Invoke-WebRequest -TimeoutSec 60 -Uri $p.url -Method Put -Body $chunk -UseBasicParsing
             $parts += @{ ETag = [string]($r.Headers['ETag']); PartNumber = $p.part_number }
         }
         $phase = 'finish-upload'
-        Invoke-RestMethod -Uri "$api/usermedia/$uuid/finish-upload/" -Method Post -Headers $h -ContentType 'application/json' `
+        Invoke-RestMethod -TimeoutSec 60 -Uri "$api/usermedia/$uuid/finish-upload/" -Method Post -Headers $h -ContentType 'application/json' `
             -Body (@{ parts = $parts } | ConvertTo-Json -Depth 5) | Out-Null
         $body = @{
             author_name          = $team
@@ -198,16 +198,16 @@ function Publish-TsLike($site, $api, $team, $tokenName, $categories) {
             upload_uuid          = $uuid
         }
         $phase = 'submission'
-        Invoke-RestMethod -Uri "$api/submission/submit/" -Method Post -Headers $h -ContentType 'application/json' `
+        Invoke-RestMethod -TimeoutSec 60 -Uri "$api/submission/submit/" -Method Post -Headers $h -ContentType 'application/json' `
             -Body ($body | ConvertTo-Json -Depth 5) | Out-Null
         # Successful submit can still be rejected; check public community status.
-        $post = Invoke-RestMethod -Uri "$api/package/$team/$PkgName/" -Method Get
+        $post = Invoke-RestMethod -TimeoutSec 60 -Uri "$api/package/$team/$PkgName/" -Method Get
         $listing = @($post.community_listings | Where-Object { $_.community -eq $Config.community }) | Select-Object -First 1
         if ($listing.review_status -eq 'rejected') { return "FAILED: uploaded but REJECTED from $($Config.community) listing (check Thunderstore moderation reason)" }
         if ($listing.review_status -eq 'approved') { return 'published and approved' }
         return "uploaded, not publicly approved yet (status: $($listing.review_status))"
     } catch {
-        try { Invoke-RestMethod -Uri "$api/usermedia/$uuid/abort-upload/" -Method Post -Headers $h -ContentType 'application/json' -Body '{}' | Out-Null } catch {}
+        try { Invoke-RestMethod -TimeoutSec 60 -Uri "$api/usermedia/$uuid/abort-upload/" -Method Post -Headers $h -ContentType 'application/json' -Body '{}' | Out-Null } catch {}
         $details = $_.ErrorDetails.Message
         if (-not $details -and $_.Exception.Response) {
             try { $reader = New-Object IO.StreamReader($_.Exception.Response.GetResponseStream()); $details = $reader.ReadToEnd(); $reader.Dispose() } catch {}
@@ -224,10 +224,10 @@ function Publish-Nexus {
     $api = 'https://api.nexusmods.com/v3'
     $h = @{ apikey = $key; 'User-Agent' = 'WireMods-Publish' }
     try {
-        $modInfo = Invoke-RestMethod -Uri "$api/games/$($Config.community)/mods/$($ModCfg.nexus_mod_id)" -Headers $h
+        $modInfo = Invoke-RestMethod -TimeoutSec 60 -Uri "$api/games/$($Config.community)/mods/$($ModCfg.nexus_mod_id)" -Headers $h
         $fileId = $ModCfg.nexus_file_id
         if (-not $fileId) {
-            $files = (Invoke-RestMethod -Uri "$api/mods/$($modInfo.data.id)/files" -Headers $h).data.mod_files | Where-Object { $_.is_active }
+            $files = (Invoke-RestMethod -TimeoutSec 60 -Uri "$api/mods/$($modInfo.data.id)/files" -Headers $h).data.mod_files | Where-Object { $_.is_active }
             if (@($files).Count -ne 1) { return "skipped: mod has $(@($files).Count) active files; set nexus_file_id in tools\mods.json" }
             $fileId = @($files)[0].id
         }
@@ -238,31 +238,31 @@ function Publish-Nexus {
         if ($name.Length -gt 50 -or $name -notmatch "^[a-zA-Z0-9 _'().-]+$") { $name = $Manifest.name }
         if ($DryRun) { return "ok (dry run): would add version $Ver to file $fileId, named '$name'" }
         $size = (Get-Item $Zip).Length
-        $up = (Invoke-RestMethod -Uri "$api/uploads/multipart" -Method Post -Headers $h -ContentType 'application/json' `
+        $up = (Invoke-RestMethod -TimeoutSec 60 -Uri "$api/uploads/multipart" -Method Post -Headers $h -ContentType 'application/json' `
                 -Body (@{ filename = [IO.Path]::GetFileName($Zip); size_bytes = "$size" } | ConvertTo-Json)).data
         $bytes = [IO.File]::ReadAllBytes($Zip); $parts = @()
         for ($i = 0; $i -lt $up.part_presigned_urls.Count; $i++) {
             $off = [long]$i * [long]$up.part_size_bytes; $len = [Math]::Min([long]$up.part_size_bytes, $bytes.Length - $off)
             $chunk = New-Object byte[] $len; [Array]::Copy($bytes, $off, $chunk, 0, $len)
-            $r = Invoke-WebRequest -Uri $up.part_presigned_urls[$i] -Method Put -Body $chunk -ContentType 'application/octet-stream' -UseBasicParsing
+            $r = Invoke-WebRequest -TimeoutSec 60 -Uri $up.part_presigned_urls[$i] -Method Put -Body $chunk -ContentType 'application/octet-stream' -UseBasicParsing
             $parts += "  <Part>`n    <PartNumber>$($i + 1)</PartNumber>`n    <ETag>$(([string]$r.Headers['ETag']).Trim('"'))</ETag>`n  </Part>"
         }
-        Invoke-WebRequest -Uri $up.complete_presigned_url -Method Post -ContentType 'application/xml' -UseBasicParsing `
+        Invoke-WebRequest -TimeoutSec 60 -Uri $up.complete_presigned_url -Method Post -ContentType 'application/xml' -UseBasicParsing `
             -Body "<CompleteMultipartUpload>`n$($parts -join "`n")`n</CompleteMultipartUpload>" | Out-Null
-        Invoke-RestMethod -Uri "$api/uploads/$($up.id)/finalise" -Method Post -Headers $h -ContentType 'application/json' | Out-Null
+        Invoke-RestMethod -TimeoutSec 60 -Uri "$api/uploads/$($up.id)/finalise" -Method Post -Headers $h -ContentType 'application/json' | Out-Null
         $state = ''; $delay = 2
         for ($a = 0; $a -lt 60 -and $state -ne 'available'; $a++) {
             Start-Sleep -Seconds $delay; $delay = [Math]::Min($delay * 1.5, 30)
-            $state = (Invoke-RestMethod -Uri "$api/uploads/$($up.id)" -Headers $h).data.state
+            $state = (Invoke-RestMethod -TimeoutSec 60 -Uri "$api/uploads/$($up.id)" -Headers $h).data.state
         }
         if ($state -ne 'available') { return 'FAILED: Nexus did not finish processing the upload in time' }
         $body = @{
             upload_id = $up.id; name = $name; version = $Ver
             file_category = 'main'; archive_existing_file = $true; update_mod_version = $true
         }
-        Invoke-RestMethod -Uri "$api/mod-files/$fileId/versions" -Method Post -Headers $h -ContentType 'application/json' `
+        Invoke-RestMethod -TimeoutSec 60 -Uri "$api/mod-files/$fileId/versions" -Method Post -Headers $h -ContentType 'application/json' `
             -Body ($body | ConvertTo-Json) | Out-Null
-        Invoke-RestMethod -Uri "$api/mods/$($modInfo.data.id)/changelogs" -Method Post -Headers $h -ContentType 'application/json' `
+        Invoke-RestMethod -TimeoutSec 60 -Uri "$api/mods/$($modInfo.data.id)/changelogs" -Method Post -Headers $h -ContentType 'application/json' `
             -Body (@{ version = $Ver; changelog = $NexusChangelog } | ConvertTo-Json) | Out-Null
         return "ok: version $Ver added to file $fileId"
     } catch { return "FAILED: $($_.Exception.Message) $($_.ErrorDetails.Message)" }
@@ -286,21 +286,41 @@ function Publish-GitHub {
             # DLLs (over GitHub's 100 MB file limit) stay out of Git.
             & git add -A -- "WiresUpscalers/src/*.cs" "WiresUpscalers/src/*.csproj" "WiresUpscalers/native/*.cpp" "WiresUpscalers/native/build.cmd" "WiresUpscalers/native/unity" "WiresUpscalers/images" "WiresUpscalers/package/*.md" "WiresUpscalers/package/*.txt" "WiresUpscalers/package/manifest.json" "WiresUpscalers/package/icon.png" "WiresUpscalers/NEXUS_DESCRIPTION.txt" tools/Publish.ps1 tools/mods.json | Out-Null
         } else {
-            & git add -A "$Mod" tools | Out-Null
+            # Local development artifacts are never release sources, including
+            # backups already tracked by older versions of this publisher.
+            & git add -A -- "$Mod" tools/Publish.ps1 tools/mods.json .gitignore ':(exclude,glob)**/backup/**' ':(exclude,glob)**/backup_*/**' ':(exclude,glob)**/MOD_CONTEXT.md' ':(exclude,glob)**/*.bak' ':(exclude,glob)**/*.etl' ':(exclude,glob)**/*.etlx' | Out-Null
         }
-        & git diff --cached --quiet; if ($LASTEXITCODE -ne 0) { & git commit -q -m "$Mod $Ver" | Out-Null }
-        & git tag $tag
+        if ($LASTEXITCODE -ne 0) { return 'FAILED: git add' }
+        # Inspect only added/modified staged files, not deletions.
+        $staged = @(& git diff --cached --name-only --diff-filter=ACMR)
+        if ($LASTEXITCODE -ne 0) { return 'FAILED: cannot inspect staged files' }
+        foreach ($file in $staged) {
+            if ($file -match '(^|/)(backup|backup_[^/]*)(/|$)|\.(etl|etlx|bak)$') { return "FAILED: local development artifact staged: $file" }
+            $size = & git cat-file -s ":$file"
+            if ($LASTEXITCODE -ne 0 -or [long]$size -ge 100MB) { return "FAILED: staged file too large or unreadable: $file" }
+        }
+        & git diff --cached --quiet
+        if ($LASTEXITCODE -eq 1) {
+            & git commit -m "$Mod $Ver" | Out-Null
+            if ($LASTEXITCODE -ne 0) { return 'FAILED: git commit' }
+        } elseif ($LASTEXITCODE -ne 0) { return 'FAILED: git diff' }
         # GitHub may have changes made on the website (uploaded images). Bring
         # them in first, or GitHub refuses the push.
-        & git fetch -q origin
+        Say "[github] fetching origin..."
+        & git fetch --progress origin
         if ($LASTEXITCODE -ne 0) { return 'FAILED: git fetch (check your connection and GitHub login)' }
         & git merge -q --no-edit '@{u}'
         if ($LASTEXITCODE -ne 0) { & git merge --abort; return 'FAILED: GitHub and your copy changed the same files; merge them by hand (git pull), then run publish again' }
-        & git push -q origin HEAD
+        Say "[github] pushing source..."
+        & git push --progress origin HEAD
         if ($LASTEXITCODE -ne 0) { return 'FAILED: git push (the mod sites are done; run "git push origin HEAD --tags" once it works)' }
-        & git push -q origin $tag
+        & git tag $tag
+        if ($LASTEXITCODE -ne 0) { return "FAILED: local tag $tag" }
+        Say "[github] pushing tag $tag..."
+        & git push --progress origin $tag
         if ($LASTEXITCODE -ne 0) { return "FAILED: git push of tag $tag" }
         $notes = Join-Path $env:TEMP "wire-notes-$PkgName.md"; Set-Content -Path $notes -Value $Changelog -Encoding UTF8
+        Say "[github] uploading release asset..."
         & gh release create $tag $Zip --title "$($Manifest.name) $Ver" --notes-file $notes | Out-Null
         if ($LASTEXITCODE -ne 0) { return 'FAILED: gh release create' }
         return "published (release $tag)"
@@ -309,6 +329,7 @@ function Publish-GitHub {
 }
 
 foreach ($s in $Sites) {
+    Say "[$s] checking release..."
     switch ($s.ToLower()) {
         'thunderstore' { $Results[$s] = if ($ModCfg.thunderstore) { Publish-TsLike 'thunderstore' 'https://thunderstore.io/api/experimental' $Config.thunderstore_namespace 'THUNDERSTORE_TOKEN' $ModCfg.thunderstore_categories } else { 'skipped: not a Thunderstore mod (tools\mods.json)' } }
         'hexium'       { $Results[$s] = if ($ModCfg.hexium) { Publish-TsLike 'hexium' 'https://hexium.gg/api/experimental' $Config.hexium_team 'HEXIUM_TOKEN' @() } else { 'skipped: hexium=false in tools\mods.json' } }

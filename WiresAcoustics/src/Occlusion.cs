@@ -14,7 +14,7 @@ namespace WiresAcoustics
         internal const int MaxHits = 16; // hits recorded per ray
         // Soft layers (anything that isn't a wall, ground or a sized obstacle): no source, a judgement value.
         private static readonly float[] Gain = { 1f, .6f, .4f, .28f };
-        private static readonly float[] Cutoff = { 22000f, 1500f, 800f, 500f };
+        private static readonly float[] LogCutoff = { Mathf.Log(22000f), Mathf.Log(1500f), Mathf.Log(800f), Mathf.Log(500f) };
         internal const float SourceClearance = .05f; // a ray stops just short of the sound (what makes it is left out by Counts)
         internal const float Twin = .08f; // the two rays beside each line: a seam between pieces is a centimetre or two
         private static int s_checked, s_muffled, s_added, s_loopChecks;
@@ -23,28 +23,21 @@ namespace WiresAcoustics
         private static string s_worst;
 
         // A new sound's wall check came back (Starts): the rest of its start, with that answer.
-        private static bool s_resume;
-        private static float s_resumeOcc, s_resumeGain, s_resumeCutoff, s_resumeCoverage;
-        private static bool s_resumeHasSpectrum;
-        private static Block s_resumeBlock;
-        internal static void Resume(ZSFX z, AudioSource src, float occ, Block block)
+        private struct StartResult
         {
-            s_resume = true; s_resumeHasSpectrum = false;
-            s_resumeOcc = occ; s_resumeBlock = block;
-            try { Run(z, src); }
-            finally { s_resume = false; s_resumeHasSpectrum = false; }
+            internal bool Ready, HasSpectrum;
+            internal float Occ, Gain, Cutoff, Coverage;
+            internal Block Block;
         }
 
-        internal static void Resume(ZSFX z, AudioSource src, float occ, Block block,
-                                    float gain, float cutoff, float coverage)
-        {
-            s_resume = true; s_resumeHasSpectrum = true;
-            s_resumeOcc = occ; s_resumeBlock = block;
-            s_resumeGain = gain; s_resumeCutoff = cutoff;
-            s_resumeCoverage = coverage;
-            try { Run(z, src); }
-            finally { s_resume = false; s_resumeHasSpectrum = false; }
-        }
+        internal static AcousticFilter Resume(ZSFX z, AudioSource src, float occ, Block block,
+            AcousticFilter existing = null) =>
+            Run(z, src, existing, new StartResult { Ready = true, Occ = occ, Block = block });
+
+        internal static AcousticFilter Resume(ZSFX z, AudioSource src, float occ, Block block,
+            float gain, float cutoff, float coverage, AcousticFilter existing = null) =>
+            Run(z, src, existing, new StartResult { Ready = true, HasSpectrum = true,
+                Occ = occ, Block = block, Gain = gain, Cutoff = cutoff, Coverage = coverage });
 
         private static void Postfix(ZSFX __instance, AudioSource ___m_audioSource)
         {
@@ -53,12 +46,12 @@ namespace WiresAcoustics
             if (t0 != 0L) Cost.Add(ref Cost.Sound, t0);
         }
 
-        private static void Run(ZSFX __instance, AudioSource ___m_audioSource)
+        private static AcousticFilter Run(ZSFX __instance, AudioSource ___m_audioSource, AcousticFilter existing = null, in StartResult result = default)
         {
             AudioSource src = ___m_audioSource;
-            if (!Plugin.Enabled.Value || src == null) return;
-            AcousticFilter f = __instance.GetComponent<AcousticFilter>();
-            if (f != null && f.Cue) return; // a game cue: as the game made it
+            if (!Plugin.Enabled.Value || src == null) return existing;
+            AcousticFilter f = existing != null ? existing : __instance.GetComponent<AcousticFilter>();
+            if (f != null && f.Cue) return f; // a game cue: as the game made it
             if (Stackify.Active) Stackify.Restore(src); // a chest's sound from Wire's Stackify: a world sound at the chest
             if (Plugin.DebugLog.Value) Describe(__instance, src, f);
             // The game's random ambience (a bird, a gust, an insect) is put at a made-up spot round you
@@ -70,24 +63,26 @@ namespace WiresAcoustics
             if (f != null && f.WorldRandomAmbient && src.spatialBlend < .5f)
             {
                 Ambience.Apply(__instance.gameObject, !src.isPlaying);
-                return;
+                return f;
             }
             if (f != null && f.WorldRandomAmbient)
             {
                 Ambience.Forget(f);
-                if (!src.isPlaying && !s_resume && Plugin.Placement.Value) { Starts.HoldAir(__instance, src); return; } // its open-air spot first (Starts)
+                if (!src.isPlaying && !result.Ready && Plugin.Placement.Value) { Starts.HoldAir(__instance, src, f); return f; } // its open-air spot first (Starts)
             }
             if (src.spatialBlend < .5f)
             {
                 // Positionless ambience (birds, biome loops): muffled by how closed in you are.
-                if (Ambience.IsAmbient(src)) { Ambience.Apply(__instance.gameObject, !src.isPlaying); return; }
+                if (Ambience.IsAmbient(src)) { Ambience.Apply(__instance.gameObject, !src.isPlaying); return f; }
                 // a player's own unplaced sounds are placed at the player; anything else stays as it is
-                if (!PlayerSounds.Place(__instance, src)) return;
+                if (!PlayerSounds.Place(__instance, src)) return f;
+                if (f == null) f = __instance.GetComponent<AcousticFilter>();
             }
             AudioListener listener = AudioMan.instance != null ? AudioMan.instance.GetActiveAudioListener() : null;
-            if (listener == null) return;
+            if (listener == null) return f;
 
-            Vector3 from = listener.transform.position, to = __instance.transform.position; // how far: from your head (the game's listener); occlusion and distance use the acoustic listener
+            Transform ear = listener.transform, sound = __instance.transform;
+            Vector3 from = ear.position, to = sound.position;
             Vector3 d = to - from;
             float dist = d.magnitude;
             Mist.Undo(__instance, src, dist); // no pitch drop in the mist
@@ -105,10 +100,10 @@ namespace WiresAcoustics
             if (starting && f != null)
             {
                 f.Interacted = f.MadeByYou;
-                if (!f.Interacted && Interaction.From(__instance.transform, f)) { f.Interacted = true; f.Touch = Interaction.Last; }
+                if (!f.Interacted && Interaction.From(sound, f)) { f.Interacted = true; f.Touch = Interaction.Last; }
                 // A pooled/restarted source needs current owner geometry
                 // before its very first occlusion rays and HRTF width.
-                f.AreaKnown = false;
+                if (!result.Ready || !Area.ReusePrepared(f, sound)) f.AreaKnown = false;
                 f.AnalyticActive = false;
                 f.AnalyticPoseValid = false;
                 f.AnalyticHasPortal = false;
@@ -119,18 +114,13 @@ namespace WiresAcoustics
             // its start through the wall). If walls are in the way, the paths round them (openings,
             // corners) go to the worker threads (Batch) and it glides open if one is better. A playing
             // loop is checked there entirely and glides to its value.
-            if (f != null)
-            {
-                Area.Measure(f, __instance.transform);
-                f.Stereo = src.clip != null && src.clip.channels > 1;
-            }
-            Own = f != null && f.ShapeRoot != null ? f.ShapeRoot.root : null;
+            if (f != null) Area.Measure(f, sound);
             Block block = Block.Clear;
             // your own sounds (footsteps, swings, your gear): nothing stands between your head and
             // your own body, so no check (three rays each, at every step)
             float occ = 0f;
-            if (s_resume) { occ = s_resumeOcc; block = s_resumeBlock; } // its check is in (Starts)
-            else if (starting && Plugin.Occlusion.Value && !Mine(__instance.transform, f))
+            if (result.Ready) { occ = result.Occ; block = result.Block; } // its check is in (Starts)
+            else if (starting && Plugin.Occlusion.Value && !Mine(sound, f))
             {
                 // what's in the way, from the camera (Hearing), on the worker threads; it starts next
                 // frame with the answer. From the sound's own spot only: its own object never counts
@@ -138,14 +128,15 @@ namespace WiresAcoustics
                 Own = null;
                 Vector3 touched = default;
                 bool aimed = f != null && f.Interacted && f.Touch.Now(out touched);
-                Starts.Hold(__instance, src, aimed ? touched : to, aimed);
-                return;
+                Starts.Hold(__instance, src, aimed ? touched : to, aimed, f);
+                return f;
             }
             Own = null;
             s_checked++;
             if (occ > .05f) s_muffled++;
-            if (occ <= .05f && f == null && !hrtf && starting) return;
+            if (occ <= .05f && f == null && !hrtf && starting) return f;
             if (f == null) { f = __instance.gameObject.AddComponent<AcousticFilter>(); s_added++; }
+            else { AudioClip clip = src.clip; f.Stereo = clip != null && clip.channels > 1; }
             f.Kind = AcousticFilter.Kinds.Sfx;
             f.Placed = true;
             // The game's random ambience (a bird, a gust, an insect somewhere round you) is placed at a
@@ -162,7 +153,7 @@ namespace WiresAcoustics
             {
                 f.StartedAt = Time.time;
                 f.LastOcc = occ;
-                f.LastCoverage = s_resumeHasSpectrum ? s_resumeCoverage :
+                f.LastCoverage = result.HasSpectrum ? result.Coverage :
                                  (block.Walls > 0 || block.Terrain || block.Soft > 0f ? 1f : 0f);
                 f.AcousticPath = f.LastCoverage <= 0f ? "start/clear" :
                                  f.LastCoverage < 1f ? "start/partial" : "start/through";
@@ -170,7 +161,7 @@ namespace WiresAcoustics
                 f.AcousticResolvedAt = Time.time;
                 f.AcousticGeneration = WorldGen;
                 f.Walls = Corners.From(block);
-                if (s_resumeHasSpectrum) { gain = s_resumeGain; cutoff = s_resumeCutoff; }
+                if (result.HasSpectrum) { gain = result.Gain; cutoff = result.Cutoff; }
                 else Wall(block, out gain, out cutoff);
                 f.Routed = false;
                 f.RouteSpread = 0f;
@@ -186,8 +177,8 @@ namespace WiresAcoustics
             // Direction is ours (AcousticFilter): Unity's panning is flattened to "both ears equally".
             if (hrtf)
             {
-                f.TakePanning(BaseSpreadOf(__instance, src));
-                Transform cam = listener.transform.parent != null ? listener.transform.parent : listener.transform; // which way: from the camera
+                f.TakePanning(BaseSpreadOf(__instance, src), true);
+                Transform cam = ear.parent; if (cam == null) cam = ear;
                 Vector3 hd = to - cam.position;
                 f.SetDirection(hd.sqrMagnitude > 1e-4f ? cam.InverseTransformDirection(hd.normalized) : Vector3.forward);
             }
@@ -201,6 +192,7 @@ namespace WiresAcoustics
                 s_worstOcc = occ;
                 s_worst = __instance.name + " " + dist.ToString("F1") + " m, " + occ.ToString("F2") + " walls: gain " + gain.ToString("F2") + ", low-pass " + cutoff.ToString("F0") + " Hz";
             }
+            return f;
         }
 
 
@@ -212,8 +204,9 @@ namespace WiresAcoustics
         {
             AudioSource src = f.Source;
             if (src == null) return;
-            if (f.OwnReverbMix < 0f) f.OwnReverbMix = src.reverbZoneMix; // the game's, put back when the mod's off
-            src.reverbZoneMix = send;
+            float previous = src.reverbZoneMix;
+            if (f.OwnReverbMix < 0f) f.OwnReverbMix = previous; // the game's, put back when the mod's off
+            if (previous != send) src.reverbZoneMix = send;
         }
 
         internal static float ReverbSend(float dist, float through) => dist / (dist + Room.Critical) * Mathf.Clamp01(through);
@@ -276,9 +269,9 @@ namespace WiresAcoustics
                 if (Round && (hits[i].point - RoundAt).sqrMagnitude < SameWall * SameWall) continue;
                 Solids.Info s = Solids.Of(hits[i]);
                 if (s == null) continue;
-                float w = Counts(s, to);
+                float w = Counts(s, to, out Bounds box);
                 if (w <= 0f) continue;
-                if (!s.Wall && !s.Ground) { Group(s, w); continue; } // an obstacle: once per object, below
+                if (!s.Wall && !s.Ground) { Group(s, w, box); continue; } // an obstacle: once per object, below
                 if (!Layer(s, w, from, to, hits[i].distance, ref b)) continue;
                 if (s.Wall)
                     b.FirstBox = b.Walls == 1 && s.C is BoxCollider ? s : null;
@@ -317,14 +310,18 @@ namespace WiresAcoustics
         // (+30 cm) holds it, or anything the sound is actually inside. A wall, floor or roof right
         // next to a sound (a wall torch, a sconce) still counts: from the other side it's behind it.
         internal static Transform Own;
-        internal static float Counts(Solids.Info s, Vector3 to)
+        internal static float Counts(Solids.Info s, Vector3 to) => Counts(s, to, out _);
+
+        private static float Counts(Solids.Info s, Vector3 to, out Bounds box)
         {
+            box = default;
             if (s.AcousticProxy && Plugin.DebugLog.Value) s_openProxyHits++;
             // Open panel is a physical composite surface, never entirely
             // absent; its open area and solid transmission are combined
             // by energy, rather than an all-clear/all-blocked switch.
             if (Own != null && s.Root == Own) return 0f;
-            Bounds b = Solids.BoxOf(s);
+            box = Solids.BoxOf(s);
+            Bounds b = box;
             b.Expand(.3f);
             if (!b.Contains(to)) return s.Weight;
             if (!s.Structural) return 0f;
@@ -452,8 +449,7 @@ namespace WiresAcoustics
                 b.Through *= s.First;
                 // Serial wall transfers multiply at 2 kHz. Keep the
                 // high-band energy, NOT an approximate cutoff per layer.
-                float layerCut = s.Cut;
-                b.ThroughHigh *= SpectralPaths.Response(layerCut);
+                b.ThroughHigh *= s.HighResponse;
                 return true;
             }
             if (s.Ground && !b.Terrain) { b.Terrain = true; b.Soft += w; } // undone by Ridge
@@ -466,9 +462,8 @@ namespace WiresAcoustics
         private static readonly Transform[] GroupRoot = new Transform[MaxHits];
         private static readonly Bounds[] GroupBox = new Bounds[MaxHits];
         private static readonly float[] GroupW = new float[MaxHits];
-        private static void Group(Solids.Info s, float w)
+        private static void Group(Solids.Info s, float w, Bounds box)
         {
-            Bounds box = Solids.BoxOf(s);
             for (int g = 0; g < s_groups; g++)
                 if (GroupRoot[g] == s.Root)
                 {
@@ -486,9 +481,75 @@ namespace WiresAcoustics
         // A hill in the way: sound goes over it, not through, so it's a barrier with the ridge as its
         // edge (Diffraction). The ridge is the highest point of the ground under the line, from the
         // game's height map (16 samples, no rays). If none shows above the line, the hit stays soft.
+        private struct TerrainChunk
+        {
+            internal Heightmap Map;
+            internal float MinX, MaxX, MinZ, MaxZ;
+        }
+        private static TerrainChunk[] s_chunks = new TerrainChunk[64];
+        private static bool s_batchRidges;
+        private static int s_ridgeCaptured, s_ridgeGeneration, s_ridgeCount;
+        private static System.Collections.Generic.List<Heightmap> s_ridgeMaps;
+
+        // A ready start batch is consumed synchronously, with no simulation
+        // step between sources. Reuse chunk extents, not height samples.
+        internal static void BeginStartRidges()
+        {
+            EndStartRidges();
+            s_batchRidges = true;
+        }
+
+        internal static void EndStartRidges()
+        {
+            System.Array.Clear(s_chunks, 0, s_ridgeCaptured);
+            s_ridgeCaptured = 0;
+            s_ridgeMaps = null;
+            s_batchRidges = false;
+        }
+
+        // The ridge samples are synchronous. Read each visited chunk's bounds
+        // once for this ridge, in exactly Valheim's list order (including seams).
+        private static bool TerrainHeight(System.Collections.Generic.List<Heightmap> maps,
+            ref int captured, Vector3 p, out float height)
+        {
+            for (int i = 0; i < maps.Count; i++)
+            {
+                if (i == captured)
+                {
+                    Heightmap hm = maps[i];
+                    Vector3 pos = hm.transform.position;
+                    float half = (float)((double)hm.m_width * hm.m_scale * .5);
+                    s_chunks[i] = new TerrainChunk { Map = hm,
+                        MinX = (float)((double)pos.x - half), MaxX = (float)((double)pos.x + half),
+                        MinZ = (float)((double)pos.z - half), MaxZ = (float)((double)pos.z + half) };
+                    captured++;
+                }
+                TerrainChunk c = s_chunks[i];
+                if (p.x >= c.MinX && p.x <= c.MaxX && p.z >= c.MinZ && p.z <= c.MaxZ)
+                {
+                    if (c.Map != null && c.Map.GetWorldHeight(p, out height)) return true;
+                    break; // GetHeight also stops at the first containing chunk.
+                }
+            }
+            height = 0f;
+            return false;
+        }
+
         internal static void Ridge(Vector3 from, Vector3 to, ref Block b)
         {
             if (!b.Terrain) return;
+            var maps = Heightmap.GetAllHeightmaps();
+            if (s_chunks.Length < maps.Count) System.Array.Resize(ref s_chunks, Mathf.NextPowerOfTwo(maps.Count));
+            if (s_batchRidges && (!ReferenceEquals(s_ridgeMaps, maps) ||
+                s_ridgeGeneration != WorldGen || s_ridgeCount != maps.Count))
+            {
+                System.Array.Clear(s_chunks, 0, s_ridgeCaptured);
+                s_ridgeCaptured = 0;
+                s_ridgeMaps = maps;
+                s_ridgeGeneration = WorldGen;
+                s_ridgeCount = maps.Count;
+            }
+            int captured = s_batchRidges ? s_ridgeCaptured : 0;
             float best = 0f;
             Vector3 edge = default;
             for (int i = 1; i < 16; i++)
@@ -502,16 +563,20 @@ namespace WiresAcoustics
                 float h;
                 try
                 {
-                    if (!Heightmap.GetHeight(p, out h) || h <= p.y) continue;
+                    if (!TerrainHeight(maps, ref captured, p, out h) || h <= p.y) continue;
                 }
                 catch (System.ArgumentOutOfRangeException)
                 {
+                    System.Array.Clear(s_chunks, 0, captured);
+                    s_ridgeCaptured = 0;
                     return;
                 }
                 var e = new Vector3(p.x, h, p.z);
                 float delta = (e - from).magnitude + (to - e).magnitude;
                 if (delta > best) { best = delta; edge = e; }
             }
+            if (s_batchRidges) s_ridgeCaptured = captured;
+            else System.Array.Clear(s_chunks, 0, captured);
             if (best <= 0f) return;
             b.Soft = Mathf.Max(0f, b.Soft - 1f); // the ground's weight, replaced by the ridge
             Diffraction.Round(from, edge, to, out float g, out float c);
@@ -557,9 +622,9 @@ namespace WiresAcoustics
             int i = Mathf.Min((int)x, Gain.Length - 2);
             float t = x - i;
             float g = Mathf.Lerp(Gain[i], Gain[i + 1], t);
-            float lc = Mathf.Lerp(Mathf.Log(Cutoff[i]), Mathf.Log(Cutoff[i + 1]), t);
+            float lc = Mathf.Lerp(LogCutoff[i], LogCutoff[i + 1], t);
             gain = Mathf.Clamp(Mathf.LerpUnclamped(1f, g, s), .05f, 1f);
-            cutoff = Mathf.Clamp(Mathf.Exp(Mathf.LerpUnclamped(Mathf.Log(22000f), lc, s)), 200f, 22000f);
+            cutoff = Mathf.Clamp(Mathf.Exp(Mathf.LerpUnclamped(LogCutoff[0], lc, s)), 200f, 22000f);
         }
 
         // Voice chat streams, 5 times a second: placed or global (its own switch), then a batched wall
@@ -610,18 +675,20 @@ namespace WiresAcoustics
                 if (f.Source == null || f.Voice || f.Cue || f.Kind == AcousticFilter.Kinds.Ocean || f.Kind == AcousticFilter.Kinds.Ambient || f.Kind == AcousticFilter.Kinds.Outside) continue;
                 AudioSource src = f.Source;
                 if (!src.isPlaying || src.spatialBlend < .5f) continue;
-                if (f.Kind == AcousticFilter.Kinds.Other && hrtf && !f.Hrtf) { f.TakePanning(src.spread); f.Hrtf = true; }
-                Area.Measure(f, f.transform);
+                if (f.Kind == AcousticFilter.Kinds.Other && hrtf && !f.Hrtf) { f.TakePanning(src.spread, true); }
+                Transform sound = f.transform;
+                Area.Measure(f, sound);
                 f.Placed = true;
                 // Biome-random positional ambience keeps its authored
                 // rolloff; true lava/world SFX uses physical distance.
                 f.Physical(Plugin.RealDistance.Value && !f.WorldRandomAmbient);
-                Budget.Note(f, (f.transform.position - listener).magnitude);
+                Vector3 at = sound.position;
+                Budget.Note(f, (at - listener).magnitude);
                 if (!f.Active) continue; // past the count: left to Unity until it's among the nearest
                 if (!occlusion) continue;
                 if (src.loop) { f.WatchLoop = true; continue; }
                 if (f.Kind == AcousticFilter.Kinds.Sfx && now - f.StartedAt < .4f) continue;
-                Vector3 at = f.transform.position;
+
                 // a longer one-off (a roar): checked again only when it could sound different, as loops
                 if (Unchanged(f, at, Hearing.At)) continue;
                 Batch.Enqueue(f, at, Plugin.RoomReverb.Value && !src.bypassReverbZones);
@@ -693,10 +760,10 @@ namespace WiresAcoustics
         // diffraction detour significantly. Sample that continuous
         // geometry more finely; in clear areas retain the existing cheap
         // 0.12 m threshold for uncached geometry.
-        private static bool Unchanged(AcousticFilter f, Vector3 at, Vector3 ear)
+        private static bool Unchanged(AcousticFilter f, Vector3 at, Vector3 ear, bool? nearby = null)
         {
             float moved = f.EdgeModelValid && f.EdgeCanOverride && f.EdgePositionKnown
-                ? ModelMoved : HasNearbyWall(f, ear) ? EdgeMoved : LoopMoved;
+                ? ModelMoved : (nearby ?? HasNearbyWall(f, ear)) ? EdgeMoved : LoopMoved;
             return !ChangedNear(f.CheckedGen, ear, at, Corners.Reach) &&
                 (ear - f.CheckedFrom).sqrMagnitude < moved * moved &&
                 (at - f.CheckedAt).sqrMagnitude < moved * moved;
@@ -739,8 +806,10 @@ namespace WiresAcoustics
         internal static void WatchLoop(AcousticFilter f, Vector3 at, Vector3 ear, float now)
         {
             float since = now - f.CheckedTime;
-            if (since < (HasNearbyWall(f, ear) ? EdgeMinGap : LoopMinGap) || !f.Active) return; // past the count: left to Unity, as in Recheck
-            if (Unchanged(f, at, ear)) return;
+            if (!f.Active || since < EdgeMinGap) return;
+            bool nearby = HasNearbyWall(f, ear);
+            if (since < (nearby ? EdgeMinGap : LoopMinGap)) return;
+            if (Unchanged(f, at, ear, nearby)) return;
             AudioSource src = f.Source;
             if (src == null || !src.isPlaying) { f.WatchLoop = false; return; }
             Vector3 p = f.transform.position;

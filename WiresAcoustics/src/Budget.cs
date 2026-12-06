@@ -20,15 +20,35 @@ namespace WiresAcoustics
         internal static void Note(AcousticFilter f, float dist)
         {
             f.LastDist = dist;
+            f.Dormant = false;
             if (Plugin.DebugLog.Value) f.EnsureMeterHistory();
             if (!f.InBudget)
             {
-                f.InBudget = true;
+                f.BudgetSlot = Playing.Count;
                 Playing.Add(f);
             }
             if (f.Cue) { f.Active = false; return; }
             if (!f.enabled) Toggle(f, true); // only after the mod was switched off and on
             if (!f.Active) { f.Active = true; s_on++; }
+        }
+
+        // A destroyed voice no longer participates in budget passes. This
+        // also releases the managed reference before the next quarter-second scan.
+        internal static void Forget(AcousticFilter f)
+        {
+            int i = f.BudgetSlot;
+            if (i < 0 || i >= Playing.Count || !ReferenceEquals(Playing[i], f)) return;
+            RemoveAt(i);
+            f.BudgetSlot = -1;
+        }
+
+        private static void RemoveAt(int i)
+        {
+            int last = Playing.Count - 1;
+            AcousticFilter moved = Playing[last];
+            Playing[i] = moved;
+            if (!ReferenceEquals(moved, null)) moved.BudgetSlot = i;
+            Playing.RemoveAt(last);
         }
 
         // Switching a filter component on (Debug log: timed, it can wait for Unity's audio mixer; now rare).
@@ -58,6 +78,7 @@ namespace WiresAcoustics
             if (now < s_next) return;
             s_next = now + Every;
             AcousticFilter.RefreshOutputFormat(); // device changes: sample-accurate delays
+            NativeAudio.Collect();
 
             bool debug = Plugin.DebugLog.Value;
             if (debug)
@@ -79,11 +100,14 @@ namespace WiresAcoustics
                 if (!gone) continue;
                 if (!ReferenceEquals(f, null))
                 {
-                    f.InBudget = false;
-                    if (f != null && f.Kind != AcousticFilter.Kinds.Ambient) f.Active = false;
+                    if (f != null && f.Kind != AcousticFilter.Kinds.Ambient)
+                    {
+                        f.Active = false;
+                        f.Dormant = f.Kind == AcousticFilter.Kinds.Sfx;
+                    }
+                    Forget(f);
                 }
-                Playing[i] = Playing[Playing.Count - 1];
-                Playing.RemoveAt(Playing.Count - 1);
+                else RemoveAt(i);
             }
 
             s_on = 0;
@@ -115,15 +139,24 @@ namespace WiresAcoustics
             float d = f.LastDist, fall = 1f;
             if (src.spatialBlend >= .5f)
             {
-                if (src.rolloffMode == AudioRolloffMode.Logarithmic) fall = d <= src.minDistance ? 1f : src.minDistance / d;
-                else if (src.rolloffMode == AudioRolloffMode.Linear) fall = Mathf.Clamp01((src.maxDistance - d) / Mathf.Max(.01f, src.maxDistance - src.minDistance));
+                AudioRolloffMode mode = src.rolloffMode;
+                if (mode == AudioRolloffMode.Logarithmic)
+                {
+                    float min = src.minDistance;
+                    fall = d <= min ? 1f : min / d;
+                }
+                else if (mode == AudioRolloffMode.Linear)
+                {
+                    float max = src.maxDistance, min = src.minDistance;
+                    fall = Mathf.Clamp01((max - d) / Mathf.Max(.01f, max - min));
+                }
             }
             return fall * f.DistanceGain * f.SourceLevel;
         }
 
         internal static void Clear()
         {
-            foreach (AcousticFilter f in Playing) if (f != null) f.InBudget = false;
+            foreach (AcousticFilter f in Playing) if (!ReferenceEquals(f, null)) { f.BudgetSlot = -1; f.Dormant = false; }
             Playing.Clear();
             s_on = 0;
         }

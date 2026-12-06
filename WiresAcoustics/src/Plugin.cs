@@ -16,9 +16,9 @@ namespace WiresAcoustics
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "wire.valheim.acoustics";
-        public const string Version = "0.9.1";
+        public const string Version = "0.10.0";
         internal static ManualLogSource Log;
-        internal static ConfigEntry<bool> Enabled, RoomReverb, Occlusion, Hrtf, RealDistance, DebugLog;
+        internal static ConfigEntry<bool> Enabled, RoomReverb, Occlusion, Hrtf, RealDistance, DebugLog, DynamicMix, AdaptiveMix, MasterPeak, AudioTrace, ImmediateStarts, AbsoluteStarts;
         internal static ConfigEntry<bool> TravelTime, DopplerOn, Air, Wind, Placement, VoiceChatOn, RandomLoopPhase;
         internal static ConfigEntry<float> ReverbStrength, OcclusionStrength, HrtfStrength;
         internal static ConfigEntry<int> VolumetricRays;
@@ -55,7 +55,7 @@ namespace WiresAcoustics
             Air = Setting("General", "Air", true, "The further a sound travels, the more of its highs the air takes away (by the weather).");
             Wind = Setting("General", "Wind", true, "Wind carries positional world sounds downwind and weakens them upwind over distance. The contribution fades with the listener's measured shelter behind walls, buildings and terrain; fully sheltered sounds use ordinary distance and wall attenuation.");
             Placement = Setting("General", "Sound placement", true,
-                "Sounds come from where they're made: a weapon's hand, a door's hinge, a chest's lid, the part of a station you used, a bird up in the open air, your own unplaced sounds at you. Off: where the game plays them.");
+                "Sounds come from where they're made: a weapon's hand, a door's hinge, a chest's lid, the part of a station you used, a bird up in the open air, a falling creature's body, your own unplaced sounds at you. Off: where the game plays them.");
             VoiceChatOn = Setting("General", "Voice chat", true, "Proximity voice chat (if installed) is placed, muffled by walls and dulled by distance like any sound.");
             RandomLoopPhase = Setting("General", "Random loop start", true,
                 "Independent continuous world sounds (fires, sconces, machines) start at random positions within their loops instead of all playing in sync. Music, ambience and UI are unaffected.");
@@ -69,32 +69,38 @@ namespace WiresAcoustics
                 "Optional area radius in metres for otherwise unshaped world sounds. 0 (default) means an exact event point with no fabricated volume rays. One-shot/loop status is irrelevant; explicit localized events always stay points, and known emitting areas use their true cached collider bounds.",
                 new AcceptableValueRange<float>(0f, 3f), true);
             DebugLog = Setting("Debug", "Debug log", false, "Every three seconds, logs room geometry, DSP cost, and the 24 most potentially audible sources with their geometric coverage and source-volume ray count, path, target and actual gain/filter, localization, reverb, water and path age. These measurements do not capture the final mixed sound.", null, true);
+            DynamicMix = Setting("Tuning", "Dynamic mix", true, "Uses a voice-driven HDR window and protects extreme mix peaks without reducing ordinary SFX volume. Off restores the game's mixer without disabling the acoustic simulation.", null, true);
+            DynamicMix.SettingChanged += (_, __) => NativeAudio.SetMixEnabled(DynamicMix.Value);
+            AdaptiveMix = Setting("Tuning", "Adaptive dynamics", true, "Wwise-style SFX window driven by authored radius, cached clip normalization and actual heard envelope, with 2:1 ratio and 80 ms release. Off uses the engine compressor.", null, true);
+            AdaptiveMix.SettingChanged += (_, __) => NativeAudio.SetAdaptive(AdaptiveMix.Value);
+            MasterPeak = Setting("Tuning", "Master peak protection", true, "Linked peak protection on the master mix: preserves ordinary levels and stereo image, limits extreme sample peaks at the master compressor output without long recovery. No extra playback latency.", null, true);
+            MasterPeak.SettingChanged += (_, __) => NativeAudio.SetMasterPeak(MasterPeak.Value);
+            AudioTrace = Setting("Debug", "Audio dropout trace", false, "Development diagnostic: retains a short rolling record of mixer levels and sound starts. Hold F8 briefly after a dropout to save it.", null, true);
+            AudioTrace.SettingChanged += (_, __) => NativeAudio.SetTrace(AudioTrace.Value);
+            ImmediateStarts = Setting("Tuning", "Same-frame sound preparation", true, "Use completed initial acoustic ray results immediately instead of waiting for the next audio update. Physical sound travel delay remains enabled separately. Off restores the previous deferred start pipeline.", null, true);
+            AbsoluteStarts = Setting("Tuning", "Absolute travel scheduling", true, "Use the DSP-clock deadline for loaded one-shots rather than letting Unity restart the relative propagation delay when it processes the scheduling queue. Off restores PlayDelayed.", null, true);
             OpenPanelArea.Load();
-            MoreVoices();
+            ConfigureVoices();
             using (System.IO.Stream s = typeof(Plugin).Assembly.GetManifestResourceStream("ku100.bin")) Ears.Load(s);
             Ears.Use(AudioSettings.outputSampleRate);
+            EarState.Warm();
+            NativeAudio.Initialize();
             m_harmony = new Harmony(Guid);
             m_harmony.PatchAll(typeof(Plugin).Assembly);
             Log.LogInfo("Wire's Acoustics " + Version);
         }
 
-        // Unity mixes 32 sounds at once in Valheim (its project setting); the rest play silently
-        // ("virtual") until they're among the loudest again. A base with fires, stations and
-        // creatures plays about 60, so quieter far ones (a mead ketill across the hall) dropped out
-        // as you walked away, and when there are more sounds than voices Unity either cuts an old
-        // one off mid-sound or doesn't start a new one. 128 real voices, so every sound plays to its
-        // end; ones too quiet to hear are the first to give way if even that runs out (Budget).
-        // Set once at start, before the game plays anything (changing it restarts Unity's audio, so
-        // it stays when the mod is switched off in game).
-        private const int Voices = 128;
-        private static void MoreVoices()
+        // Restore Valheim's real-voice budget and default codec pools.
+        // On stock settings no audio-device reset is necessary.
+        private static void ConfigureVoices()
         {
-            AudioConfiguration c = UnityEngine.AudioSettings.GetConfiguration();
-            if (c.numRealVoices >= Voices) return;
-            int was = c.numRealVoices;
-            c.numRealVoices = Voices;
-            if (c.numVirtualVoices < Voices) c.numVirtualVoices = Voices;
-            Log.LogInfo(UnityEngine.AudioSettings.Reset(c) ? "Real voices " + was + " -> " + Voices : "Couldn't raise real voices from " + was);
+            AudioConfiguration c = AudioSettings.GetConfiguration();
+            if (c.numRealVoices != 32)
+            {
+                c.numRealVoices = 32;
+                if (!AudioSettings.Reset(c)) Log.LogWarning("Couldn't restore 32 real voices");
+            }
+            Log.LogInfo("Real voices: " + AudioSettings.GetConfiguration().numRealVoices);
         }
 
         private void OnDestroy()
@@ -106,6 +112,9 @@ namespace WiresAcoustics
             Batch.Shutdown(); Starts.Shutdown();
             Ocean.Dispose();
             Directions.Shutdown();
+            EmitterPool.Clear();
+            AcousticFilter.DetachNativeAll();
+            NativeAudio.Shutdown();
             m_harmony?.UnpatchSelf();
         }
     }

@@ -1,7 +1,6 @@
 using System.Collections.Generic;
 using HarmonyLib;
 using Unity.Collections;
-using Unity.Jobs;
 using UnityEngine;
 
 namespace WiresAcoustics
@@ -35,7 +34,6 @@ namespace WiresAcoustics
         }
         private static NativeArray<RaycastCommand> s_cmds;
         private static NativeArray<RaycastHit> s_hits;
-        private static JobHandle s_job;
         private static bool s_pending, s_haveCurrent;
         private static float s_next, s_nextScan, s_nextLog, s_nextVoice, s_nextRecheck;
         private static Vector3 s_from;
@@ -191,11 +189,13 @@ namespace WiresAcoustics
         private static class Tick
         {
             private static bool s_wasOn, s_wasHrtf, s_wasRoomReverb;
+            private static void Prefix() => FrameProbe.Begin();
 
             private static void Postfix(AudioMan __instance)
             {
                 long t0 = Plugin.DebugLog.Value ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
                 int gc0 = t0 != 0L ? System.GC.CollectionCount(0) : 0;
+                FrameProbe.Postfix();
                 Frame.Begin();
                 // Switched off while playing: hand every live sound back to the game, finish pending work.
                 bool on = Plugin.Enabled.Value, hrtf = on && Plugin.Hrtf.Value;
@@ -207,6 +207,7 @@ namespace WiresAcoustics
                 s_wasRoomReverb = roomReverb;
                 if (s_wasHrtf && !hrtf) { Directions.Flush(); AcousticFilter.ReleaseHrtf(); }
                 if (s_wasOn && !on) { PortalLoop.Clear(); Batch.Flush(); Starts.Flush(); AcousticFilter.ReleaseAll(); PlayerSounds.RestoreAll(); Ambience.RestorePlaced(); Follow.Clear(); }
+                if (s_wasOn != on) NativeAudio.SetEnabled(on);
                 s_wasOn = on; s_wasHrtf = hrtf;
                 if (!on) Directions.Idle();
                 if (Plugin.Enabled.Value && __instance.GetActiveAudioListener() is AudioListener l)
@@ -218,7 +219,9 @@ namespace WiresAcoustics
                     // everything not timed on its own adds up as "the rest"
                     long r = Cost.Start(), rest = 0L;
                     Hearing.Update(lt);
-                    Starts.Step(); // last frame's new sounds: checked, now started
+                    long probe = NativeAudio.TraceClock();
+                    Starts.Step(); // previous-frame results, if legacy deferral is enabled
+                    FrameProbe.Step = FrameProbe.Elapsed(probe);
                     AcousticFilter.Strength = Mathf.Clamp01(Plugin.HrtfStrength.Value);
                     long c = Cost.Start();
                     if (r != 0L) rest += c - r;
@@ -263,11 +266,16 @@ namespace WiresAcoustics
                 if (Plugin.Enabled.Value && s_listener != null)
                 {
                     long c = Cost.Start();
+                    long probe = NativeAudio.TraceClock();
                     Batch.Step(Hearing.At); // physical propagation from the actual acoustic listener
-                    Starts.Schedule(); // this frame's new sounds to the worker threads
+                    FrameProbe.Batch = FrameProbe.Elapsed(probe);
+                    probe = NativeAudio.TraceClock();
+                    Starts.Schedule(); // new sounds: worker rays, then immediate or deferred result consumption
+                    FrameProbe.Schedule = FrameProbe.Elapsed(probe);
                     Cost.Add(ref Cost.Batch, c);
                 }
                 Cost.AddTick(t0, gc0);
+                FrameProbe.End();
             }
 
             private static void Run(AudioMan __instance)
@@ -303,10 +311,6 @@ namespace WiresAcoustics
                 long rays = Cost.Start();
                 if (s_pending)
                 {
-                    // Do not block the game thread on room physics. Reuse the
-                    // previous room result until the worker job is ready.
-                    if (!s_job.IsCompleted) return;
-                    s_job.Complete();
                     s_pending = false;
                     Cost.Add(ref Cost.Rays, rays);
                     long c = Cost.Start();
@@ -343,7 +347,7 @@ namespace WiresAcoustics
                     if (UpIndex[i] >= 0)
                         s_cmds[Rays * 3 + UpIndex[i]] = new RaycastCommand(from + Dirs[i] * MaxDistance, -Dirs[i], q, MaxDistance);
                 }
-                s_job = RayJobs.Submit(s_cmds, s_hits, 16, 1);
+                RayJobs.Submit(s_cmds, s_hits, 16, 1);
                 s_pending = true;
             }
         }
@@ -417,7 +421,7 @@ namespace WiresAcoustics
             s_restoreComplete = true;
             RestoreAmbientFade();
             RestoreZones();
-            if (s_pending) { s_job.Complete(); s_pending = false; }
+            s_pending = false;
             Ambience.Reset();
             s_roomDirty = true;
             s_haveCast = false;
@@ -437,7 +441,7 @@ namespace WiresAcoustics
 
         internal static void Shutdown()
         {
-            if (s_pending) { s_job.Complete(); s_pending = false; }
+            s_pending = false;
             EnvironmentalField.Reset();
             Restore();
             if (s_zone != null) Object.Destroy(s_zone.gameObject);
@@ -988,6 +992,22 @@ namespace WiresAcoustics
             internal bool Built, Structural, Tree, Ground, Wall, Static, AcousticProxy;
             internal float OpenFraction;
             internal float Weight, First = 1f, Cut = 22000f, Absorb;
+            private int m_responseRate;
+            private float m_responseCut, m_response;
+            internal float HighResponse
+            {
+                get
+                {
+                    int rate = SpectralPaths.SampleRate;
+                    if (m_responseRate != rate || m_responseCut != Cut)
+                    {
+                        m_responseRate = rate;
+                        m_responseCut = Cut;
+                        m_response = SpectralPaths.Response(Cut);
+                    }
+                    return m_response;
+                }
+            }
             internal Heightmap Hm;
             internal Bounds Box;
             internal int BoxGen = -1;
@@ -1007,12 +1027,7 @@ namespace WiresAcoustics
             return Table.TryGetValue(id, out Info i) ? i : Make(id, h.collider);
         }
 
-        internal static Info Of(Collider c)
-        {
-            if (c == null) return null;
-            int id = c.GetInstanceID();
-            return Table.TryGetValue(id, out Info i) ? i : Make(id, c);
-        }
+
 
         internal static Bounds BoxOf(Info s)
         {

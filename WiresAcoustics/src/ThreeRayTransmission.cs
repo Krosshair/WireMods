@@ -8,16 +8,7 @@ namespace WiresAcoustics
     {
         // A spatially extended sound can expose a visible face while its
         // authored pivot sits behind geometry. Both areas contribute.
-        internal static void Blend(float gainA, float cutoffA,
-            float gainB, float cutoffB, float shareB,
-            out float gain, out float cutoff)
-        {
-            float w = UnityEngine.Mathf.Clamp01(shareB);
-            float dc = (1f - w) * gainA * gainA + w * gainB * gainB;
-            float high = (1f - w) * SpectralPaths.HighEnergy(gainA, cutoffA) +
-                         w * SpectralPaths.HighEnergy(gainB, cutoffB);
-            SpectralPaths.Decode(dc, high, out gain, out cutoff);
-        }
+
 
         // Indirect routes carry only the obstructed fraction of a
         // partially visible emitter. Scale AMPLITUDE by sqrt(coverage)

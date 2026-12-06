@@ -36,7 +36,7 @@ Which way a sound is comes from the camera, as you see it. How far it is and wha
 [*][b]Weather and sea:[/b] rain sounds like the roof above you and the sea comes from the real shoreline.
 [*][b]Sounds come from where they're made:[/b] a swing from the weapon, a roar from the head, a chest from its lid, a fire from its flame, crafting from the station. Bigger things sound wider.
 [*][b]HRTF (headphones):[/b] how real people's heads and ears change a sound by its direction, for every sound: left and right, front and back, up and down.
-[*][b]More sounds at once:[/b] 128 instead of 32, so nothing drops out in a busy base.
+[*][b]HDR audio:[/b] sound radius, measured clip loudness and actual heard intensity drive a dynamic loudness window, with master peak protection. Ordinary sounds retain their level.
 [*][b]Extras:[/b] a portal's hum carries through with you, the Mistlands mist no longer lowers the pitch, and the main menu gets the HRTF too.
 [/list]
 
@@ -59,11 +59,11 @@ Rays run on worker threads and the sound processing on the audio thread. Sounds 
 
 [list]
 [*][b]General:[/b] a switch for each part: Room reverb, Realistic distance, Muffling, HRTF, Travel time, Doppler, Air, Wind, Sound placement, Voice chat, Random loop start.
-[*][b]Tuning:[/b] Reverb strength, HRTF strength, Muffling strength, and two advanced ones for how finely a sound's size is sampled.
-[*][b]Debug:[/b] Debug log.
+[*][b]Tuning:[/b] Reverb strength, HRTF strength, Muffling strength, and advanced source sampling, dynamic mix, HDR dynamics, master peak protection and sound scheduling settings.
+[*][b]Debug:[/b] Debug log, optional audio dropout trace (F8 saves a capture when enabled).
 [/list]
 
-Client side only. You can turn the mod off while playing; only the 128 sounds stay until you restart.
+Client side only. Uses Valheim's normal 32 real voices. Native DSP and HDR mixing are available on supported Windows engine builds; spatial acoustics retain a managed fallback.
 
 [size=5][b]Sources[/b][/size]
 

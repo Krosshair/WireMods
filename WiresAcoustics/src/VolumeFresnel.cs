@@ -10,7 +10,7 @@ namespace WiresAcoustics
         internal static bool Transfer(Vector3 listener, Vector3 source,
             Vector3 wallAt, Vector3 wallNormal,
             Vector3 edge, Vector3 openDirection, float maxSpan,
-            float wallGain, float wallCutoff,
+            float wallGain, float wallCutoff, bool clearIsValid,
             out float gain, out float cutoff, out float bent)
         {
             gain = 1f; cutoff = 22000f; bent = 0f;
@@ -20,9 +20,9 @@ namespace WiresAcoustics
             // A 3D emitter can straddle the wall: points on the listener's
             // side have a genuinely clear direct path, not a failed
             // Fresnel evaluation that switches the entire emitter model.
-            if (Mathf.Abs(along) < .0001f) return true;
+            if (Mathf.Abs(along) < .0001f) return clearIsValid;
             float t = before / along;
-            if (t <= 0f || t >= 1f) return true;
+            if (t <= 0f || t >= 1f) return clearIsValid;
             Vector3 crossing = listener + direct * t;
             float signed = Vector3.Dot(crossing - edge, openDirection);
             if (Mathf.Abs(signed) > maxSpan) return false;

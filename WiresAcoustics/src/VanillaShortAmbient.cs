@@ -21,7 +21,7 @@ namespace WiresAcoustics
             if (man == null || __instance.transform.parent != man.transform) return;
 
             ZSFX sfx = __instance.GetComponent<ZSFX>();
-            AudioSource src = __instance.GetComponent<AudioSource>();
+            AudioSource src = EmitterPool.SourceFor(__instance);
             if (sfx == null || src == null || src.loop || src.clip == null ||
                 !sfx.m_fadeOutOnAwake || src.clip.length > 2f) return;
 

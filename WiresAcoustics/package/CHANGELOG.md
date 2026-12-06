@@ -1,3 +1,18 @@
+## 0.10.0
+
+* Added: HDR audio mixing based on sound range, measured clip loudness and acoustic attenuation.
+* Added: master peak protection without additional playback latency.
+* Performance: native SIMD-accelerated acoustic DSP on supported Windows engine builds, with a managed fallback.
+* Performance: reduced processing and allocation overhead in binaural, diffuse, air and ground filters.
+* Performance: optimized sound initialization and emitter reuse, particularly during combat and creature deaths.
+* Performance: optimized propagation, terrain occlusion, shared ray preparation and physics synchronization.
+* Performance: reduced startup allocations and unnecessary audio-device resets.
+* Improved: acoustic preparation and playback scheduling reduce unnecessary sound startup latency.
+* Changed: restored Valheim's default 32 real voices.
+* Fixed: death sounds ignoring the Sound placement setting.
+* Fixed: incorrect positioning of impacts and splashes.
+* Fixed: synchronization of independently looping world sounds and Doppler feedback affecting windmill pitch.
+
 ## 0.9.1
 
 * Fixed: Wire's Acoustics showed its version as 0.8.5 in BepInEx.

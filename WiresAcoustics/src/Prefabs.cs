@@ -13,9 +13,10 @@ namespace WiresAcoustics
     {
         private static bool s_done;
 
-        private static void Postfix()
+        private static void Postfix(ZNetScene __instance)
         {
-            if (s_done || !Plugin.Enabled.Value) return;
+            if (!Plugin.Enabled.Value) return;
+            if (s_done) { EmitterPool.Register(__instance); return; }
             s_done = true;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             int n = 0;
@@ -33,9 +34,12 @@ namespace WiresAcoustics
                 if (src == null || src.gameObject.scene.IsValid() || src.spatialBlend < .5f) continue;
                 if (man != null && man.m_guiMixer != null && src.outputAudioMixerGroup == man.m_guiMixer) continue;
                 if (src.GetComponent<ZSFX>() != null || src.GetComponent<AcousticFilter>() != null) continue;
-                src.gameObject.AddComponent<AcousticFilter>().Active = false;
+                AcousticFilter filter = src.gameObject.AddComponent<AcousticFilter>();
+                filter.NativeLoopPhaseOnStart = src.loop && src.playOnAwake;
+                filter.Active = false;
                 others++;
             }
+            EmitterPool.Register(__instance);
             Plugin.Log.LogInfo("[acoustics] filter added to " + n + " sound prefabs and " + others + " other placed sources in " +
                 ((System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("F1") + " ms");
         }

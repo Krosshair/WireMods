@@ -22,6 +22,24 @@ namespace WiresAcoustics
         private static Ears s_measured;      // as recorded, 48 kHz
         private static volatile Ears s_current;
         private static int s_making;
+        private static readonly object s_nativeGate = new object();
+
+        private static void SetCurrent(Ears value)
+        {
+            lock (s_nativeGate)
+            {
+                if (NativeAudio.Available) value.UploadNative();
+                s_current = value;
+            }
+        }
+
+        private bool UploadNative() =>
+            NativeAudio.UploadEars(Rows, Cols, N, Past, m_heights, m_taps, m_delays, EarState.s_sinc);
+
+        internal static bool SyncNative()
+        {
+            lock (s_nativeGate) return s_current != null && s_current.UploadNative();
+        }
         internal static Ears Current => s_current;
 
         private Ears(int rate, int cols, int n, float[] heights, float[] taps, float[] delays)
@@ -63,7 +81,7 @@ namespace WiresAcoustics
                     }
                 }
                 s_measured = new Ears(rate, cols, n, heights, taps, delays);
-                s_current = s_measured;
+                SetCurrent(s_measured);
             }
         }
 
@@ -72,11 +90,11 @@ namespace WiresAcoustics
         {
             Ears measured = s_measured, now = s_current;
             if (measured == null || rate <= 0 || now.Rate == rate) return;
-            if (rate == measured.Rate) { s_current = measured; return; }
+            if (rate == measured.Rate) { SetCurrent(measured); return; }
             if (Interlocked.Exchange(ref s_making, 1) != 0) return;
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                try { s_current = measured.At(rate); }
+                try { SetCurrent(measured.At(rate)); }
                 finally { Interlocked.Exchange(ref s_making, 0); }
             });
         }
@@ -119,9 +137,30 @@ namespace WiresAcoustics
             return new Ears(rate, Cols, n, m_heights, taps, delays);
         }
 
+        // Both generators repeatedly use the same 1024-point transform.
+        private static class Twiddles1024
+        {
+            internal static readonly double[] Cos = Make(false, false);
+            internal static readonly double[] Sin = Make(false, true);
+            internal static readonly double[] SinInverse = Make(true, true);
+            private static double[] Make(bool inverse, bool sine)
+            {
+                var result = new double[1023];
+                for (int len = 2; len <= 1024; len <<= 1)
+                {
+                    double a = (inverse ? 2 : -2) * Math.PI / len;
+                    for (int k = 0; k < len / 2; k++)
+                        result[len / 2 - 1 + k] = sine ? Math.Sin(a * k) : Math.Cos(a * k);
+                }
+                return result;
+            }
+        }
+
         internal static void Fft(double[] re, double[] im, bool inverse)
         {
             int n = re.Length;
+            double[] cos = n == 1024 ? Twiddles1024.Cos : null;
+            double[] sin = n == 1024 ? (inverse ? Twiddles1024.SinInverse : Twiddles1024.Sin) : null;
             for (int i = 1, j = 0; i < n; i++)
             {
                 int b = n >> 1;
@@ -136,7 +175,9 @@ namespace WiresAcoustics
                 double a = (inverse ? 2 : -2) * Math.PI / len;
                 for (int k = 0; k < len / 2; k++)
                 {
-                    double c = Math.Cos(a * k), s = Math.Sin(a * k);
+                    int index = len / 2 - 1 + k;
+                    double c = cos != null ? cos[index] : Math.Cos(a * k);
+                    double s = sin != null ? sin[index] : Math.Sin(a * k);
                     for (int x = k; x < n; x += len)
                     {
                         int y = x + len / 2;
@@ -153,6 +194,13 @@ namespace WiresAcoustics
         // between the ears matters, so the nearer one hears it at once.
         internal void Blend(float x, float y, float z, float amount, float* hL, float* hR, out float dL, out float dR)
         {
+            if (amount == 0f)
+            {
+                for (int i = 0; i < N - 1; i++) hL[i] = hR[i] = 0f;
+                hL[N - 1] = hR[N - 1] = 1f;
+                dL = dR = 0f;
+                return;
+            }
             double len = Math.Sqrt(x * x + y * y + z * z);
             if (!(len > 1e-6)) { x = y = 0f; z = 1f; len = 1; }
             double az = Math.Atan2(-x, z) * (Cols / (2 * Math.PI)); // counterclockwise: 90 degrees is left
@@ -194,11 +242,24 @@ namespace WiresAcoustics
         internal const int Lead = 3;         // the delay's interpolation looks this far ahead
         private const int Step = 8;          // the filters move this often (samples)
         private const int Phases = 128, Width = 8;
-        private static readonly float[] s_sinc = Sinc();
+        internal static readonly float[] s_sinc = Sinc();
+        static EarState() { }
+        internal static void Warm() { } // build the immutable sinc table before live sound starts
 
         private Ears m_ears;
-        private float[] m_hL, m_hR, m_tL, m_tR, m_past, m_pastL, m_pastR;
-        private readonly float[] m_pastSide = new float[Lead];
+        private float[] m_state, m_prepared;
+
+        // Reserve the first history on the main thread, before enabling HRTF.
+        // The callback takes ownership; it remains the only writer of live history.
+        internal void Prepare()
+        {
+            Ears ears = Ears.Current;
+            if (ears == null || Volatile.Read(ref m_state) != null ||
+                Volatile.Read(ref m_prepared) != null) return;
+            Volatile.Write(ref m_prepared, new float[StateSize(ears)]);
+        }
+
+        private static int StateSize(Ears ears) => 4 * ears.N + ears.Past + 2 * (ears.N - 1) + Lead;
         private float m_dL, m_dR, m_dtL, m_dtR, m_x, m_y, m_z, m_amount = -1f;
 
         [ThreadStatic] private static float[] t_scratch;
@@ -208,15 +269,17 @@ namespace WiresAcoustics
         private static float[] Sinc()
         {
             float[] t = new float[(Phases + 1) * Width];
+            double[] w = new double[Width];
+            double norm = Bessel(3.0);
             for (int p = 0; p <= Phases; p++)
             {
                 double f = (double)p / Phases, sum = 0;
-                double[] w = new double[Width];
+
                 for (int k = 0; k < Width; k++)
                 {
                     double d = k - 3 - f, u = d / 4.0;
                     double s = Math.Abs(d) < 1e-9 ? 1 : Math.Sin(Math.PI * d) / (Math.PI * d);
-                    sum += w[k] = Math.Abs(u) >= 1 ? 0 : s * Bessel(3.0 * Math.Sqrt(1 - u * u)) / Bessel(3.0);
+                    sum += w[k] = Math.Abs(u) >= 1 ? 0 : s * Bessel(3.0 * Math.Sqrt(1 - u * u)) / norm;
                 }
                 for (int k = 0; k < Width; k++) t[p * Width + k] = (float)(w[k] / sum);
             }
@@ -239,15 +302,20 @@ namespace WiresAcoustics
             if (m_ears != ears)
             {
                 m_ears = ears; start = true;
-                m_hL = new float[N]; m_hR = new float[N]; m_tL = new float[N]; m_tR = new float[N];
-                m_past = new float[past]; m_pastL = new float[N - 1]; m_pastR = new float[N - 1];
+                int size = StateSize(ears);
+                float[] reserve = Interlocked.Exchange(ref m_prepared, null);
+                if (m_state == null || m_state.Length != size)
+                    Volatile.Write(ref m_state, reserve != null && reserve.Length == size ? reserve : new float[size]);
             }
             int need = past + n + 2 * (N - 1 + n) + 2 * N;
             float[] scratch = t_scratch;
             if (scratch == null || scratch.Length < need) t_scratch = scratch = new float[need];
 
-            fixed (float* buf = scratch, hL = m_hL, hR = m_hR, tL = m_tL, tR = m_tR, pIn = m_past, pL = m_pastL, pR = m_pastR, pS = m_pastSide)
+            fixed (float* buf = scratch, state = m_state)
             {
+                float* hL = state, hR = hL + N, tL = hR + N, tR = tL + N;
+                float* pIn = tR + N, pL = pIn + past, pR = pL + N - 1, pS = pR + N - 1;
+                bool impulse = amount == 0f && (start || m_amount == 0f);
                 bool moved = start || x != m_x || y != m_y || z != m_z || amount != m_amount;
                 if (moved)
                 {
@@ -270,7 +338,10 @@ namespace WiresAcoustics
                 Copy(pIn, line, past); Copy(mono, line + past, n);
                 Copy(pL, lineL, N - 1); Copy(pR, lineR, N - 1);
                 Delay(line + past, lineL + N - 1, n, m_dL, m_dtL);
-                Delay(line + past, lineR + N - 1, n, m_dR, m_dtR);
+                if (m_dL == m_dR && m_dtL == m_dtR)
+                    Copy(lineL + N - 1, lineR + N - 1, n);
+                else
+                    Delay(line + past, lineR + N - 1, n, m_dR, m_dtR);
                 m_dL = m_dtL; m_dR = m_dtR;
 
                 if (moved)
@@ -278,6 +349,18 @@ namespace WiresAcoustics
                     float steps = 1f / ((n + Step - 1) / Step);
                     for (int i = 0; i < N; i++) { sL[i] = (tL[i] - hL[i]) * steps; sR[i] = (tR[i] - hR[i]) * steps; }
                 }
+                // A zero direction amount has exactly one unit tap in each ear.
+                // Keep all history and the interpolation lead. Non-finite
+                // inputs retain the original convolution (0 * infinity is NaN).
+                if (impulse && Finite(lineL, N - 1 + n) && Finite(lineR, N - 1 + n))
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        data[2 * i] = lineL[N - 1 + i] + 0f;
+                        data[2 * i + 1] = lineR[N - 1 + i] + 0f;
+                    }
+                }
+                else
                 for (int at = 0; at < n; at += Step)
                 {
                     int end = Math.Min(n, at + Step);
@@ -306,13 +389,42 @@ namespace WiresAcoustics
             }
         }
 
+        private static bool Finite(float* x, int n)
+        {
+            for (int i = 0; i < n; i++)
+                if ((*(uint*)(x + i) & 0x7f800000u) == 0x7f800000u) return false;
+            return true;
+        }
+
         private static void Copy(float* from, float* to, int n)
         {
-            for (int i = 0; i < n; i++) to[i] = from[i];
+            long bytes = (long)n * sizeof(float);
+            Buffer.MemoryCopy(from, to, bytes, bytes);
         }
 
         private static float Fir(float* h, float* x, int n)
         {
+            if (n == 64)
+            {
+                Vector4 a64 = Vector4.Zero, b64 = Vector4.Zero;
+                a64 += *(Vector4*)(h + 0) * *(Vector4*)(x + 0);
+                b64 += *(Vector4*)(h + 4) * *(Vector4*)(x + 4);
+                a64 += *(Vector4*)(h + 8) * *(Vector4*)(x + 8);
+                b64 += *(Vector4*)(h + 12) * *(Vector4*)(x + 12);
+                a64 += *(Vector4*)(h + 16) * *(Vector4*)(x + 16);
+                b64 += *(Vector4*)(h + 20) * *(Vector4*)(x + 20);
+                a64 += *(Vector4*)(h + 24) * *(Vector4*)(x + 24);
+                b64 += *(Vector4*)(h + 28) * *(Vector4*)(x + 28);
+                a64 += *(Vector4*)(h + 32) * *(Vector4*)(x + 32);
+                b64 += *(Vector4*)(h + 36) * *(Vector4*)(x + 36);
+                a64 += *(Vector4*)(h + 40) * *(Vector4*)(x + 40);
+                b64 += *(Vector4*)(h + 44) * *(Vector4*)(x + 44);
+                a64 += *(Vector4*)(h + 48) * *(Vector4*)(x + 48);
+                b64 += *(Vector4*)(h + 52) * *(Vector4*)(x + 52);
+                a64 += *(Vector4*)(h + 56) * *(Vector4*)(x + 56);
+                b64 += *(Vector4*)(h + 60) * *(Vector4*)(x + 60);
+                a64 += b64; return a64.X + a64.Y + a64.Z + a64.W;
+            }
             Vector4 a = Vector4.Zero, b = Vector4.Zero;
             for (int j = 0; j < n; j += 8)
             {

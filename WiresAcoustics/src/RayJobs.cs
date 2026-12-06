@@ -6,7 +6,7 @@ namespace WiresAcoustics
 {
     // The existing batched ray pipeline, shared without changing ownership,
     // ray order, allocation sizes, minimum batches, or MaxHits semantics.
-    // Owners still decide when to enqueue, wait, interpret, and dispose.
+    // Owners decide when to consume the completed results.
     internal static class RayJobs
     {
         // Preserve all Unity physics flags identically for every producer.
@@ -20,8 +20,9 @@ namespace WiresAcoustics
             if (commands.IsCreated && commands.Length >= required) return;
             if (commands.IsCreated) { commands.Dispose(); hits.Dispose(); }
             int cap = Mathf.NextPowerOfTwo(Mathf.Max(64, required));
-            commands = new NativeArray<RaycastCommand>(cap, Allocator.Persistent);
-            hits = new NativeArray<RaycastHit>(cap * hitsPerRay, Allocator.Persistent);
+            // Producers write every submitted command. Unity writes hits up to the first empty slot.
+            commands = new NativeArray<RaycastCommand>(cap, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+            hits = new NativeArray<RaycastHit>(cap * hitsPerRay, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
         }
 
         // Room and shoreline measurements use fixed-size, single-hit
@@ -34,13 +35,18 @@ namespace WiresAcoustics
             hits = new NativeArray<RaycastHit>(count, Allocator.Persistent);
         }
 
-        internal static JobHandle Submit(NativeArray<RaycastCommand> commands,
-            NativeArray<RaycastHit> hits, int minimumCommandsPerJob, int maxHits)
+        internal static void Submit(NativeArray<RaycastCommand> commands,
+            NativeArray<RaycastHit> hits, int minimumCommandsPerJob, int maxHits, JobHandle dependency = default)
         {
             JobHandle job = RaycastCommand.ScheduleBatch(commands, hits,
-                minimumCommandsPerJob, maxHits);
+                minimumCommandsPerJob, maxHits, dependency);
             JobHandle.ScheduleBatchedJobs();
-            return job;
+            // Unity physics writes wait for outstanding ray jobs, even across
+            // separate PhysicsScenes. Finish here rather than during gameplay.
+            // Callers still consume the results at their existing update point.
+            long probe = NativeAudio.TraceClock();
+            job.Complete();
+            FrameProbe.Rays += FrameProbe.Elapsed(probe);
         }
 
         internal static void Cast3(NativeArray<RaycastCommand> commands,
