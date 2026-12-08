@@ -16,9 +16,9 @@ namespace WiresAcoustics
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "wire.valheim.acoustics";
-        public const string Version = "0.10.0";
+        public const string Version = "0.10.1";
         internal static ManualLogSource Log;
-        internal static ConfigEntry<bool> Enabled, RoomReverb, Occlusion, Hrtf, RealDistance, DebugLog, DynamicMix, AdaptiveMix, MasterPeak, AudioTrace, ImmediateStarts, AbsoluteStarts;
+        internal static ConfigEntry<bool> Enabled, RoomReverb, Occlusion, Hrtf, RealDistance, DebugLog, DynamicMix, AdaptiveMix, MasterPeak, AudioTrace;
         internal static ConfigEntry<bool> TravelTime, DopplerOn, Air, Wind, Placement, VoiceChatOn, RandomLoopPhase;
         internal static ConfigEntry<float> ReverbStrength, OcclusionStrength, HrtfStrength;
         internal static ConfigEntry<int> VolumetricRays;
@@ -77,8 +77,6 @@ namespace WiresAcoustics
             MasterPeak.SettingChanged += (_, __) => NativeAudio.SetMasterPeak(MasterPeak.Value);
             AudioTrace = Setting("Debug", "Audio dropout trace", false, "Development diagnostic: retains a short rolling record of mixer levels and sound starts. Hold F8 briefly after a dropout to save it.", null, true);
             AudioTrace.SettingChanged += (_, __) => NativeAudio.SetTrace(AudioTrace.Value);
-            ImmediateStarts = Setting("Tuning", "Same-frame sound preparation", true, "Use completed initial acoustic ray results immediately instead of waiting for the next audio update. Physical sound travel delay remains enabled separately. Off restores the previous deferred start pipeline.", null, true);
-            AbsoluteStarts = Setting("Tuning", "Absolute travel scheduling", true, "Use the DSP-clock deadline for loaded one-shots rather than letting Unity restart the relative propagation delay when it processes the scheduling queue. Off restores PlayDelayed.", null, true);
             OpenPanelArea.Load();
             ConfigureVoices();
             using (System.IO.Stream s = typeof(Plugin).Assembly.GetManifestResourceStream("ku100.bin")) Ears.Load(s);

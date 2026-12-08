@@ -1,3 +1,13 @@
+## 0.10.1
+
+* Reduced audio processing overhead for stationary and moving sound sources through optimized binaural delays and air absorption filters.
+* Expanded emitter pooling to animation-triggered sounds and preparation of eligible death-sound emitters during world loading.
+* Preallocated and recycled native audio processing buffers and voice registry storage.
+* Shared identical direct, portal, diffraction and volumetric raycasts across sound sources, with parallel preparation of larger ray batches.
+* Reduced redundant source geometry calculations and acoustic invalidation work during world streaming and object loading/unloading.
+* Same-frame sound preparation and DSP-clock playback scheduling enabled by default without experimental scheduling options.
+* Reduced installed DLL size through lossless compression of embedded resources.
+
 ## 0.10.0
 
 * Added: HDR audio mixing based on sound range, measured clip loudness and acoustic attenuation.

@@ -34,12 +34,10 @@ namespace WiresAcoustics
 
         internal static void Load()
         {
-            using (Stream stream = typeof(OpenPanelArea).Assembly.GetManifestResourceStream("wireacoustics.bundle"))
             {
-                if (stream == null) return;
-                var bytes = new MemoryStream();
-                stream.CopyTo(bytes);
-                AssetBundle bundle = AssetBundle.LoadFromMemory(bytes.ToArray());
+                byte[] bytes = PackedResources.Read("wireacoustics.bundle");
+                if (bytes == null) return;
+                AssetBundle bundle = AssetBundle.LoadFromMemory(bytes);
                 if (bundle == null) return;
                 foreach (Shader s in bundle.LoadAllAssets<Shader>())
                     if (s.name == "Hidden/WireAcousticCoverage") s_shader = s;

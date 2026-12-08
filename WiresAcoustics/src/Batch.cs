@@ -22,7 +22,7 @@ namespace WiresAcoustics
             internal bool Reverb, Corners, Probe, Started, Waiting; // Started: this check sent probes for its walls; Waiting: some still on their way
             internal int Slot, Dir, K, Version, Gen; // a probe piece: which record, which way, how many, which pass; geometry revision
             internal Vector3 At, N;             // and where on which wall
-            internal int First, Routes, EdgeN, VolumeN;
+            internal int First, Routes, EdgeN, VolumeN, VolumeFirst, VolumeOwner, P0Ray, P1Ray, P2Ray, P3Ray;
             internal SourceVolume.Projection VolumeProjection;
             internal Portals.Portal P0, P1, P2, P3;
         }
@@ -73,6 +73,10 @@ namespace WiresAcoustics
         private static readonly RequestQueue Queue = new RequestQueue();
         private static Req[] s_flight = new Req[64];
         private static Vector3[] s_edges = new Vector3[64 * Corners.MaxEdges];
+        private static int[] s_edgeEntrance = new int[64 * Corners.MaxEdges];
+        private static int[] s_edgeExit = new int[64 * Corners.MaxEdges];
+        private static readonly RayPlan Plan = new RayPlan();
+        private static readonly int[] s_entranceFirst = new int[Portals.Routes];
         private static NativeArray<Vector3> s_volumePoints;
         private static int s_flightCount, s_applied;
         private static NativeArray<RaycastCommand> s_cmds;
@@ -89,11 +93,15 @@ namespace WiresAcoustics
             new Dictionary<(Vector3, Vector3, int, int, int), int>();
         // Main-thread diagnostic counters, emitted in the existing room log.
         private static int s_direct, s_openings, s_cornerRays, s_volumeRays;
+        private static long s_physicalRays, s_unsharedRays;
+        private static int s_parallelPlans;
         private static int s_clear, s_blocked, s_portalWins, s_cornerWins, s_noPath, s_silentRaysSkipped;
         internal static string Summary()
         {
             string s = "paths rays direct " + s_direct + ", source-volume " + s_volumeRays + ", openings " + s_openings +
                 ", corners " + s_cornerRays + ", listener->opening " + s_entranceRays +
+                "; submitted physical rays " + s_physicalRays + " / unshared " + s_unsharedRays +
+                ", worker-built batches " + s_parallelPlans +
                 "; checks clear " + s_clear + ", blocked " + s_blocked +
                 ", obstructed opening legs " + s_entranceObstructed +
                 ", stale geometry results retried " + s_discardedStaleJobs +
@@ -101,6 +109,7 @@ namespace WiresAcoustics
                 ", through walls " + s_noPath + ", inaudible sound checks skipped " + s_silentRaysSkipped;
             s_direct = s_openings = s_cornerRays = s_volumeRays = s_entranceRays = s_entranceObstructed = s_discardedStaleJobs = 0;
             s_clear = s_blocked = s_portalWins = s_cornerWins = s_noPath = s_silentRaysSkipped = 0;
+            s_physicalRays = s_unsharedRays = 0; s_parallelPlans = 0;
             return s;
         }
 
@@ -114,12 +123,12 @@ namespace WiresAcoustics
             Vector3 listener = Hearing.At;
             foreach (AcousticFilter f in AcousticFilter.Live)
             {
-                if (f == null || f.Source == null || !f.Source.isPlaying ||
-                    !f.Placed || !f.Active || f.Cue || f.Voice &&
+                if (ReferenceEquals(f, null) || !f.Placed || !f.Active || f.Cue || f.Voice &&
                     !Plugin.VoiceChatOn.Value ||
                     f.Kind == AcousticFilter.Kinds.Ocean ||
                     f.Kind == AcousticFilter.Kinds.Ambient ||
-                    f.Kind == AcousticFilter.Kinds.Outside) continue;
+                    f.Kind == AcousticFilter.Kinds.Outside ||
+                    f == null || f.Source == null || !f.Source.isPlaying) continue;
                 Vector3 at = f.transform.position;
                 if (!everywhere)
                 {
@@ -261,7 +270,7 @@ namespace WiresAcoustics
             // Otherwise dense scenes can permanently starve propagation.
             int n = Tidy();
             int routes = Mathf.Min(Portals.Routes, Portals.List.Count);
-            int cmds = 0, m = 0, budget = ProbeBudget;
+            int upper = 0, m = 0, budget = ProbeBudget;
             for (int i = 0; i < n; i++)
             {
                 // out of this frame's time: the rest of the line waits for the next batch
@@ -272,7 +281,7 @@ namespace WiresAcoustics
                     if (2 * r.K > budget && budget < ProbeBudget) { Later.Add(r); continue; }
                     budget -= 2 * r.K;
                     Fly(ref m, r);
-                    cmds += 2 * r.K;
+                    upper += 2 * r.K;
                     continue;
                 }
                 r.Routes = r.Corners ? routes : 0;
@@ -336,7 +345,7 @@ namespace WiresAcoustics
                     }
                 }
                 Fly(ref m, r);
-                cmds += 3 * (1 + r.Routes) + 6 * r.EdgeN + r.VolumeN;
+                upper += 3 * (1 + r.Routes) + 6 * r.EdgeN + r.VolumeN;
             }
             Queue.Clear();
             Queue.AddRange(Later); // over a budget: next batch
@@ -357,15 +366,32 @@ namespace WiresAcoustics
                 if (!s_flight[i].Probe)
                     entranceCount = Mathf.Max(entranceCount, s_flight[i].Routes);
             s_entranceCount = entranceCount;
-            cmds += 3 * entranceCount;
-            RayJobs.Ensure(ref s_cmds, ref s_hits, cmds, MaxHits);
-            var q = RayJobs.Query(Room.Mask);
-            int c = 0;
+            long buildCost = Cost.Start();
+            RayJobs.Ensure(ref s_cmds, ref s_hits, upper + 3 * entranceCount, MaxHits);
+            var query = RayJobs.Query(Room.Mask);
+            Plan.Begin(s_cmds, s_volumePoints, query, m, upper + 3 * entranceCount);
+            BuildPlan(m, listener, entranceCount);
+            int c = Plan.Count;
+            var commands = s_cmds.GetSubArray(0, c);
+            var hits = s_hits.GetSubArray(0, c * MaxHits);
+            var prepared = Plan.Prepare(s_cmds, s_volumePoints, query);
+            Cost.Add(ref Cost.RayBuild, buildCost);
+            s_physicalRays += c;
+            s_unsharedRays += upper + 3 * entranceCount;
+            if (Plan.Scheduled) s_parallelPlans++;
+            s_flightCount = m;
+            RayJobs.Submit(commands, hits, 8, MaxHits, prepared);
+            s_pending = true;
+        }
+
+        private static void BuildPlan(int m, Vector3 listener, int entranceCount)
+        {
+
             for (int k = 0; k < entranceCount; k++)
             {
                 Vector3 point = Portals.List[k].Point;
                 s_entrancePoints[k] = point;
-                Cast3(listener, point, q, ref c);
+                s_entranceFirst[k] = Plan.Triple(listener, point);
             }
             s_entranceRays += entranceCount * 3;
             ProbeCommands.Clear();
@@ -373,17 +399,16 @@ namespace WiresAcoustics
             {
                 Req r = s_flight[i];
                 r.Listener = listener;
-                r.First = c;
                 if (r.Probe)
                 {
                     var key = (r.At, r.N, r.Dir, r.K, r.Gen);
-                    if (ProbeCommands.TryGetValue(key, out int first)) r.First = first;
-                    else
+                    if (!ProbeCommands.TryGetValue(key, out int first))
                     {
-                        ProbeCommands.Add(key, c);
-                        Probe(r.At, r.N, r.Dir, r.K, q, ref c);
+                        first = Plan.Probe(r.At, r.N, r.Dir, r.K);
+                        ProbeCommands.Add(key, first);
                         s_cornerRays += 2 * r.K;
                     }
+                    r.First = first;
                     s_flight[i] = r;
                     continue;
                 }
@@ -391,34 +416,27 @@ namespace WiresAcoustics
                 if (r.Routes > 1) r.P1 = Portals.List[1];
                 if (r.Routes > 2) r.P2 = Portals.List[2];
                 if (r.Routes > 3) r.P3 = Portals.List[3];
-                Cast3(listener, r.To, q, ref c);
-                SourceVolume.Projection projection = r.VolumeProjection;
-                for (int v = 0; v < r.VolumeN; v++)
-                {
-                    Vector3 p = SourceVolume.Point(in projection, r.To, v, r.VolumeN);
-                    s_volumePoints[i * SourceVolume.MaxSamples + v] = p;
-                    s_cmds[c++] = Cast(listener, p, q);
-                }
-                if (r.Routes > 0) Cast3(r.P0.Point, r.To, q, ref c);
-                if (r.Routes > 1) Cast3(r.P1.Point, r.To, q, ref c);
-                if (r.Routes > 2) Cast3(r.P2.Point, r.To, q, ref c);
-                if (r.Routes > 3) Cast3(r.P3.Point, r.To, q, ref c);
-                s_direct += 1;
+                r.First = Plan.Triple(listener, r.To);
+                var volume = Plan.Volume(listener, in r.VolumeProjection, r.VolumeN, i);
+                r.VolumeFirst = volume.First;
+                r.VolumeOwner = volume.Owner;
+                if (r.Routes > 0) r.P0Ray = Plan.Triple(r.P0.Point, r.To);
+                if (r.Routes > 1) r.P1Ray = Plan.Triple(r.P1.Point, r.To);
+                if (r.Routes > 2) r.P2Ray = Plan.Triple(r.P2.Point, r.To);
+                if (r.Routes > 3) r.P3Ray = Plan.Triple(r.P3.Point, r.To);
+                s_direct++;
                 s_volumeRays += r.VolumeN;
                 s_openings += r.Routes;
                 for (int k = 0; k < r.EdgeN; k++)
                 {
-                    Vector3 e = s_edges[i * Corners.MaxEdges + k];
-                    Cast3(listener, e, q, ref c);
-                    Cast3(e, r.To, q, ref c);
+                    int edgeIndex = i * Corners.MaxEdges + k;
+                    Vector3 e = s_edges[edgeIndex];
+                    s_edgeEntrance[edgeIndex] = Plan.Triple(listener, e);
+                    s_edgeExit[edgeIndex] = Plan.Triple(e, r.To);
                 }
                 s_cornerRays += 2 * r.EdgeN;
                 s_flight[i] = r;
             }
-            s_flightCount = m;
-            RayJobs.Submit(s_cmds.GetSubArray(0, c),
-                s_hits.GetSubArray(0, c * MaxHits), 8, MaxHits);
-            s_pending = true;
         }
 
         private static void EnsureFlight(int n)
@@ -427,6 +445,8 @@ namespace WiresAcoustics
             int fl = Mathf.NextPowerOfTwo(Mathf.Max(64, n));
             System.Array.Resize(ref s_flight, fl);
             System.Array.Resize(ref s_edges, fl * Corners.MaxEdges);
+            System.Array.Resize(ref s_edgeEntrance, fl * Corners.MaxEdges);
+            System.Array.Resize(ref s_edgeExit, fl * Corners.MaxEdges);
 
         }
 
@@ -456,23 +476,6 @@ namespace WiresAcoustics
                 rec.Has[d] = false;
                 Later.Add(new Req { F = f, To = check.To, Reverb = check.Reverb, Probe = true,
                                     Slot = slot, Dir = d, K = k, At = at, N = n, Version = rec.Version });
-            }
-        }
-
-        // One line as three rays: itself and the two beside it (Occlusion.Lines).
-        private static void Cast3(Vector3 from, Vector3 to, QueryParameters q, ref int c) =>
-            RayJobs.Cast3(s_cmds, from, to, q, ref c);
-
-        // Probes across a wall, one way along it: two rays through it, Twin either side of each point.
-        private static void Probe(Vector3 at, Vector3 n, int dir, int count, QueryParameters q, ref int c)
-        {
-            Vector3 across = n * Occlusion.SameWall;
-            Vector3 d = Corners.Dir(n, dir), twin = d * Occlusion.Twin;
-            for (int i = 0; i < count; i++)
-            {
-                Vector3 p = Corners.Probe(at, d, i);
-                s_cmds[c++] = Cast(p + across + twin, p - across + twin, q);
-                s_cmds[c++] = Cast(p + across - twin, p - across - twin, q);
             }
         }
 
@@ -721,7 +724,7 @@ namespace WiresAcoustics
                 for (int k = 0; k < s_entranceCount; k++)
                 {
                     Occlusion.Block entrance = Occlusion.Block.Clear;
-                    DirectWalls(3 * k, s_entrancePoints[k], ref entrance,
+                    DirectWalls(s_entranceFirst[k], s_entrancePoints[k], ref entrance,
                         out s_entranceGain[k], out s_entranceCutoff[k],
                         out float entranceCoverage);
                     if (entranceCoverage > 0f)
@@ -775,7 +778,7 @@ namespace WiresAcoustics
                     !direct.Terrain && direct.Soft <= 0f;
                 if (on && r.VolumeN > 0)
                     volumeSingleWall = AccumulateVolume(s_cmds, s_hits, s_volumePoints,
-                        r.First + 3, i * SourceVolume.MaxSamples, r.VolumeN,
+                        r.VolumeFirst, r.VolumeOwner * SourceVolume.MaxSamples, r.VolumeN,
                         ref direct, ref occ, ref directGain, ref directCut, ref directCoverage, volumeSingleWall);
                 // For a known planar box surface use continuous projected
                 // area, not the fraction of discrete ray hits. The raycast
@@ -822,7 +825,7 @@ namespace WiresAcoustics
                 float openingHigh = 0f, openingOccSum = 0f;
                 Vector3 openingDirection = Vector3.zero;
                 int openingCount = 0;
-                int c = r.First + 3 + r.VolumeN;
+                // Route command ranges can be shared with other requests.
                 // The result also decides the routing next time.
                 f.LastOcc = occ;
                 f.LastCoverage = directCoverage;
@@ -839,11 +842,11 @@ namespace WiresAcoustics
                 if (on && blocked)
                 {
                     float directEnergy = directGain * directGain;
-                    for (int k = 0; k < r.Routes; k++, c += 3)
+                    for (int k = 0; k < r.Routes; k++)
                     {
                         Portals.Portal p = k == 0 ? r.P0 : k == 1 ? r.P1 : k == 2 ? r.P2 : r.P3;
                         Occlusion.Block leg = Occlusion.Block.Clear;
-                        float total = DirectWalls(c, r.To, ref leg,
+                        float total = DirectWalls(k == 0 ? r.P0Ray : k == 1 ? r.P1Ray : k == 2 ? r.P2Ray : r.P3Ray, r.To, ref leg,
                             out float openingGain, out float openingCut,
                             out _);
                         // Shared with the distributed environmental
@@ -891,8 +894,8 @@ namespace WiresAcoustics
                         pathOcc = openingOccSum / openingEnergy;
                     }
                 }
-                else c += 3 * r.Routes;
-                for (int k = 0; k < r.EdgeN; k++, c += 6)
+
+                for (int k = 0; k < r.EdgeN; k++)
                 {
                     // Analytic single-wall Fresnel already includes that
                     // same box's edge diffraction. Do not add a second
@@ -902,9 +905,9 @@ namespace WiresAcoustics
                     Occlusion.Block legA = Occlusion.Block.Clear;
                     Occlusion.Block legB = Occlusion.Block.Clear;
                     Occlusion.Round = true; Occlusion.RoundAt = p;
-                    float total = DirectWalls(c, p, ref legA,
+                    float total = DirectWalls(s_edgeEntrance[i * Corners.MaxEdges + k], p, ref legA,
                         out float cg, out float cc, out float coverA);
-                    total += DirectWalls(c + 3, r.To, ref legB,
+                    total += DirectWalls(s_edgeExit[i * Corners.MaxEdges + k], r.To, ref legB,
                         out float exitGain, out float exitCut, out float coverB);
                     Occlusion.Round = false;
                     Diffraction.Round(r.Listener, p, r.To, out float bg, out float bc);
@@ -1005,7 +1008,7 @@ namespace WiresAcoustics
                     direct.Walls == 1 && openingCount == 0 &&
                     cornerCount == 0 &&
                     ContinuousEdges.EvaluateVolume(f, r.Listener, r.To,
-                        s_volumePoints, i * SourceVolume.MaxSamples,
+                        s_volumePoints, r.VolumeOwner * SourceVolume.MaxSamples,
                         r.VolumeN, out float edgeGain,
                         out float edgeCut, out Vector3 edgeHeard))
                 {
@@ -1097,6 +1100,7 @@ namespace WiresAcoustics
         {
             Flush();
             SharedEdges.Clear();
+            Plan.Dispose();
             RayJobs.Dispose(ref s_cmds, ref s_hits);
             if (s_volumePoints.IsCreated) s_volumePoints.Dispose();
         }

@@ -24,28 +24,114 @@ namespace WiresAcoustics
         private static readonly Dictionary<int, Shape> WeaponShapes = new Dictionary<int, Shape>();
         private const float Biggest = 4f; // half-size
 
-        // Rebuild a shape only when the underlying geometry changes,
-        // rather than polling or recomputing collider bounds every frame.
+        // Index only the live filters with a shape root. Intrusive links
+        // avoid allocating a list for each creature/piece/sound lifetime.
+        // No cached parent hierarchy: a reparented object is tested live.
+        private static readonly Dictionary<Transform, AcousticFilter> Owners =
+            new Dictionary<Transform, AcousticFilter>();
+        private static readonly List<Transform> Children = new List<Transform>(32);
+
+        internal static void Track(AcousticFilter f)
+        {
+            Transform root = f.ShapeRoot;
+            if (ReferenceEquals(root, null)) return;
+            Owners.TryGetValue(root, out AcousticFilter head);
+            f.AreaPrev = null;
+            f.AreaNext = head;
+            if (!ReferenceEquals(head, null)) head.AreaPrev = f;
+            Owners[root] = f;
+        }
+
+        internal static void Untrack(AcousticFilter f)
+        {
+            Transform root = f.ShapeRoot;
+            if (ReferenceEquals(root, null)) return;
+            AcousticFilter prev = f.AreaPrev, next = f.AreaNext;
+            if (!ReferenceEquals(prev, null)) prev.AreaNext = next;
+            else if (Owners.TryGetValue(root, out AcousticFilter head) && ReferenceEquals(head, f))
+            {
+                if (ReferenceEquals(next, null)) Owners.Remove(root);
+                else Owners[root] = next;
+            }
+            if (!ReferenceEquals(next, null)) next.AreaPrev = prev;
+            f.AreaPrev = f.AreaNext = null;
+        }
+
+        private static void ForgetShape(Transform root)
+        {
+            int id = root.GetInstanceID();
+            Shapes.Remove(id);
+            WeaponShapes.Remove(id);
+        }
+
+        private static void Mark(AcousticFilter head)
+        {
+            for (AcousticFilter f = head; !ReferenceEquals(f, null); f = f.AreaNext)
+                if (f != null) f.AreaKnown = false;
+        }
+
+        private static void Descendant(Transform root)
+        {
+            if (Owners.TryGetValue(root, out AcousticFilter head))
+            {
+                Mark(head);
+                ForgetShape(root);
+            }
+        }
+
+        // Rebuild a shape only when the underlying geometry changes.
+        // The old predicate was equality OR either direction of IsChildOf.
+        // Ancestors are already visited for the shape caches; look up their
+        // members there. For descendants, walk a small changed hierarchy or
+        // fall back to checking distinct live roots, never every sound.
         internal static void Invalidate(Transform owner)
         {
             if (owner == null) return;
-            // Collider geometry can belong to a nested child while the
-            // sound caches the shape of its parent or root. Invalidate all
-            // cached ancestor boxes, not just this one Transform's ID.
             for (Transform t = owner; t != null; t = t.parent)
             {
-                Shapes.Remove(t.GetInstanceID());
-                WeaponShapes.Remove(t.GetInstanceID());
+                ForgetShape(t);
+                if (Owners.TryGetValue(t, out AcousticFilter head)) Mark(head);
             }
-            foreach (AcousticFilter f in AcousticFilter.Live)
-                if (f != null && f.ShapeRoot != null &&
-                    (f.ShapeRoot == owner || f.ShapeRoot.IsChildOf(owner) ||
-                     owner.IsChildOf(f.ShapeRoot)))
+            if (Owners.Count == 0 || owner.childCount == 0) return;
+
+            // Limit native child traversal on a large hierarchy; the fallback
+            // repeats only idempotent flag/cache invalidation.
+            int budget = Owners.Count / 2;
+            if (budget >= 8)
+            {
+                Children.Clear();
+                Children.Add(owner);
+                int seen = 0;
+                for (int i = 0; i < Children.Count; i++)
                 {
-                    f.AreaKnown = false;
-                    Shapes.Remove(f.ShapeRoot.GetInstanceID());
-                    WeaponShapes.Remove(f.ShapeRoot.GetInstanceID());
+                    Transform t = Children[i];
+                    int count = t.childCount;
+                    if (count > budget - seen) break;
+                    for (int j = 0; j < count; j++)
+                    {
+                        Transform child = t.GetChild(j);
+                        if (child == null) continue;
+                        Descendant(child);
+                        Children.Add(child);
+                    }
+                    seen += count;
+                    if (i + 1 == Children.Count)
+                    {
+                        Children.Clear();
+                        return;
+                    }
                 }
+                Children.Clear();
+            }
+            foreach (var pair in Owners)
+            {
+                Transform root = pair.Key;
+                if (root != null && root.IsChildOf(owner))
+                {
+                    Mark(pair.Value);
+                    ForgetShape(root);
+                }
+            }
         }
 
         internal static void InvalidateAll()

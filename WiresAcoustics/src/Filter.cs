@@ -218,7 +218,19 @@ namespace WiresAcoustics
         }
         internal volatile float RouteSpread; // arrival-direction dispersion from multiple paths
         internal bool FastGeometryResponse; // next computed obstruction reflects a world edit promptly
-        internal Transform ShapeRoot;              // what the sound comes from (Area): never hides it
+        private Transform m_shapeRoot;
+        internal AcousticFilter AreaPrev, AreaNext;
+        internal Transform ShapeRoot
+        {
+            get => m_shapeRoot;
+            set
+            {
+                if (ReferenceEquals(m_shapeRoot, value)) return;
+                if (m_liveIndex >= 0) Area.Untrack(this);
+                m_shapeRoot = value;
+                if (m_liveIndex >= 0) Area.Track(this);
+            }
+        }
         internal Vector3 ShapeCenter, ShapeHalf;   // its box: centre in its own space, half-size
         internal float AreaRadius;                 // 0: a point; otherwise how wide (Area)
         internal bool AreaKnown;
@@ -710,6 +722,7 @@ namespace WiresAcoustics
             TryNativeBind();
             m_liveIndex = Live.Count;
             Live.Add(this);
+            Area.Track(this);
             Directions.Want(this);
         }
 
@@ -729,6 +742,7 @@ namespace WiresAcoustics
             m_relayEnabled = false;
             NativeDetach();
             m_alive = false;
+            Area.Untrack(this);
             Budget.Forget(this);
             WiresAcoustics.Doppler.Forget(this);
             if (m_liveIndex >= 0 && m_liveIndex < Live.Count && ReferenceEquals(Live[m_liveIndex], this))

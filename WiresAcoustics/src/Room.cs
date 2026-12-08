@@ -220,7 +220,7 @@ namespace WiresAcoustics
                     long r = Cost.Start(), rest = 0L;
                     Hearing.Update(lt);
                     long probe = NativeAudio.TraceClock();
-                    Starts.Step(); // previous-frame results, if legacy deferral is enabled
+                    Starts.Step(); // outstanding results
                     FrameProbe.Step = FrameProbe.Elapsed(probe);
                     AcousticFilter.Strength = Mathf.Clamp01(Plugin.HrtfStrength.Value);
                     long c = Cost.Start();
@@ -270,7 +270,7 @@ namespace WiresAcoustics
                     Batch.Step(Hearing.At); // physical propagation from the actual acoustic listener
                     FrameProbe.Batch = FrameProbe.Elapsed(probe);
                     probe = NativeAudio.TraceClock();
-                    Starts.Schedule(); // new sounds: worker rays, then immediate or deferred result consumption
+                    Starts.Schedule(); // new sounds: worker rays, then immediate result consumption
                     FrameProbe.Schedule = FrameProbe.Elapsed(probe);
                     Cost.Add(ref Cost.Batch, c);
                 }
@@ -308,11 +308,11 @@ namespace WiresAcoustics
                 }
                 AudioListener listener = __instance.GetActiveAudioListener();
                 if (listener == null) return;
-                long rays = Cost.Start();
+
                 if (s_pending)
                 {
                     s_pending = false;
-                    Cost.Add(ref Cost.Rays, rays);
+
                     long c = Cost.Start();
                     Measure();
                     Cost.Add(ref Cost.Measure, c);

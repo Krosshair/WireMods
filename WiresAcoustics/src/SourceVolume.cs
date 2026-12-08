@@ -63,16 +63,37 @@ namespace WiresAcoustics
             Vector3 up = Vector3.Cross(forward, right).normalized;
             forward.Normalize();
 
+            Extent(f, source, out Vector3 center, out float radius, out bool knownBox,
+                out Vector3 boxX, out Vector3 boxY, out Vector3 boxZ);
+            Projection p;
+            p.Center = center;
+            p.Right = right; p.Up = up; p.Forward = forward;
+            p.Radius = radius;
+            p.X = p.Y = p.Depth = p.Radius;
+            p.Box = knownBox;
+            p.AxisX = boxX; p.AxisY = boxY; p.AxisZ = boxZ;
+            return p;
+        }
+
+        internal static void CenterRadius(AcousticFilter f, Vector3 source,
+            out Vector3 center, out float radius)
+        {
+            Extent(f, source, out center, out radius, out _, out _, out _, out _);
+        }
+
+        private static void Extent(AcousticFilter f, Vector3 source, out Vector3 center,
+            out float radius, out bool knownBox, out Vector3 boxX, out Vector3 boxY, out Vector3 boxZ)
+        {
             // No owner: a point, not an invented 30cm sphere. A user
             // can explicitly opt into a finite volume for otherwise unknown
             // sources via the optional radius tuning setting. Known localized
             // events remain true points regardless of that global preference.
-            float radius = f != null && f.LocalizedEvent ? 0f :
+            radius = f != null && f.LocalizedEvent ? 0f :
                 Plugin.SourceSphereRadius != null
                     ? Plugin.SourceSphereRadius.Value : 0f;
-            Vector3 center = source;
-            Vector3 boxX = Vector3.zero, boxY = Vector3.zero, boxZ = Vector3.zero;
-            bool knownBox = false;
+            center = source;
+            boxX = Vector3.zero; boxY = Vector3.zero; boxZ = Vector3.zero;
+            knownBox = false;
 
             // Whether a sound loops says nothing about its physical extent.
             // A known distributed source uses its real owner box for loops
@@ -91,16 +112,8 @@ namespace WiresAcoustics
                 knownBox = true;
             }
 
-            Projection p;
-            p.Center = center;
-            p.Right = right; p.Up = up; p.Forward = forward;
-            p.Radius = Mathf.Max(.01f, radius);
-            p.X = p.Y = p.Depth = p.Radius;
-            p.Box = knownBox;
-            p.AxisX = boxX; p.AxisY = boxY; p.AxisZ = boxZ;
-            return p;
+            radius = Mathf.Max(.01f, radius);
         }
-
         internal static int Count(AcousticFilter f, Vector3 listener,
             Vector3 source, int maxSamples, out Projection p)
         {
@@ -138,6 +151,13 @@ namespace WiresAcoustics
         {
             return Point(in p, Samples[index]);
         }
+
+        // Exact world-sample identity, independent of the source's owner.
+        // Box sampling does not consume Radius or the directional basis.
+        internal static (Vector3 Eye, Vector3 Center, Vector3 X, Vector3 Y, Vector3 Z, float Radius, int Count)
+            Key(Vector3 eye, in Projection p, int count) =>
+            (eye, p.Center, p.Box ? p.AxisX : p.Right, p.Box ? p.AxisY : p.Up,
+             p.Box ? p.AxisZ : p.Forward, p.Box ? 0f : p.Radius, count);
 
         internal static Sample SampleAt(int index) => Samples[index];
 

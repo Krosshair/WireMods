@@ -35,7 +35,7 @@ namespace WiresAcoustics
                 using(var file=File.OpenRead(manifest))
                     if(BitConverter.ToString(sha.ComputeHash(file)).Replace("-","")!=ManifestHash)
                     { Plugin.Log.LogWarning("HDR envelope cache does not match installed assets; measuring live"); return; }
-                using(var stream=typeof(HdrProfiles).Assembly.GetManifestResourceStream("hdr_envelopes.bin"))
+                using(var stream=PackedResources.Open("hdr_envelopes.bin"))
                 using(var reader=new BinaryReader(stream))
                 {
                     if(reader.ReadUInt32()!=0x32454857u)throw new InvalidDataException("HDR envelope magic");

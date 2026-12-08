@@ -44,9 +44,11 @@ namespace WiresAcoustics
             // Unity physics writes wait for outstanding ray jobs, even across
             // separate PhysicsScenes. Finish here rather than during gameplay.
             // Callers still consume the results at their existing update point.
+            long cost = Cost.Start();
             long probe = NativeAudio.TraceClock();
             job.Complete();
             FrameProbe.Rays += FrameProbe.Elapsed(probe);
+            Cost.Add(ref Cost.Rays, cost);
         }
 
         internal static void Cast3(NativeArray<RaycastCommand> commands,

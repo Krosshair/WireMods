@@ -15,6 +15,7 @@ namespace WiresAcoustics
         private static readonly Dictionary<GameObject, GameObject> ByPrefab = new Dictionary<GameObject, GameObject>();
         private static readonly List<Pool> Pools = new List<Pool>();
         private static GameObject s_templates;
+        private static int s_firstOpenPool;
         private static readonly AudioSourceCurveType[] ConstantCurves =
             { AudioSourceCurveType.SpatialBlend, AudioSourceCurveType.Spread, AudioSourceCurveType.ReverbZoneMix };
         private static int s_spawnSites, s_destroySites;
@@ -30,6 +31,26 @@ namespace WiresAcoustics
             internal AudioSource Authored;
             internal readonly List<PooledSoundRelay> Idle = new List<PooledSoundRelay>();
             internal bool Closed;
+
+            // Prepare one dormant graph for an eligible death effect during
+            // scene registration. Never start a clip or a procedural voice.
+            internal void WarmSilent()
+            {
+                if (Closed || Idle.Count != 0 || Authored == null ||
+                    Authored.playOnAwake || Authored.clip != null || Authored.resource != null ||
+                    Authored.loop) return;
+                var graph = Object.Instantiate(Template, (Transform)null, false);
+                var relay = graph.GetComponent<PooledSoundRelay>();
+                relay.Source = graph.GetComponent<AudioSource>();
+                if (relay.Source == null || !relay.Source.isActiveAndEnabled ||
+                    relay.Source.isPlaying || relay.Source.clip != null || relay.Source.resource != null)
+                {
+                    Object.Destroy(graph);
+                    return;
+                }
+                relay.ReturnedFrame = -1;
+                Idle.Add(relay);
+            }
 
             internal AudioSource Acquire(PooledSoundOwner owner)
             {
@@ -193,7 +214,7 @@ namespace WiresAcoustics
             Object.Destroy(obj);
         }
 
-        private static GameObject Spawn(GameObject prefab, Vector3 pos, Quaternion rot)
+        internal static GameObject Spawn(GameObject prefab, Vector3 pos, Quaternion rot)
         {
             if (Plugin.Enabled.Value && Ready && prefab != null && ByPrefab.TryGetValue(prefab, out var shell))
                 return Object.Instantiate(shell, pos, rot);
@@ -229,7 +250,7 @@ namespace WiresAcoustics
             // PlayScheduled stores the absolute deadline instead. Preserve the
             // intended propagation delay, including when queue processing is late.
             AudioClip clip = source.clip;
-            if (Plugin.Enabled.Value && Plugin.AbsoluteStarts.Value && !AudioListener.pause &&
+            if (Plugin.Enabled.Value && !AudioListener.pause &&
                 !source.loop && clip != null && clip.loadState == AudioDataLoadState.Loaded &&
                 clip.loadType != AudioClipLoadType.Streaming)
             {
@@ -252,7 +273,7 @@ namespace WiresAcoustics
             s_templates.SetActive(false);
 
             // Include timed local effects (bird calls, footsteps) as well as networked effects.
-            // No new graph is activated until the first actual sound plays.
+            // Death-only dormant graphs can be prepared after eligibility is established.
             var candidates = new HashSet<GameObject>(scene.m_prefabs);
             if (s_localDestroySite)
                 foreach (var life in Resources.FindObjectsOfTypeAll<TimedDestruction>())
@@ -262,6 +283,28 @@ namespace WiresAcoustics
             {
                 if (prefab == null || ByPrefab.ContainsKey(prefab) || !Eligible(prefab, out var sources)) continue;
                 CreatePool(prefab, sources);
+            }
+            WarmDeathGraphs(scene);
+        }
+
+        // Death effects are known from the actual Character prefabs, not
+        // inferred from names. Only shells already approved by Eligible()
+        // are considered; no whole creature or visual effect is spawned.
+        private static void WarmDeathGraphs(ZNetScene scene)
+        {
+            var warmed = new HashSet<GameObject>();
+            foreach (var prefab in scene.m_prefabs)
+            {
+                if (prefab == null || !prefab.TryGetComponent<Character>(out var ch) ||
+                    ch.m_deathEffects?.m_effectPrefabs == null) continue;
+                foreach (var effect in ch.m_deathEffects.m_effectPrefabs)
+                {
+                    if (effect == null || !effect.m_enabled || effect.m_prefab == null ||
+                        !ByPrefab.TryGetValue(effect.m_prefab, out var shell) ||
+                        !warmed.Add(shell)) continue;
+                    foreach (var owner in shell.GetComponentsInChildren<PooledSoundOwner>(true))
+                        Pools[owner.PoolId].WarmSilent();
+                }
             }
         }
 
@@ -389,13 +432,15 @@ namespace WiresAcoustics
 
         internal static void Clear()
         {
-            foreach (var pool in Pools)
+            for (int i = s_firstOpenPool; i < Pools.Count; i++)
             {
+                var pool = Pools[i];
                 pool.Closed = true;
                 foreach (var relay in pool.Idle)
                     if (relay != null) Object.Destroy(relay.gameObject);
                 pool.Idle.Clear();
             }
+            s_firstOpenPool = Pools.Count;
             if (s_templates != null) Object.Destroy(s_templates);
             s_templates = null;
             ByPrefab.Clear();

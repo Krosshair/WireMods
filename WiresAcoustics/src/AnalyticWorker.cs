@@ -59,7 +59,7 @@ namespace WiresAcoustics
                 f.AnalyticPoseValid = false;
                 return;
             }
-            SourceVolume.Projection projection = SourceVolume.Project(f, listener, source);
+            SourceVolume.CenterRadius(f, source, out Vector3 center, out float radius);
             if (s_count == s_inputs.Length)
             {
                 int n = s_inputs.Length * 2;
@@ -74,7 +74,7 @@ namespace WiresAcoustics
                     Inverted = t.worldToLocalMatrix, Rotation = t.rotation, Center = wall.center },
                 Size = wall.size,
                 Scale = t.lossyScale, Listener = listener,
-                Source = projection.Center, Radius = projection.Radius,
+                Source = center, Radius = radius,
                 WallLow = f.AnalyticLow, WallMid = f.AnalyticMid,
                 Strength = strength
             };

@@ -21,7 +21,7 @@ namespace WiresAcoustics
             string name = e.stringParameter;
             if (!string.IsNullOrEmpty(name)) joint = Find(__instance.transform, name);
             if (joint == null) joint = __instance.m_effectRoot ? __instance.m_effectRoot : __instance.transform;
-            GameObject go = Object.Instantiate(prefab, joint.position, joint.rotation);
+            GameObject go = EmitterPool.Spawn(prefab, joint.position, joint.rotation);
             if (!Follow.Moves(__instance.transform)) return false;
             // no joint named: Valheim makes the sound at the creature's feet; a voice (a roar, a bite,
             // a breath, by the sound's own name) comes from its head

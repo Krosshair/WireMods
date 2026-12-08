@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net472</TargetFramework>
-    <Version>0.10.0</Version>
+    <Version>0.10.1</Version>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <AssemblyName>WiresAcoustics</AssemblyName>
@@ -33,8 +33,55 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="ku100.bin" LogicalName="ku100.bin" />
-    <EmbeddedResource Include="hdr_envelopes.bin" LogicalName="hdr_envelopes.bin" />
-    <EmbeddedResource Include="WireNativeBinding.dll" LogicalName="WireNativeBinding.dll" />
-    <EmbeddedResource Include="wireacoustics.bundle" LogicalName="wireacoustics.bundle" Condition="Exists('wireacoustics.bundle')" />
+    <PackResource Include="hdr_envelopes.bin;WireNativeBinding.dll" />
+    <PackResource Include="wireacoustics.bundle" Condition="Exists('wireacoustics.bundle')" />
   </ItemGroup>
+  <!-- Build from the original resources on every machine. No stale checked-in
+       compressed copies, additional tools, or native executable packing. -->
+  <UsingTask TaskName="PackExactResources" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Files ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <Folder ParameterType="System.String" Required="true" />
+      <Packed ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.IO.Compression" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.Linq" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        Directory.CreateDirectory(Folder);
+        var result = new List<Microsoft.Build.Framework.ITaskItem>();
+        foreach (var item in Files)
+        {
+            string source = item.GetMetadata("FullPath");
+            string name = Path.GetFileName(source) + ".deflate";
+            string path = Path.Combine(Folder, name);
+            byte[] original = File.ReadAllBytes(source);
+            byte[] encoded;
+            using (var output = new MemoryStream())
+            {
+                using (var writer = new BinaryWriter(output, System.Text.Encoding.UTF8, true))
+                    writer.Write(original.Length);
+                using (var deflate = new DeflateStream(output, CompressionLevel.Optimal, true))
+                    deflate.Write(original, 0, original.Length);
+                encoded = output.ToArray();
+            }
+            if (!File.Exists(path) || !File.ReadAllBytes(path).SequenceEqual(encoded))
+                File.WriteAllBytes(path, encoded);
+            var resource = new Microsoft.Build.Utilities.TaskItem(path);
+            resource.SetMetadata("LogicalName", name);
+            resource.SetMetadata("WithCulture", "false");
+            result.Add(resource);
+        }
+        Packed = result.ToArray();
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="PackEmbeddedAcousticsResources" BeforeTargets="AssignTargetPaths">
+    <PackExactResources Files="@(PackResource)" Folder="$(IntermediateOutputPath)packed">
+      <Output TaskParameter="Packed" ItemName="EmbeddedResource" />
+    </PackExactResources>
+  </Target>
 </Project>

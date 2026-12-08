@@ -48,7 +48,7 @@ static void weights(float f,const float* table,__m128& a,__m128& b){
  b=_mm_add_ps(b,_mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(w+12),b),t));
 }
 static inline float sumDelay(__m128 v){float x[4];_mm_storeu_ps(x,v);return ((x[0]+x[1])+x[2])+x[3];}
-static void delay(const float* x,float* o,int n,float from,float to,const float* table){
+static void delayScalar(const float* x,float* o,int n,float from,float to,const float* table){
  __m128 a,b;
  if(from==to){int whole=(int)from;if(from==whole){cp(x-3-whole,o,n);return;}
  const float* q=x-3-whole-1;weights(1.f-(from-whole),table,a,b);
@@ -65,11 +65,35 @@ static bool supportsAvx2(){
  __cpuidex(r,7,0);return (r[1]&(1<<5))!=0;
 }
 static const bool s_avx2=supportsAvx2();
+extern void WireFirContiguous(const float*,float*,const float*,int,int);
+extern void WireDelayMoving(const float*,float*,int,float,float,const float*);
+static void delay(const float* x,float* o,int n,float from,float to,const float* table){
+ if(s_avx2&&n>=8&&from==to&&std::isfinite(from)&&from!=(int)from){
+  int whole=(int)from,end=n&~7;
+  __m128 a,b;weights(1.f-(from-whole),table,a,b);
+  float h[16];_mm_storeu_ps(h+8,a);_mm_storeu_ps(h+12,b);
+  WireFirContiguous(x-3-whole-1-3,o,h,end,2);
+  if(end<n)delayScalar(x+end,o+end,n-end,from,to,table);
+  return;
+ }
+ // At most one 1/128-sample table interval per 8 outputs. Larger
+ // changes cost more in the vector kernel and keep the scalar path.
+ if(s_avx2&&n>=8&&from!=to&&std::isfinite(from)&&std::isfinite(to)&&
+    std::abs(to-from)<=n*(1.f/1024.f)){
+  WireDelayMoving(x,o,n,from,to,table);return;
+ }
+ delayScalar(x,o,n,from,to,table);
+}
+static std::vector<float> clearedStorage(std::vector<float>&& data,size_t n){
+ data.resize(n);std::fill(data.begin(),data.end(),0.f);return std::move(data);
+}
 struct Ear {
  int N,past,maxFrames; bool initialized=false;int tableId=0;
  float dL=0,dR=0,dtL=0,dtR=0,x=0,y=0,z=0,amount=-1;
  std::vector<float> state,scratch;
  Ear(int n,int p,int f):N(n),past(p),maxFrames(f),state(4*n+p+2*(n-1)+3),scratch(p+f+2*(n-1+f)+2*n){}
+ Ear(int n,int p,int f,std::vector<float>&& st,std::vector<float>&& sc):N(n),past(p),maxFrames(f),
+  state(clearedStorage(std::move(st),4*n+p+2*(n-1)+3)),scratch(clearedStorage(std::move(sc),p+f+2*(n-1+f)+2*n)){}
  bool run(const float* mono,const float* side,float* data,int n,float X,float Y,float Z,float Amount,bool start,int id,const float* targetL,const float* targetR,float delayL,float delayR,const float* sinc){
   if(n<=0||n>maxFrames||!mono||!data||!targetL||!targetR||!sinc||delayL<0||delayR<0||delayL>past-12||delayR>past-12)return false;
   if(!initialized||tableId!=id){start=true;initialized=true;tableId=id;}
@@ -122,6 +146,8 @@ struct Dsp {
  int glideFrames=0,glideRate=0;
  std::vector<float> scratch;
  Dsp(int n,int p,int f):maxN(n),maxPast(p),maxFrames(f),ear(n,p,f),scratch(2*f){}
+ Dsp(int n,int p,int f,std::vector<float>&& st,std::vector<float>&& es,std::vector<float>&& ds):
+  maxN(n),maxPast(p),maxFrames(f),ear(n,p,f,std::move(st),std::move(es)),scratch(clearedStorage(std::move(ds),2*f)){}
  float Glide(int n,int rate){if(glideFrames!=n||glideRate!=rate){glideFrames=n;glideRate=rate;glide=1.f-expf64(-n/(.15f*rate));}return glide;}
  bool AirFilter(const Params& p,float g,bool restart){
   airDist=restart||airDist<0?p.airDist:airDist+(p.airDist-airDist)*g;
@@ -156,7 +182,11 @@ struct Dsp {
   // The ear workspace is not live until the subsequent Ear::run.
   float* b=ear.scratch.data();cp(history,b,15);for(int i=0;i<n;i++)b[15+i]=x[i*stride];
   __m128 r0=_mm_loadu_ps(r),r1=_mm_loadu_ps(r+4),r2=_mm_loadu_ps(r+8),r3=_mm_loadu_ps(r+12);
-  for(int i=0;i<n;i++){
+  int i=0;
+  if(s_avx2&&stride==1&&n>=8){
+   i=n&~7;WireFirContiguous(b+(16-4*std::max(1,std::min(4,groups))),x,r,i,groups);
+  }
+  for(;i<n;i++){
    const float* p=b+i;__m128 a;
    if(groups<=1)a=_mm_mul_ps(r3,_mm_loadu_ps(p+12));
    else if(groups==2)a=_mm_add_ps(_mm_mul_ps(r2,_mm_loadu_ps(p+8)),_mm_mul_ps(r3,_mm_loadu_ps(p+12)));

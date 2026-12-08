@@ -299,10 +299,10 @@ namespace WiresAcoustics
 
         // A completed worker batch can be consumed in the submitting frame.
         // Use the physical elapsed time for travel, not the quantized frame clock.
-        // The legacy path is intentionally unchanged for A/B testing.
+        // Paused audio uses the game clock.
         private static float Waited(in Req r, float now)
         {
-            if (!Plugin.ImmediateStarts.Value || r.AskedTicks == 0L || AudioListener.pause)
+            if (r.AskedTicks == 0L || AudioListener.pause)
                 return now - r.Asked;
             return (float)((System.Diagnostics.Stopwatch.GetTimestamp() - r.AskedTicks) /
                 (double)System.Diagnostics.Stopwatch.Frequency);
@@ -436,6 +436,7 @@ namespace WiresAcoustics
             }
             if (live < Queue.Count) Queue.RemoveRange(live, Queue.Count - live);
             if (live == 0) return;
+            long buildCost = Cost.Start();
             int n = live, c = 0;
             EnsureRayEntries(n);
             DirectCommands.Clear();
@@ -472,9 +473,7 @@ namespace WiresAcoustics
                     if (r.VolumeN > 0)
                     {
                         var p = e.Projection;
-                        var key = (r.Eye, p.Center, p.Box ? p.AxisX : p.Right,
-                            p.Box ? p.AxisY : p.Up, p.Box ? p.AxisZ : p.Forward,
-                            p.Box ? 0f : p.Radius, r.VolumeN);
+                        var key = SourceVolume.Key(r.Eye, in p, r.VolumeN);
                         if (VolumeCommands.TryGetValue(key, out var previous))
                         {
                             r.VolumeFirst = previous.First;
@@ -505,12 +504,13 @@ namespace WiresAcoustics
             else for (int i = 0; i < n; i++) build.Execute(i);
             s_flightCount = n;
             Queue.Clear();
+            Cost.Add(ref Cost.RayBuild, buildCost);
             RayJobs.Submit(commands, hits, 4, MaxHits, prepared);
             s_pending = true;
             // RayJobs.Submit already completed every dependency and physics ray.
             // No second frame fence is needed. Retry/air-placement requests still
             // enter Queue and will be scheduled by the next normal update.
-            if (Plugin.ImmediateStarts.Value) Step();
+            Step();
         }
 
         private static void EnsureRayEntries(int n)

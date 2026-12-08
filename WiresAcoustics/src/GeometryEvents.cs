@@ -61,6 +61,23 @@ namespace WiresAcoustics
         private static readonly List<ZDO> AreaObjects = new List<ZDO>();
         private static readonly System.Func<ZNetScene, ZDO, bool> PrefabValid =
             HarmonyLib.AccessTools.MethodDelegate<System.Func<ZNetScene, ZDO, bool>>(HarmonyLib.AccessTools.Method(typeof(ZNetScene), "IsPrefabZDOValid"));
+        private static bool Patched(System.Reflection.MethodBase method)
+        {
+            if (method == null) return true;
+            var info = Harmony.GetPatchInfo(method);
+            return info != null && info.Owners.Count != 0;
+        }
+        // Evaluate at use, after other mods have installed their patches.
+        private static readonly System.Reflection.MethodInfo ValidMethod =
+            AccessTools.Method(typeof(ZNetScene), "IsPrefabZDOValid");
+        private static readonly System.Reflection.MethodInfo PrefabMethod =
+            AccessTools.Method(typeof(ZNetScene), "GetPrefab", new[] { typeof(int) });
+        private static readonly System.Reflection.MethodInfo InstanceMethod =
+            AccessTools.Method(typeof(ZNetScene), "FindInstance", new[] { typeof(ZDO) });
+        private static readonly System.Reflection.MethodInfo HashMethod =
+            AccessTools.Method(typeof(ZDO), "GetPrefab", System.Type.EmptyTypes);
+        private static bool PatchedPrefabLookup => Patched(ValidMethod) || Patched(PrefabMethod) || Patched(HashMethod);
+        private static bool PatchedInstanceLookup => Patched(InstanceMethod);
         internal static bool AreaReady(Vector3 point)
         {
             ZNetScene scene = ZNetScene.instance;
@@ -70,8 +87,12 @@ namespace WiresAcoustics
             AreaObjects.Clear();
             ZDOMan.instance.FindSectorObjects(zone, new SimulationDistance(1, 0), AreaObjects);
             bool ready = true;
+            bool pureLookups = !PatchedPrefabLookup && !PatchedInstanceLookup;
             foreach (ZDO zdo in AreaObjects)
-                if (PrefabValid(scene, zdo) && scene.FindInstance(zdo) == null) { ready = false; break; }
+                if (pureLookups
+                    ? scene.FindInstance(zdo) == null && PrefabValid(scene, zdo)
+                    : PrefabValid(scene, zdo) && scene.FindInstance(zdo) == null)
+                { ready = false; break; }
             AreaObjects.Clear();
             return ready;
         }

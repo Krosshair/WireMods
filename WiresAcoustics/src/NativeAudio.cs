@@ -163,6 +163,10 @@ namespace WiresAcoustics
         internal static extern void WireObservedFormat(out int channels,out int length);
         [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
         private static extern void WireCollect();
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WireReserveVoiceStorage(int taps,int past,int frames,int count);
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WireTrimVoiceStorage();
 
         private static string Hash(byte[] bytes)
         {
@@ -189,12 +193,8 @@ namespace WiresAcoustics
             using(var input=File.OpenRead(path))
                 if (BitConverter.ToString(sha.ComputeHash(input)).Replace("-","")!=EngineHash) return false;
 
-            byte[] binary;
-            using(var input=typeof(NativeAudio).Assembly.GetManifestResourceStream(Library))
-            {
-                if(input==null)return false;
-                using(var reader=new BinaryReader(input)) { binary=reader.ReadBytes(checked((int)input.Length)); if(binary.Length!=input.Length)return false; }
-            }
+            byte[] binary=PackedResources.Read(Library);
+            if(binary==null)return false;
             string hash=Hash(binary);
             string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"WireMods","Native",hash);
             Directory.CreateDirectory(folder);
@@ -230,6 +230,8 @@ namespace WiresAcoustics
                 if(WireInstallDescriptorHook(offset)!=1)return;
                 hooked=true;Available=true;HdrProfiles.Load();
                 if(!Ears.SyncNative())throw new InvalidOperationException("Native HRTF table");
+                Ears initial=Ears.Current;
+                if(initial!=null)WireReserveVoiceStorage(initial.N,initial.Past,s_frames,AudioSettings.GetConfiguration().numRealVoices);
                 AcousticFilter.SyncNativeFormat();
                 SetEnabled(Plugin.Enabled.Value);
                 s_mixHook=WireInstallMixHook()==1;SetMixEnabled(Plugin.DynamicMix.Value);
@@ -299,7 +301,7 @@ namespace WiresAcoustics
         internal static void Shutdown()
         {
             if(!Available)return;
-            SaveTrace(true);Available=false;WireSetEnabled(0);if(s_flushHook)WireRestoreFlushTrace();if(s_traceHook)WireRestoreCompressorHook();if(s_mixHook)WireRestoreMixHook();WireRestoreDescriptorHook();WireCollect();
+            SaveTrace(true);Available=false;WireSetEnabled(0);if(s_flushHook)WireRestoreFlushTrace();if(s_traceHook)WireRestoreCompressorHook();if(s_mixHook)WireRestoreMixHook();WireRestoreDescriptorHook();WireTrimVoiceStorage();
         }
 
         internal sealed class Voice

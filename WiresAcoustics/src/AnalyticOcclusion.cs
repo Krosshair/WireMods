@@ -170,8 +170,8 @@ namespace WiresAcoustics
                 f.AnalyticWall = null;
                 return false;
             }
-            SourceVolume.Projection p = SourceVolume.Project(f, listener, source);
-            if (!BoxCoverage(f.AnalyticWall,listener,p.Center,p.Radius,
+            SourceVolume.CenterRadius(f, source, out Vector3 center, out float radius);
+            if (!BoxCoverage(f.AnalyticWall,listener,center,radius,
                              out covered, out float clearance,
                              out float d1, out float d2,
                              out Vector3 edge)) return false;

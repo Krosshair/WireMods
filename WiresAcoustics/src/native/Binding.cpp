@@ -105,6 +105,9 @@ struct Inputs {
 };
 enum { Prime=32 };
 struct InputSlot {Inputs p{};uint64_t snap=0,prime=0;};
+struct VoiceStorage {
+ std::vector<float> state,earScratch,dspScratch,left,right;
+};
 struct BoundVoice {
  Dsp dsp;
  InputSlot slots[3];
@@ -121,6 +124,12 @@ struct BoundVoice {
  std::atomic<NativeMeter*> meter{nullptr};
  ~BoundVoice(){delete meter.load();}
  BoundVoice(int n,int past,int frames):dsp(n,past,frames),left(n),right(n){}
+ BoundVoice(int n,int past,int frames,VoiceStorage&& s):
+  dsp(n,past,frames,std::move(s.state),std::move(s.earScratch),std::move(s.dspScratch)),
+  left(clearedStorage(std::move(s.left),n)),right(clearedStorage(std::move(s.right),n)){}
+ VoiceStorage takeStorage(){
+  return {std::move(dsp.ear.state),std::move(dsp.ear.scratch),std::move(dsp.scratch),std::move(left),std::move(right)};
+ }
  bool publish(const Inputs& p){
   auto& slot=slots[back];slot.p=p;
   if(p.flags&Snap)++snapGen;if(p.flags&Prime)++primeGen;
@@ -207,12 +216,20 @@ struct Entry {
  void* owner;int id;uint64_t token=0;std::atomic<bool> dispatchEnabled{false};std::atomic<int> sourceId{0};std::atomic<bool> hdrRoute{false};std::atomic<uint64_t> hdrMeta{0x3f800000u};
  BoundVoice voice;
  Entry(void* owner,int id,int n,int past,int frames):owner(owner),id(id),voice(n,past,frames){}
+ Entry(void* owner,int id,int n,int past,int frames,VoiceStorage&& s):owner(owner),id(id),voice(n,past,frames,std::move(s)){}
 };
 using Bucket=std::vector<Entry*>;
 constexpr size_t BucketCount=1024;
 static std::array<std::atomic<Bucket*>,BucketCount> g_buckets{};
 static std::vector<Bucket*> g_retiredBuckets;
+static std::array<std::unique_ptr<Bucket>,64> g_bucketStorage;
+static size_t g_bucketStorageCount=0;
 static std::vector<Entry*> g_retiredEntries;
+// A reserve for the existing 32-real-voice budget, not a playback cap.
+// Only detached arrays are cached. Owners, history, and tokens are never reused.
+static std::array<VoiceStorage,32> g_voiceStorage;
+static size_t g_voiceStorageCount=0;
+static bool g_keepVoiceStorage=true;
 static uint64_t g_nextEntry=0;
 static std::atomic<unsigned> g_registered{0};
 static std::atomic<bool> g_enabled{true};
@@ -232,13 +249,51 @@ template<class T> static void drain(std::vector<T*>& retired){
 template<class T> static void reserveOne(std::vector<T>& list){
  if(list.size()==list.capacity())list.reserve(std::max(size_t(1),list.capacity()*2));
 }
+static std::unique_ptr<Bucket> takeBucket(size_t size){
+ std::unique_ptr<Bucket> next=g_bucketStorageCount?
+  std::move(g_bucketStorage[--g_bucketStorageCount]):std::make_unique<Bucket>();
+ next->reserve(size);return next;
+}
 static void collect(){
  // Writers hold g_writer. Readers announce before loading any published
  // pointer, and the exchange and zero check use the same total ordering.
  if(g_readers.load(std::memory_order_seq_cst)!=0)return;
- drain(g_retiredBuckets);drain(g_retiredEntries);drain(g_retiredEars);drain(g_retiredAir);
+ for(auto b:g_retiredBuckets){
+  if(g_keepVoiceStorage&&g_bucketStorageCount<g_bucketStorage.size()&&b->capacity()<=64){
+   b->clear();g_bucketStorage[g_bucketStorageCount++].reset(b);
+  }else delete b;
+ }
+ g_retiredBuckets.clear();
+ for(auto e:g_retiredEntries){
+  if(g_keepVoiceStorage&&g_voiceStorageCount<g_voiceStorage.size())
+   g_voiceStorage[g_voiceStorageCount++]=e->voice.takeStorage();
+  delete e;
+ }
+ g_retiredEntries.clear();
+ drain(g_retiredEars);drain(g_retiredAir);
 }
 EXPORT void WireCollect(){std::unique_lock<std::mutex> l(g_writer,std::try_to_lock);if(l.owns_lock())collect();}
+EXPORT void WireReserveVoiceStorage(int n,int past,int frames,int count){
+ if(n<8||n%8||past<15||frames<1||count<=0)return;
+ try{
+  std::lock_guard<std::mutex> l(g_writer);
+  g_keepVoiceStorage=true;
+  const size_t wanted=std::min((size_t)count,g_voiceStorage.size());
+  while(g_voiceStorageCount<wanted){
+   BoundVoice voice(n,past,frames);
+   g_voiceStorage[g_voiceStorageCount++]=voice.takeStorage();
+  }
+ }catch(...){/* Optional reserve. Ordinary allocation remains available. */}
+}
+EXPORT void WireTrimVoiceStorage(){
+ std::lock_guard<std::mutex> l(g_writer);
+ g_keepVoiceStorage=false;
+ for(size_t i=0;i<g_bucketStorageCount;i++)g_bucketStorage[i].reset();
+ g_bucketStorageCount=0;
+ for(size_t i=0;i<g_voiceStorageCount;i++)g_voiceStorage[i]=VoiceStorage{};
+ g_voiceStorageCount=0;
+ collect();
+}
 EXPORT Entry* WireBindOwner(void* owner,int id,int n,int past,int frames,const Inputs* p){
  if(!owner||!p||n<8||n%8||past<15||frames<1)return nullptr;
  try{
@@ -246,8 +301,14 @@ EXPORT Entry* WireBindOwner(void* owner,int id,int n,int past,int frames,const I
   auto& slot=g_buckets[index(owner)];Bucket* old=slot.load(std::memory_order_seq_cst);
   // No replacement of live registrations. Pooled ownership must detach first.
   if(old)for(auto e:*old)if(e->owner==owner)return nullptr;
-  std::unique_ptr<Entry> e(new Entry(owner,id,n,past,frames));e->token=++g_nextEntry;e->voice.publish(*p);
-  std::unique_ptr<Bucket> next(new Bucket);next->reserve(old?old->size()+1:1);
+  // Collect only after the old-pointer readers have left; never move arrays
+  // out of a live or concurrently read voice.
+  collect();
+  std::unique_ptr<Entry> e(g_voiceStorageCount?
+   new Entry(owner,id,n,past,frames,std::move(g_voiceStorage[--g_voiceStorageCount])):
+   new Entry(owner,id,n,past,frames));
+  e->token=++g_nextEntry;e->voice.publish(*p);
+  auto next=takeBucket(old?old->size()+1:1);
   if(old)next->insert(next->end(),old->begin(),old->end());next->push_back(e.get());
   if(old)g_retiredBuckets.push_back(old);
   slot.store(next.release(),std::memory_order_seq_cst);
@@ -263,7 +324,7 @@ EXPORT int WireUnbindOwner(void* owner,int id,Entry* handle){
   handle->dispatchEnabled.store(false,std::memory_order_release);
   std::unique_ptr<Bucket> next;
   if(old->size()>1){
-   next.reset(new Bucket);next->reserve(old->size()-1);
+   next=takeBucket(old->size()-1);
    for(auto e:*old)if(e!=handle)next->push_back(e);
   }
   reserveOne(g_retiredBuckets);reserveOne(g_retiredEntries);
