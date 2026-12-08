@@ -26,6 +26,7 @@ namespace WiresAI
         }
         private static readonly ConditionalWeakTable<MonsterAI, ChainState> ChainStates = new ConditionalWeakTable<MonsterAI, ChainState>();
         private static int _stepping;
+        [System.ThreadStatic] private static BaseAI s_stepMove;
 
         private static readonly AccessTools.FieldRef<Humanoid, float> SinceLastAttack =
             AccessTools.FieldRefAccess<Humanoid, float>("m_timeSinceLastAttack");
@@ -79,25 +80,74 @@ namespace WiresAI
             }
         }
 
+        private static bool FinishSwing(Attack attack, out Humanoid h, out MonsterAI ai, out ChainState s)
+        {
+            h = null; ai = null; s = null;
+            if (AttackDone(attack)) return false;
+            h = AttackBy(attack);
+            if (h == null || h.IsPlayer() || !(h.GetBaseAI() is MonsterAI owner) ||
+                !ChainStates.TryGetValue(owner, out s) || !s.Swinging) return false;
+            ai = owner;
+            s.Swinging = false;
+            Instance?.LearnSwing(ai, h, s);
+            return true;
+        }
+
+        // Stop is also called from UnequipItem and StartAttack. Those callers
+        // are already changing equipment or replacing the attack, so never
+        // start another chain or equip anything from inside their Stop call.
         [HarmonyPatch(typeof(Attack), nameof(Attack.Stop))]
         private static class ChainSwingDone
         {
             private static void Prefix(Attack __instance)
             {
-                if (AttackDone(__instance)) return;
-                Humanoid h = AttackBy(__instance);
-                if (h == null || h.IsPlayer() || !(h.GetBaseAI() is MonsterAI ai) ||
-                    !ChainStates.TryGetValue(ai, out ChainState s) || !s.Swinging) return;
-                s.Swinging = false;
-                Instance?.SwingDone(ai, h, s);
+                if (FinishSwing(__instance, out _, out MonsterAI ai, out ChainState s))
+                {
+                    s.Left = -1;
+                    EndStep(ai);
+                }
             }
         }
 
-        private void SwingDone(MonsterAI ai, Humanoid h, ChainState s)
+        // Only the Stop call in Attack.Update is a normal end of a swing.
+        // Perform Valheim's cleanup before choosing/equipping the next attack.
+        [HarmonyPatch(typeof(Attack), nameof(Attack.Update))]
+        private static class ChainUpdateDone
+        {
+            private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+            {
+                var code = new List<CodeInstruction>(instructions);
+                var stop = AccessTools.Method(typeof(Attack), nameof(Attack.Stop));
+                int at = -1;
+                for (int i = 0; i < code.Count; i++)
+                {
+                    if (!code[i].Calls(stop)) continue;
+                    if (at >= 0) return code;
+                    at = i;
+                }
+                if (at >= 0)
+                {
+                    code[at].opcode = System.Reflection.Emit.OpCodes.Call;
+                    code[at].operand = AccessTools.Method(typeof(ChainUpdateDone), nameof(StopThenChain));
+                }
+                return code;
+            }
+
+            private static void StopThenChain(Attack attack)
+            {
+                bool ended = FinishSwing(attack, out Humanoid h, out MonsterAI ai, out ChainState s);
+                // Swinging is already false, so the Stop prefix will not learn
+                // twice or mistake this for an externally interrupted swing.
+                attack.Stop();
+                if (ended && h != null && !h.IsDead() && h.GetHealth() > 0f && !s.Swinging)
+                    Instance?.ContinueChain(ai, h, s);
+            }
+        }
+
+        private void LearnSwing(MonsterAI ai, Humanoid h, ChainState s)
         {
             if (!Active || !Brains.TryGetValue(ai, out Behavior b) || b.View == null || !b.View.IsOwner() ||
                 !Phys.TryGetValue(h, out Physical ph) || ph.Individual == null) return;
-            Individual p = ph.Individual;
             ItemDrop.ItemData done = s.Swing;
             if (done != null && Melee(done))
             {
@@ -105,7 +155,14 @@ namespace WiresAI
                 Learn(s, name, s.Landed, 1f);
                 ShareLesson(ai, b, name, s.Landed);
             }
-            Chain(ai, b, p, h, s, done);
+        }
+
+        private void ContinueChain(MonsterAI ai, Humanoid h, ChainState s)
+        {
+            if (!Active || ai == null || !Brains.TryGetValue(ai, out Behavior b) || b.View == null ||
+                !b.View.IsValid() || !b.View.IsOwner() ||
+                !Phys.TryGetValue(h, out Physical ph) || ph.Individual == null) return;
+            Chain(ai, b, ph.Individual, h, s, s.Swing);
         }
 
         // Smart ones of the same kind nearby see it hit or miss, and take half the lesson.
@@ -217,6 +274,9 @@ namespace WiresAI
         {
             private static bool Prefix(BaseAI __instance)
             {
+                // MoveTowards calls StopMoving when a non-smooth mover is not
+                // facing its step yet. Let that inner call stop it normally.
+                if (ReferenceEquals(s_stepMove, __instance)) return true;
                 if (!(__instance is MonsterAI ai) || !Brains.TryGetValue(ai, out Behavior b)) return true;
                 float now = Time.time;
                 if (now - b.LastStop > Tune.Arrived) Arrived(ai, b);
@@ -225,7 +285,10 @@ namespace WiresAI
                 if (_stepping <= 0 || !ChainStates.TryGetValue(ai, out ChainState s) || !s.Stepping) return true;
                 if (Time.time < s.StepUntil && !ai.GetComponent<Character>().IsDead())
                 {
-                    ai.MoveTowards(s.StepDir, s.StepRun);
+                    BaseAI previous = s_stepMove;
+                    s_stepMove = ai;
+                    try { ai.MoveTowards(s.StepDir, s.StepRun); }
+                    finally { s_stepMove = previous; }
                     return false;
                 }
                 s.Stepping = false;

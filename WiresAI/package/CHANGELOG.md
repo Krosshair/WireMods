@@ -1,3 +1,7 @@
+## 0.3.5
+- Fixed: a crash when Abominations and other creatures tried to step sideways or backwards between attacks.
+- Fixed: switching weapons during attack chains could leave creatures with inconsistent attack and equipment states.
+
 ## 0.3.4
 - Fixed: bears and other creatures that keep away from fire could stand still, neither moving nor attacking, when you held a torch within their reach.
 - Fixed: creatures could start an early swing facing away from you and spin round in the middle of it, trolls most visibly. They now swing early only when already facing you, so they do it less often when coming in at an angle.
