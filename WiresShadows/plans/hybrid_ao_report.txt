@@ -1,0 +1,41 @@
+drawn: MeshRenderer Custom/Creature q2000 x11
+drawn: MeshRenderer Custom/Piece q2000 x1939
+drawn: MeshRenderer Custom/Rug q2200 x47
+drawn: MeshRenderer Custom/Rug q2201 x9
+drawn: MeshRenderer Custom/StaticRock q2000 x27
+drawn: MeshRenderer Custom/Vegetation q2000 x24
+drawn: MeshRenderer Standard TwoSided q2450 x3
+traced bench
+traced feast
+traced room
+traced yard
+traced rack
+traced corner
+traced meadow
+traced forest
+levels of ray traced: 0-.2  .2-.4  .4-.6  .6-.8  .8-1
+ray traced itself      0,13  0,31  0,51  0,71  0,92
+hybrid prototype: structures use the bitmask, foliage keeps Valheim's
+---- bitmask at full size, exponent 2,60 (mean on structures matched to Valheim's 0,722)
+bench   mean: ray traced 0,684 valheim 0,647 bitmask 0,662 | distance from ray traced: valheim 0,220 bitmask 0,127
+feast   mean: ray traced 0,741 valheim 0,724 bitmask 0,699 | distance from ray traced: valheim 0,213 bitmask 0,155
+room    mean: ray traced 0,697 valheim 0,716 bitmask 0,717 | distance from ray traced: valheim 0,203 bitmask 0,147
+yard    mean: ray traced 0,898 valheim 0,755 bitmask 0,751 | distance from ray traced: valheim 0,200 bitmask 0,194
+rack    mean: ray traced 0,843 valheim 0,817 bitmask 0,816 | distance from ray traced: valheim 0,129 bitmask 0,059
+corner  mean: ray traced 0,709 valheim 0,674 bitmask 0,680 | distance from ray traced: valheim 0,225 bitmask 0,142
+structures, all: valheim 0,198 bitmask 0,137 (distance from ray traced)
+by ray traced darkness 0-.2 .2-.4 .4-.6 .6-.8 .8-1:  ray traced 0,12  0,32  0,51  0,71  0,92 | valheim 0,37  0,31  0,42  0,68  0,88 | bitmask 0,35  0,41  0,52  0,69  0,84
+rack: 30,3% of pixels differ by more than .1; lighter 51474 (closer to ray traced by 0,200 each), darker 41661 (closer by 0,067 each)
+yard: 39,5% of pixels differ by more than .1; lighter 51960 (closer to ray traced by 0,181 each), darker 69505 (closer by -0,148 each)
+foliage shots (meadow, forest) are untouched by construction: same values as Valheim's
+---- bitmask at half size, exponent 2,60 (mean on structures matched to Valheim's 0,722)
+bench   mean: ray traced 0,684 valheim 0,647 bitmask 0,660 | distance from ray traced: valheim 0,220 bitmask 0,126
+feast   mean: ray traced 0,741 valheim 0,724 bitmask 0,704 | distance from ray traced: valheim 0,213 bitmask 0,153
+room    mean: ray traced 0,697 valheim 0,716 bitmask 0,709 | distance from ray traced: valheim 0,203 bitmask 0,145
+yard    mean: ray traced 0,898 valheim 0,755 bitmask 0,765 | distance from ray traced: valheim 0,200 bitmask 0,174
+rack    mean: ray traced 0,843 valheim 0,817 bitmask 0,815 | distance from ray traced: valheim 0,129 bitmask 0,060
+corner  mean: ray traced 0,709 valheim 0,674 bitmask 0,690 | distance from ray traced: valheim 0,225 bitmask 0,138
+structures, all: valheim 0,198 bitmask 0,133 (distance from ray traced)
+by ray traced darkness 0-.2 .2-.4 .4-.6 .6-.8 .8-1:  ray traced 0,12  0,32  0,51  0,71  0,92 | valheim 0,37  0,31  0,42  0,68  0,88 | bitmask 0,38  0,42  0,52  0,68  0,84
+rack: 30,8% of pixels differ by more than .1; lighter 51805 (closer to ray traced by 0,199 each), darker 42839 (closer by 0,069 each)
+yard: 34,0% of pixels differ by more than .1; lighter 55592 (closer to ray traced by 0,182 each), darker 48787 (closer by -0,129 each)

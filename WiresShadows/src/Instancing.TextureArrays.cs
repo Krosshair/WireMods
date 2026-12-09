@@ -13,7 +13,7 @@ namespace WiresShadows
         private static readonly string[] ArrayTextureNames =
         {
             "_MainTex", "_BumpMap", "_MetallicTex", "_NoiseTex", "_EmissionMap",
-            "_MetalTex", "_GlossMap", "_MossTex", "_EmissiveTex"
+            "_MetalTex", "_GlossMap", "_MossTex", "_EmissiveTex", "_MetallicGlossMap"
         };
         private static readonly Dictionary<string,int> s_arrayTextureIds = MakeArrayTextureIds();
         private static Dictionary<string,int> MakeArrayTextureIds()

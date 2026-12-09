@@ -1,3 +1,11 @@
+## 0.8.2
+
+* Changed: the Shadows setting "Performance" is now "Limited (not recommended)". It only saves fps with many creatures in your lights' reach, and saves video memory. A config set to Performance falls back to All.
+* Removed: the "Full benchmark" setting. The Benchmark setting (mod on against off, about 15 seconds) stays.
+* Added: placed food, mead and feasts are drawn with GPU instancing and indirect rendering too.
+* Added: rugs and carpets, doors, gates, hatches and drawbridges (also while they swing), fire pits, braziers, cloth hanging doors and garlands are drawn with GPU instancing and indirect rendering too.
+* Added: the charcoal kiln, frost kiln, hot tub and oven bodies are drawn with GPU instancing like the smelter (oven doors, water and fire logs are still drawn by Valheim).
+
 ## 0.8.1
 
 * Fixed: 0.8.0 could not be published on Thunderstore and Hexium. The benchmark no longer carries a native helper file, so its GPU time per pass is gone; the Full benchmark still reports frame time and main thread by stage.

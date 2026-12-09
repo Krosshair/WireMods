@@ -1,0 +1,21 @@
+drawn: MeshRenderer Custom/Creature q2000 x11
+drawn: MeshRenderer Custom/Piece q2000 x1939
+drawn: MeshRenderer Custom/Rug q2200 x47
+drawn: MeshRenderer Custom/Rug q2201 x9
+drawn: MeshRenderer Custom/StaticRock q2000 x27
+drawn: MeshRenderer Custom/Vegetation q2000 x24
+drawn: MeshRenderer Standard TwoSided q2450 x3
+traced bench
+traced feast
+traced room
+traced yard
+traced rack
+traced corner
+traced meadow
+traced forest
+levels of ray traced: 0-.2  .2-.4  .4-.6  .6-.8  .8-1
+ray traced itself      0,13  0,31  0,51  0,71  0,92
+gpu NVIDIA GeForce RTX 4090, 3440x1440, 60 draws minus none, best of 8
+run 0: valheim GTAO half size 0,166 ms | bitmask 1x8 half 0,186 ms | bitmask 1x8 full 0,851 ms
+run 1: valheim GTAO half size 0,090 ms | bitmask 1x8 half 0,227 ms | bitmask 1x8 full 0,860 ms
+run 2: valheim GTAO half size 0,112 ms | bitmask 1x8 half 0,188 ms | bitmask 1x8 full 0,864 ms

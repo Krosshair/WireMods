@@ -1,0 +1,929 @@
+fuling_trap	Custom/Piece	
+fuling_turret	Custom/Piece	Turret
+BatteringRam	Custom/Piece+?	Vagon,Smelter
+Cart	?+Custom/Piece	Vagon
+Catapult	Custom/Piece+?	Vagon
+Sled	Custom/Piece+?	Vagon
+BakedPoteitr	?	
+BarleyWine	?	
+BlackSoup	?	
+BloodPudding	?	
+Blueberries	?	
+BoarJerky	?	
+Bread	?	
+Carrot	Custom/Vegetation+?	
+CarrotSoup	?	
+Cloudberry	?	
+CookedAsksvinMeat	Custom/Creature	
+CookedBjornMeat	?	
+CookedBoneMawSerpentMeat	Custom/Creature	
+CookedBugMeat	?	
+CookedChickenMeat	?	
+CookedDeerMeat	?	
+CookedEgg	Custom/Creature	
+CookedHareMeat	?	
+CookedLoxMeat	?	
+CookedMeat	?	
+CookedMooseMeat	Custom/Creature	
+CookedSealBlubber	Custom/Creature	
+CookedVoltureMeat	?	
+CookedWolfMeat	?	
+DeerStew	?	
+Eyescream	?	
+Fiddleheadfern	Custom/Vegetation	
+FierySvinstew	?	
+FishAndBread	?	
+FishCooked	?	
+FishSoup	?	
+FishWraps	?	
+GlowWorm	Custom/Creature	
+HoneyGlazedChicken	?	
+Kale	?	
+KaleChips	?	
+Lingonberry	Custom/Vegetation+?	
+Lingondricka	?	
+LoxPie	?	
+MagicallyStuffedShroom	?	
+MarinatedGreens	Custom/Creature	
+MashedMeat	Custom/Creature	
+MeadBugRepellent	Custom/Creature	
+MeadBzerker	Custom/Creature	
+MeadEitrLingering	?	
+MeadEitrMinor	?	
+MeadFrostResist	?	
+MeadHasty	Custom/Creature	
+MeadHealthLingering	?	
+MeadHealthMajor	?	
+MeadHealthMedium	Custom/Creature	
+MeadHealthMinor	Custom/Creature	
+MeadLightfoot	Custom/Creature	
+MeadPoisonResist	?	
+MeadStaminaLingering	?	
+MeadStaminaMedium	?	
+MeadStaminaMinor	?	
+MeadStrength	Custom/Creature	
+MeadSwimmer	Custom/Creature	
+MeadTamer	Custom/Creature	
+MeadTasty	?	
+MeadTrollPheromones	Custom/Creature	
+MeatballsMashedPoteitr	?	
+MeatPlatter	?	
+MinceMeatSauce	?	
+MisthareSupreme	?	
+MooseKebab	?	
+Mushroom	?	
+MushroomBzerker	?	
+MushroomJotunPuffs	Custom/Vegetation	
+MushroomMagecap	Custom/Vegetation	
+MushroomOmelette	?	
+MushroomSmokePuff	?	
+MushroomYellow	?	
+NeckTailGrilled	?	
+Oat	?	
+OatmealLingonberryJam	?	
+OatMilk	?	
+Onion	?	
+OnionSoup	?	
+OvenPancake	?	
+Pancakes	?	
+PiquantPie	?	
+Poteitr	?	
+Pukeberries	?	
+PulledBear	?	
+QueensJam	?	
+Raspberry	?	
+RoastedCrustPie	?	
+RottenMeat	?	
+RoyalJelly	?	
+Salad	Custom/Creature	
+Sausages	?	
+ScorchingMedley	Custom/Creature	
+SealSoup	?	
+SeekerAspic	?	
+SerpentMeatCooked	Custom/Creature	
+SerpentStew	?	
+ShocklateSmoothie	?	
+SizzlingBerryBroth	?	
+SmokedFish	?	
+SmokedMooseMeat	?	
+SparklingShroomshake	?	
+SpicyMarmalade	?	
+TurnipStew	?	
+VikingCupcake	?	
+Vineberry	?	
+WolfJerky	?	
+WolfMeatSkewer	?	
+YggdrasilPorridge	?	
+loot_chest_stone	Custom/StaticRock	
+loot_chest_wood	Custom/Piece	
+loot_deepNorth_Granary	Custom/Piece	
+loot_deepNorth_TimberHall	Custom/Piece	
+TreasureChest_ashland_stone	Custom/Piece	
+TreasureChest_blackforest	Custom/Piece	
+TreasureChest_charredfortress	Custom/StaticRock	
+TreasureChest_deepnorth_village	Custom/Piece	
+TreasureChest_dvergrtower	Custom/StaticRock+Custom/Piece	
+TreasureChest_dvergrtown	Custom/StaticRock+Custom/Piece	
+TreasureChest_dvergr_loose_stone	Custom/Piece+Custom/LitParticles	
+TreasureChest_fCrypt	Custom/StaticRock	
+TreasureChest_forestcrypt	Custom/StaticRock	
+TreasureChest_forestcrypt_hildir	Custom/StaticRock+Custom/Piece	
+TreasureChest_heath	Custom/Piece	
+TreasureChest_heath_hildir	Custom/Piece	
+TreasureChest_meadows	Custom/Piece	
+TreasureChest_meadows_01	Custom/Piece	
+TreasureChest_meadows_02	Custom/Piece	
+TreasureChest_meadows_buried	Custom/Piece	
+TreasureChest_meadows_combat	Custom/Piece	
+TreasureChest_memorial_buried	Custom/Piece	
+TreasureChest_morkhalla	Custom/Piece	
+TreasureChest_mountaincave	Custom/StaticRock	
+TreasureChest_mountaincave_hildir	Custom/StaticRock+Custom/Piece	
+TreasureChest_mountains	Custom/Piece	
+TreasureChest_plainsfortress_hildir	Custom/StaticRock+Custom/Piece	
+TreasureChest_plains_stone	Custom/StaticRock	
+TreasureChest_sunkencrypt	Custom/StaticRock	
+TreasureChest_swamp	Custom/Piece	
+TreasureChest_trollcave	Custom/StaticRock	
+Honey	?	
+Placeable_HardRock	?	ItemStand,MaterialVariation
+Placeable_Stone	Custom/StaticRock	Pickable
+ArmorStand	Custom/Piece	ArmorStand,Animator,Skinned
+ArmorStand_Female	Custom/Piece	ArmorStand,Animator,Skinned
+ArmorStand_Male	Custom/Piece	ArmorStand,Animator,Skinned
+artisan_ext1	?+Custom/FlowOpaque	Animator,Skinned
+ashwood_arch_big	Valheim/Snow Mesh+Custom/Piece	
+ashwood_arch_bottom	Valheim/Snow Mesh+Custom/Piece	
+ashwood_arch_top	Valheim/Snow Mesh+Custom/Piece	
+ashwood_beam_1m	Valheim/Snow Mesh+Custom/Piece	
+ashwood_beam_2m	Valheim/Snow Mesh+Custom/Piece	
+ashwood_bed	Valheim/Snow Mesh+Custom/Piece	
+ashwood_decowall_2x2	Valheim/Snow Mesh+Custom/Piece	
+ashwood_decowall_divider	Valheim/Snow Mesh+Custom/Piece	
+ashwood_decowall_tree	Valheim/Snow Mesh+Custom/Piece	
+ashwood_deco_floor	Valheim/Snow Mesh+Custom/Piece	
+ashwood_door	Custom/Piece	Door,Animator
+ashwood_floor_1x1	Valheim/Snow Mesh+Custom/Piece	
+ashwood_floor_2x2	Valheim/Snow Mesh+Custom/Piece	
+ashwood_halfwall_1x2	Valheim/Snow Mesh+Custom/Piece	
+ashwood_pole_1m	Valheim/Snow Mesh+Custom/Piece	
+ashwood_pole_2m	Valheim/Snow Mesh+Custom/Piece	
+ashwood_quarterwall_1x1	Valheim/Snow Mesh+Custom/Piece	
+ashwood_stair	Valheim/Snow Mesh+Custom/Piece	
+ashwood_wall_2x2	Valheim/Snow Mesh+Custom/Piece	
+ashwood_wall_arch	Valheim/Snow Mesh+Custom/Piece	
+ashwood_wall_beam_26	Valheim/Snow Mesh+Custom/Piece	
+ashwood_wall_beam_26_alt	Valheim/Snow Mesh+Custom/Piece	
+ashwood_wall_beam_45	Valheim/Snow Mesh+Custom/Piece	
+ashwood_wall_beam_45_alt	Valheim/Snow Mesh+Custom/Piece	
+ashwood_wall_beam_67	Valheim/Snow Mesh+Custom/Piece	
+ashwood_wall_cross_26	Valheim/Snow Mesh+Custom/Piece	
+ashwood_wall_cross_26_alt	Valheim/Snow Mesh+Custom/Piece	
+ashwood_wall_cross_45	Valheim/Snow Mesh+Custom/Piece	
+ashwood_wall_cross_45_alt	Valheim/Snow Mesh+Custom/Piece	
+ashwood_wall_cross_67	Valheim/Snow Mesh+Custom/Piece	
+ashwood_wall_roof_26	Valheim/Snow Mesh+Custom/Piece	
+ashwood_wall_roof_26_upsidedown	Valheim/Snow Mesh+Custom/Piece+?	
+ashwood_wall_roof_45	Valheim/Snow Mesh+Custom/Piece	
+ashwood_wall_roof_45_upsidedown	Valheim/Snow Mesh+Custom/Piece	
+ashwood_wall_roof_67_a	Valheim/Snow Mesh+Custom/Piece	
+ashwood_wall_roof_67_upsidedown	Valheim/Snow Mesh+Custom/Piece	
+bar_ancientmetal_stack	Valheim/Snow Mesh+?	
+bar_blackmetal_stack	Valheim/Snow Mesh+?	
+bar_bronze_stack	Valheim/Snow Mesh+?	
+bar_copper_stack	Valheim/Snow Mesh+?	
+bar_flametal_stack	Valheim/Snow Mesh+Custom/StaticRock	
+bar_gold_stack	Valheim/Snow Mesh+Custom/Piece	
+bar_iron_stack	Valheim/Snow Mesh+?	
+bar_silver_stack	Valheim/Snow Mesh+?	
+bar_tin_stack	Valheim/Snow Mesh+?	
+bed	Valheim/Snow Mesh+Custom/Piece	
+blackforge	Valheim/Snow Mesh+?+Custom/FlowOpaque	
+blackforge_ext1	Custom/Water+?	
+blackforge_ext2_vise	Custom/Piece	
+blackforge_ext3_metalcutter	Custom/Piece	
+blackforge_ext4_gemcutter	Custom/Piece	
+blackforge_ext5_apron	Custom/Piece	
+blackmarble_1x1	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_2x1x1	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_2x2x1	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_2x2x2	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_arch	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_basecorner	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_base_1	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_base_2	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_column_1	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_column_2	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_floor	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_outcorner	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_out_1	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_out_2	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_pile	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_stair	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_tile_floor_1x1	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_tile_floor_2x2	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_tile_wall_1x1	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_tile_wall_2x2	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_tile_wall_2x4	Valheim/Snow Mesh+Custom/Piece	
+blackwood_stack	Valheim/Snow Mesh+Custom/Piece+?	
+blastfurnace	Valheim/Snow Mesh+?+Custom/Piece+Custom/FlowOpaque	Smelter,Animator,Skinned
+bone_stack	Valheim/Snow Mesh+?	
+bonfire	Custom/Piece+?	
+burn		
+Candle_resin	?	
+Candle_resin_bogwitch	?	
+cauldron_ext1_spice	Custom/Piece	
+cauldron_ext3_butchertable	Valheim/Snow Mesh+Custom/Piece	
+cauldron_ext4_pots	Custom/Piece	
+cauldron_ext5_mortarandpestle	Valheim/Snow Mesh+Custom/Creature	
+cauldron_ext6_rollingpins	Custom/Piece	
+cauldron_ext7_smoker	Custom/Piece+?	
+charcoal_kiln	Valheim/Snow Mesh+?+Custom/Piece	Smelter
+charred_shieldgenerator	?+Custom/StaticRock+Custom/Piece+Custom/Distortion	ShieldGenerator
+coal_pile	Valheim/Snow Mesh+Custom/Piece	
+crystal_wall_1x1	Valheim/Snow Mesh+?+Custom/Piece	
+cultivate		
+cultivate_v2		
+darkwood_arch	Valheim/Snow Mesh+Custom/Piece	
+darkwood_beam	Valheim/Snow Mesh+Custom/Piece	
+darkwood_beam4x4	Valheim/Snow Mesh+Custom/Piece	
+darkwood_beam_26	Valheim/Snow Mesh+Custom/Piece	
+darkwood_beam_45	Valheim/Snow Mesh+Custom/Piece	
+darkwood_beam_67	Valheim/Snow Mesh+Custom/Piece	
+darkwood_decowall	Valheim/Snow Mesh+Custom/Piece	
+darkwood_gate	Valheim/Snow Mesh+Custom/Piece	Door,Animator
+darkwood_pole	Valheim/Snow Mesh+Custom/Piece	
+darkwood_pole4	Valheim/Snow Mesh+Custom/Piece	
+darkwood_raven	Valheim/Snow Mesh+Custom/Piece	
+darkwood_roof	Valheim/Snow Mesh+Custom/Piece	
+darkwood_roof_45	Valheim/Snow Mesh+Custom/Piece	
+darkwood_roof_67	Valheim/Snow Mesh+Custom/Piece	
+darkwood_roof_icorner	Valheim/Snow Mesh+Custom/Piece	
+darkwood_roof_icorner_45	Valheim/Snow Mesh+Custom/Piece	
+darkwood_roof_icorner_67	Valheim/Snow Mesh+Custom/Piece	
+darkwood_roof_ocorner	Valheim/Snow Mesh+Custom/Piece	
+darkwood_roof_ocorner_45	Valheim/Snow Mesh+Custom/Piece	
+darkwood_roof_ocorner_67	Valheim/Snow Mesh+Custom/Piece	
+darkwood_roof_top	Valheim/Snow Mesh+Custom/Piece	
+darkwood_roof_top_45	Valheim/Snow Mesh+Custom/Piece	
+darkwood_roof_top_67	Valheim/Snow Mesh+Custom/Piece	
+darkwood_wolf	Valheim/Snow Mesh+Custom/Piece	
+eitrrefinery	Valheim/Snow Mesh+Custom/Piece+Custom/FlowOpaque	Smelter,Animator,Skinned
+FeastAshlands	?+Custom/Creature	
+FeastBlackforest	Custom/Creature+?	
+FeastDeepNorth	Custom/Creature+?	
+FeastMeadows	?+Custom/Creature	
+FeastMistlands	Custom/Creature+?	
+FeastMountains	Custom/Creature+?	
+FeastOceans	Custom/Creature+?	
+FeastPlains	Custom/Creature+?	
+FeastSwamps	Custom/Creature+?	
+fermenter	Valheim/Snow Mesh+Custom/Piece	
+fire_pit	Custom/StaticRock+Standard TwoSided+?	
+fire_pit_iron	?	
+flametal_gate	Custom/Piece	Door,Animator
+flint_pile	Valheim/Snow Mesh+?	
+forge	Valheim/Snow Mesh+Custom/Piece+?	
+forge_ext1	Custom/Piece	
+forge_ext2	Custom/Piece	
+forge_ext3	Custom/Piece	
+forge_ext4	Custom/Piece+?	
+forge_ext5	Custom/Piece	
+forge_ext6	Custom/Piece	
+grausten_pile	Valheim/Snow Mesh+Custom/Piece	
+guard_stone	?+Custom/Piece	
+hearth	Custom/Piece+?	
+incinerator	Custom/Piece	Animator
+iron_floor_1x1	Custom/Piece	
+iron_floor_1x1_v2	Custom/Piece	
+iron_floor_2x2	Valheim/Snow Mesh+Custom/Piece	
+iron_grate	Custom/Piece	Door,Animator
+iron_wall_1x1	Custom/Piece	
+iron_wall_1x1_rusty	Custom/StaticRock	
+iron_wall_2x2	Custom/Piece	
+itemstand	Custom/Piece	ItemStand
+itemstandh	Custom/Piece	ItemStand
+jute_carpet	Custom/Rug+Custom/Vegetation	
+jute_carpet_blue	Custom/Vegetation+Custom/Rug	
+mud_road	Particles/Standard Unlit2	
+mud_road_v2	Particles/Standard Unlit2	
+obsidian_pile	Valheim/Snow Mesh+Custom/StaticRock	
+OLD_wood_roof	Custom/Piece	
+OLD_wood_roof_icorner	Custom/Piece	
+OLD_wood_roof_ocorner	Custom/Piece	
+OLD_wood_roof_top	Custom/Piece	
+OLD_wood_wall_roof	Custom/Piece	
+turf_roof	Custom/Piece+Custom/Trilinearmap+Custom/Grass	
+turf_roof_top	Custom/Piece+Custom/Trilinearmap+Custom/Grass	
+turf_roof_wall	Custom/Piece	
+path	Particles/Standard Unlit2	
+path_v2	Particles/Standard Unlit2	
+paved_road	Particles/Standard Unlit2	
+paved_road_v2	Particles/Standard Unlit2	
+piece_ArcheryTarget	Custom/Piece	
+piece_artisanstation	Valheim/Snow Mesh+Custom/Piece+Custom/FlowOpaque	Animator,Skinned
+piece_asksvinskeleton	?	
+piece_banner01	Custom/Piece+Custom/Vegetation	
+piece_banner02	Custom/Piece+Custom/Vegetation	
+piece_banner03	Custom/Piece+Custom/Vegetation	
+piece_banner04	Custom/Piece+Custom/Vegetation	
+piece_banner05	Custom/Piece+Custom/Vegetation	
+piece_banner06	Custom/Piece+Custom/Vegetation	
+piece_banner07	Custom/Piece+Custom/Vegetation	
+piece_banner08	Custom/Piece+Custom/Vegetation	
+piece_banner09	Custom/Piece+Custom/Vegetation	
+piece_banner10	Custom/Piece+Custom/Vegetation	
+piece_banner11	Custom/Piece+Custom/Vegetation	
+piece_barber	Valheim/Snow Mesh+Custom/Piece+Custom/Water	
+piece_bathtub	Custom/Water+Custom/Piece+Standard TwoSided	Smelter
+piece_bed02	Valheim/Snow Mesh+Custom/Piece	
+piece_beehive	Valheim/Snow Mesh+Custom/Piece	
+piece_bench01	Valheim/Snow Mesh+?+Custom/Piece	
+piece_bench_runed	Valheim/Snow Mesh+?+Custom/Piece	
+piece_birdnest	Valheim/Snow Mesh+Custom/Piece	
+piece_blackmarble_bench	Valheim/Snow Mesh+?+Custom/Piece	
+piece_blackmarble_table	Valheim/Snow Mesh+Custom/Piece	
+piece_blackmarble_throne	Valheim/Snow Mesh+Custom/Creature	
+piece_blackwood_bench	?+Custom/Creature	
+piece_blackwood_bench01	Valheim/Snow Mesh+?+Custom/Piece	
+piece_bone_throne	Valheim/Snow Mesh+Custom/Piece	
+piece_brazierceiling01	Custom/Piece+Standard TwoSided+?	
+piece_brazierfloor01	Custom/Piece+Standard TwoSided+?	
+piece_brazierfloor02	Custom/Piece+Standard TwoSided+?	
+piece_cartographytable	Valheim/Snow Mesh+Custom/Piece	
+piece_cauldron	Custom/Piece+Particles/Standard Surface2	
+piece_CelebrationGarland	Custom/Piece	
+piece_chair	Custom/Piece	
+piece_chair02	Valheim/Snow Mesh+Custom/Piece	
+piece_chair03	Valheim/Snow Mesh+Custom/Piece	
+piece_chair_runed	Custom/Piece	
+piece_chest	Valheim/Snow Mesh+Custom/Piece	
+piece_chest_barrel	Valheim/Snow Mesh+Custom/Piece	
+piece_chest_blackmetal	Valheim/Snow Mesh+Custom/Piece	
+piece_chest_grausten	Valheim/Snow Mesh+Custom/Piece	
+piece_chest_private	Valheim/Snow Mesh+Custom/Piece	
+piece_chest_treasure	Custom/Piece+?	
+piece_chest_warderobe	Valheim/Snow Mesh+Custom/Piece	
+piece_chest_wood	Valheim/Snow Mesh+Custom/Piece	
+piece_cloth_hanging_door	Custom/Piece+Custom/Vegetation	
+piece_cloth_hanging_door_blue	Custom/Vegetation+Custom/Piece	
+piece_cloth_hanging_door_blue2	Custom/Piece+Custom/Vegetation+Standard TwoSided	
+piece_cookingstation	Custom/Piece	
+piece_cookingstation_iron	Custom/Piece	
+piece_drawbridge	Custom/Piece	Door,Animator
+piece_drawbridge_log	Custom/Piece	Door,Animator
+piece_dvergr_lantern	?	
+piece_dvergr_lantern_pole	Valheim/Snow Mesh+?	
+piece_dvergr_metal_wall_2x2	Custom/StaticRock	
+piece_dvergr_pole	Valheim/Snow Mesh+Custom/Piece+Custom/StaticRock	
+piece_dvergr_sharpstakes	Valheim/Snow Mesh+Custom/Piece	
+piece_dvergr_spiralstair	Valheim/Snow Mesh+Custom/Piece+Custom/StaticRock	
+piece_dvergr_spiralstair_right	Valheim/Snow Mesh+Custom/Piece+Custom/StaticRock	
+piece_dvergr_stake_wall	Valheim/Snow Mesh+Custom/Piece	
+piece_dvergr_wood_door	Custom/StaticRock+Custom/Piece	Door,Animator
+piece_dvergr_wood_wall	Valheim/Snow Mesh+Custom/Piece+Custom/StaticRock	
+piece_EternalPyre	Custom/Piece	
+piece_FaderEmbers	?+Custom/Piece	
+piece_FairylightGarland	Custom/Piece	
+Piece_flametal_beam	Valheim/Snow Mesh+Custom/Piece	
+Piece_flametal_pillar	Valheim/Snow Mesh+Custom/Piece	
+piece_FrostFoundry	?+Custom/Piece	
+piece_FrostKiln	?+Custom/Piece	Smelter
+piece_gift1	Custom/Piece	
+piece_gift2	Custom/Piece	
+piece_gift3	Custom/Piece	
+Piece_grausten_floor_1x1	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+Piece_grausten_floor_2x2	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+Piece_grausten_floor_4x4	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+Piece_grausten_pillarbase_medium	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+Piece_grausten_pillarbase_small	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+Piece_grausten_pillarbase_tapered	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+Piece_grausten_pillarbase_tapered_inverted	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+Piece_grausten_pillarbeam_medium	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+Piece_grausten_pillarbeam_small	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+Piece_grausten_pillar_arch	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+Piece_grausten_pillar_arch_small	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+piece_grausten_roof_45	Valheim/Snow Mesh+Custom/Piece	
+piece_grausten_roof_45_arch	Valheim/Snow Mesh+Custom/Piece	
+piece_grausten_roof_45_arch_corner	Valheim/Snow Mesh+Custom/Piece	
+piece_grausten_roof_45_arch_corner2	Valheim/Snow Mesh+Custom/Piece	
+piece_grausten_roof_45_corner	Valheim/Snow Mesh+Custom/Piece	
+piece_grausten_roof_45_corner2	Valheim/Snow Mesh+Custom/Piece	
+piece_grausten_stonestair	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+Piece_grausten_stone_ladder	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+Piece_grausten_wall_1x2	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+Piece_grausten_wall_2x2	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+Piece_grausten_wall_4x2	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+Piece_grausten_wall_arch	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+Piece_grausten_wall_arch_inverted	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+Piece_grausten_window_2x2	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+Piece_grausten_window_4x2	Valheim/Snow Mesh+Custom/Piece	RandomMaterialValues
+piece_groundtorch	Custom/Piece	
+piece_groundtorch_blue	Custom/Piece	
+piece_groundtorch_green	Custom/Piece	
+piece_groundtorch_mist	Custom/Piece+?	
+piece_groundtorch_wood	Custom/Piece	
+piece_hexagonal_door	Valheim/Snow Mesh+Custom/Piece	Door,Animator
+piece_hoodedlantern	?	
+piece_icecube	Valheim/Snow Mesh+?	
+piece_jackoturnip	?	
+piece_Lavalantern	Custom/Piece+?	Animator,Skinned
+piece_logbench01	Valheim/Snow Mesh+?+Custom/Piece	
+piece_magetable	Custom/Piece	
+piece_magetable_ext	?	
+piece_magetable_ext2	?	
+piece_magetable_ext3	Custom/Creature	
+piece_magetable_ext4	Custom/Piece	
+piece_maypole	Custom/Piece	
+piece_mistletoe	Custom/Piece	
+piece_moose_throne	Valheim/Snow Mesh+Custom/Piece	
+piece_oven	Valheim/Snow Mesh+?+Custom/Piece+Standard TwoSided	Animator
+piece_pot1	Custom/Piece	
+piece_pot1_cracked	Custom/Piece	
+piece_pot1_red	Custom/Piece	
+piece_pot2	Custom/Piece	
+piece_pot2_cracked	Custom/Piece	
+piece_pot2_red	Custom/Piece	
+piece_pot3	Custom/Piece	
+piece_pot3_cracked	Custom/Piece	
+piece_pot3_red	Custom/Piece	
+piece_preptable	Valheim/Snow Mesh+Custom/Piece	
+piece_remove_feaster		
+piece_repair		
+piece_sapcollector	Custom/Piece	
+piece_sharpstakes	Valheim/Snow Mesh+Custom/Piece	
+piece_shieldgenerator	?+Custom/Piece+Unlit/Invis	ShieldGenerator
+piece_snowlantern	?	
+piece_spinningwheel	Custom/Piece+Custom/FlowOpaque	Smelter,Animator,Skinned
+piece_stakewall_blackwood	Valheim/Snow Mesh+Custom/Piece	
+piece_stonecutter	Valheim/Snow Mesh+Custom/Piece	
+piece_table	Valheim/Snow Mesh+Custom/Piece	
+piece_table_oak	Valheim/Snow Mesh+Custom/Piece	
+piece_table_round	Valheim/Snow Mesh+Custom/Piece	
+piece_table_runed	Valheim/Snow Mesh+Custom/Piece	
+piece_table_runed_small	Valheim/Snow Mesh+Custom/Piece	
+piece_throne01	Valheim/Snow Mesh+Custom/Piece	
+piece_throne02	Valheim/Snow Mesh+Custom/Piece	
+piece_TrainingDummy	Custom/Piece	Animator,Skinned
+piece_trap_troll	Custom/Piece	
+piece_turret	Custom/Piece+Custom/Creature+?	Turret
+piece_walltorch	Custom/Piece	
+piece_wisplure	Custom/Piece+Custom/FlowOpaque+?	
+piece_workbench	Valheim/Snow Mesh+Custom/Piece	
+piece_workbench_ext1	Custom/Creature+?	
+piece_workbench_ext2	Custom/Piece	
+piece_workbench_ext3	Valheim/Snow Mesh+Custom/Piece+?	
+piece_workbench_ext4	Custom/Piece	
+piece_xmascrown	Custom/Piece	
+piece_xmasgarland	Custom/Piece+Standard TwoSided	
+piece_xmastree	Custom/Piece+?	
+placeable_bigrock_01	Custom/StaticRock	
+placeable_bigrock_02	Custom/StaticRock	
+portal	?+Custom/StaticRock	TeleportWorld
+portal_stone	Custom/StaticRock	TeleportWorld
+portal_wood	?	TeleportWorld
+raise		
+raise_v2		
+replant		
+replant_v2		
+rug_asksvin	Custom/Rug	
+rug_Bjorn	Custom/Rug	
+rug_deer	Custom/Rug	
+rug_fur	Custom/Rug	
+rug_hare	Custom/Creature	
+rug_moose	Custom/Rug	
+rug_seal	Custom/Rug	
+rug_straw	Custom/Rug	
+rug_wolf	Custom/Rug	
+sapling_barley	Custom/Grass	
+sapling_carrot	Custom/Vegetation+?	
+sapling_flax	Custom/Grass	
+sapling_jotunpuffs	?+Custom/Vegetation	
+sapling_Kale	Custom/Vegetation	
+sapling_magecap	Custom/Vegetation	
+sapling_oat	Custom/Vegetation	
+sapling_onion	Custom/Vegetation+?	
+sapling_poteitr	Custom/Vegetation	
+sapling_seedcarrot	?+Custom/Vegetation	
+sapling_seedkale	Custom/Vegetation	
+sapling_seedonion	?+Custom/Vegetation	
+sapling_seedturnip	?+Custom/Vegetation	
+sapling_turnip	Custom/Vegetation+?	
+scale_halfwall_1x2	Valheim/Snow Mesh+Custom/Piece	
+scale_quarterwall_1x1	Valheim/Snow Mesh+Custom/Piece	
+scale_wall_2x2	Valheim/Snow Mesh+Custom/Piece	
+scale_wall_roof_26	Valheim/Snow Mesh+Custom/Piece	
+scale_wall_roof_26_flipped	Valheim/Snow Mesh+Custom/Piece	
+scale_wall_roof_26_upsidedown	Valheim/Snow Mesh+Custom/Piece	
+scale_wall_roof_26_upsidedown_flipped	Valheim/Snow Mesh+Custom/Piece	
+scale_wall_roof_45	Valheim/Snow Mesh+Custom/Piece	
+scale_wall_roof_45_flipped	Valheim/Snow Mesh+Custom/Piece	
+scale_wall_roof_45_upsidedown	Valheim/Snow Mesh+Custom/Piece	
+scale_wall_roof_45_upsidedown_flipped	Valheim/Snow Mesh+Custom/Piece	
+scale_wall_roof_67	Valheim/Snow Mesh+Custom/Piece	
+scale_wall_roof_67_flipped	Valheim/Snow Mesh+Custom/Piece	
+scale_wall_roof_67_upsidedown	Valheim/Snow Mesh+Custom/Piece	
+scale_wall_roof_67_upsidedown_flipped	Valheim/Snow Mesh+Custom/Piece	
+ship_construction	Custom/Piece	
+siege_wall_1x1	Valheim/Snow Mesh+?	
+sign	Custom/Piece	
+sign_notext	Custom/Piece	
+skull_pile	Valheim/Snow Mesh+Custom/Creature	
+smelter	Valheim/Snow Mesh+?+Custom/Piece	Smelter
+snow_decrease	Particles/Standard Unlit2	
+snow_decrease_firepit_placed_large	Particles/Standard Unlit2	
+snow_decrease_firepit_placed_small	Particles/Standard Unlit2	
+snow_fire		
+snow_fire_big		
+snow_increase	Particles/Standard Unlit2	
+snow_increase_roller	Particles/Standard Unlit2	
+snow_increase_tree	Particles/Standard Unlit2	
+snow_increase_treesmall	Particles/Standard Unlit2	
+snow_shovel	Particles/Standard Unlit2	
+snow_shovel_big	Particles/Standard Unlit2	
+snow_tree	Particles/Standard Unlit2	
+snow_walk	Particles/Standard Unlit2	
+snow_walk_big	Particles/Standard Unlit2	
+snow_walk_huge	Particles/Standard Unlit2	
+snow_walk_medium	Particles/Standard Unlit2	
+stake_wall	Valheim/Snow Mesh+Custom/Piece	
+stave_beam_26	Valheim/Snow Mesh+Custom/Piece	
+stave_beam_2m	Valheim/Snow Mesh+Custom/Piece	
+stave_beam_45	Valheim/Snow Mesh+Custom/Piece	
+stave_beam_4m	Valheim/Snow Mesh+Custom/Piece	
+stave_beam_67	Valheim/Snow Mesh+Custom/Piece	
+stave_deco_beam_26	Valheim/Snow Mesh+Custom/Piece	
+stave_deco_beam_2m	Valheim/Snow Mesh+Custom/Piece	
+stave_deco_beam_45	Valheim/Snow Mesh+Custom/Piece	
+stave_deco_beam_67	Valheim/Snow Mesh+Custom/Piece	
+stave_deco_pole_2m	Valheim/Snow Mesh+Custom/Piece	
+stave_deco_wall_2x2	Valheim/Snow Mesh+Custom/Piece	
+stave_gate	Valheim/Snow Mesh+Custom/Piece+?	Door,Animator
+stave_pole_2m	Valheim/Snow Mesh+Custom/Piece	
+stave_pole_4m	Valheim/Snow Mesh+Custom/Piece	
+stave_wall_2x2	Valheim/Snow Mesh+Custom/Piece	
+stave_wall_cross_26	Valheim/Snow Mesh+Custom/Piece	
+stave_wall_cross_45	Valheim/Snow Mesh+Custom/Piece	
+stave_wall_cross_67	Valheim/Snow Mesh+Custom/Piece	
+stone_arch	Valheim/Snow Mesh+Custom/Piece	
+stone_fence	Custom/StaticRock	
+stone_floor	Valheim/Snow Mesh+Custom/Piece	
+stone_floor_2x2	Valheim/Snow Mesh+Custom/Piece	
+stone_pile	Valheim/Snow Mesh+Custom/Piece+Custom/StaticRock	
+stone_pillar	Valheim/Snow Mesh+Custom/Piece	
+stone_stair	Valheim/Snow Mesh+Custom/Piece	
+stone_wall_1x1	Valheim/Snow Mesh+Custom/Piece	
+stone_wall_2x1	Valheim/Snow Mesh+Custom/Piece	
+stone_wall_4x2	Valheim/Snow Mesh+Custom/Piece	
+treasure_pile	Custom/Piece	
+treasure_stack	?	
+UpgradeStation	Valheim/Snow Mesh+Custom/Piece	
+windmill	Valheim/Snow Mesh+Custom/Piece	Windmill,Smelter
+woodiron_beam	Valheim/Snow Mesh+Custom/Piece	
+woodiron_beam_26	Valheim/Snow Mesh+Custom/Piece	
+woodiron_beam_45	Valheim/Snow Mesh+Custom/Piece	
+woodiron_beam_67	Valheim/Snow Mesh+Custom/Piece	
+woodiron_pole	Valheim/Snow Mesh+Custom/Piece	
+woodwall	Valheim/Snow Mesh+Custom/Piece	
+wood_beam	Valheim/Snow Mesh+Custom/Piece	
+wood_beam_1	Valheim/Snow Mesh+Custom/Piece	
+wood_beam_26	Valheim/Snow Mesh+Custom/Piece	
+wood_beam_45	Valheim/Snow Mesh+Custom/Piece	
+wood_beam_67	Valheim/Snow Mesh+Custom/Piece	
+wood_core_stack	Valheim/Snow Mesh+Custom/Piece+Custom/StaticRock	
+wood_door	Valheim/Snow Mesh+Custom/Piece	Door,Animator
+wood_dragon1	Valheim/Snow Mesh+Custom/Piece	
+wood_fence	Valheim/Snow Mesh+Custom/Piece	
+wood_fence_gate	Valheim/Snow Mesh+Custom/Piece	Door,Animator
+wood_fine_stack	Valheim/Snow Mesh+Custom/Piece+Custom/StaticRock	
+wood_floor	Valheim/Snow Mesh+Custom/Piece	
+wood_floor_1x1	Valheim/Snow Mesh+Custom/Piece	
+wood_frost_stack	Valheim/Snow Mesh+Custom/Vegetation	
+wood_gate	Valheim/Snow Mesh+Custom/Piece	Door,Animator
+wood_ledge	Valheim/Snow Mesh+Custom/Piece	
+wood_log_26	Valheim/Snow Mesh+Custom/Piece	
+wood_log_45	Valheim/Snow Mesh+Custom/Piece	
+wood_log_67	Valheim/Snow Mesh+Custom/Piece	
+wood_pole	Valheim/Snow Mesh+Custom/Piece	
+wood_pole2	Valheim/Snow Mesh+Custom/Piece	
+wood_pole_log	Valheim/Snow Mesh+Custom/Piece	
+wood_pole_log_4	Valheim/Snow Mesh+Custom/Piece	
+wood_pole_log_4_worn	Valheim/Snow Mesh+Custom/Piece	
+wood_roof	Valheim/Snow Mesh+Custom/Piece	
+wood_roof_45	Valheim/Snow Mesh+Custom/Piece	
+wood_roof_67	Valheim/Snow Mesh+Custom/Piece	
+wood_roof_icorner	Valheim/Snow Mesh+Custom/Piece	
+wood_roof_icorner_45	Valheim/Snow Mesh+Custom/Piece	
+wood_roof_icorner_67	Valheim/Snow Mesh+Custom/Piece	
+wood_roof_ocorner	Valheim/Snow Mesh+Custom/Piece	
+wood_roof_ocorner_45	Valheim/Snow Mesh+Custom/Piece	
+wood_roof_ocorner_67	Valheim/Snow Mesh+Custom/Piece+?	
+wood_roof_top	Valheim/Snow Mesh+Custom/Piece	
+wood_roof_top_45	Valheim/Snow Mesh+Custom/Piece	
+wood_roof_top_67	Valheim/Snow Mesh+Custom/Piece	
+wood_stack	Valheim/Snow Mesh+Custom/Piece+Custom/StaticRock	
+wood_stair	Valheim/Snow Mesh+Custom/Piece	
+wood_stepladder	Valheim/Snow Mesh+Custom/Piece	
+wood_wall_half	Valheim/Snow Mesh+Custom/Piece	
+wood_wall_log	Valheim/Snow Mesh+Custom/Piece	
+wood_wall_log_4x0.5	Valheim/Snow Mesh+Custom/Piece	
+wood_wall_quarter	Valheim/Snow Mesh+Custom/Piece	
+wood_wall_roof	Valheim/Snow Mesh+Custom/Piece	
+wood_wall_roof_45	Valheim/Snow Mesh+Custom/Piece	
+wood_wall_roof_45_upsidedown	Valheim/Snow Mesh+Custom/Piece	
+wood_wall_roof_67_a	Valheim/Snow Mesh+Custom/Piece	
+wood_wall_roof_67_upsidedown	Valheim/Snow Mesh+Custom/Piece	
+wood_wall_roof_a	Valheim/Snow Mesh+Custom/Piece	
+wood_wall_roof_top	Valheim/Snow Mesh+Custom/Piece	
+wood_wall_roof_top_45	Valheim/Snow Mesh+Custom/Piece	
+wood_wall_roof_top_67	Valheim/Snow Mesh+Custom/Piece	
+wood_wall_roof_upsidedown	Valheim/Snow Mesh+Custom/Piece	
+wood_window	Valheim/Snow Mesh+Custom/Piece	Door,Animator
+wood_yggdrasil_stack	Valheim/Snow Mesh+Custom/Piece	
+Ashlands_Arch1	Custom/Piece	
+Ashlands_Arch2	Custom/Piece	
+Ashlands_WallBlock_1x2x2	Custom/Piece	
+Ashlands_WallBlock_base	Custom/Piece	
+guard_stone_test	Custom/StaticRock	
+piece_MeadCauldron	?+Particles/Standard Surface2	
+Karve	Custom/Piece+Custom/WaterMask+?+Custom/ShadowBlob	Ship,Skinned
+Raft	Custom/Piece+Custom/Vegetation+?+Custom/ShadowBlob	Ship,Skinned
+Trailership	?+Custom/WaterMask+Custom/Piece+Custom/Vegetation+Custom/Creature+Custom/ShadowBlob	Ship,Skinned
+VikingShip	Custom/WaterMask+?+Custom/Piece+Custom/Vegetation+Custom/Creature+Custom/ShadowBlob	Ship,Skinned
+VikingShip_Ashlands	Custom/WaterMask+?+Custom/Piece+Custom/Vegetation+Custom/Creature+Custom/ShadowBlob	Ship,Skinned
+goblin_bed	Custom/Piece	
+CharredFortress	?+Custom/Piece+Custom/Vegetation+Custom/StaticRock+Unlit/BeaconBeam	Pickable
+CharredRuins1	Custom/Piece+Custom/Vegetation+?+Custom/StaticRock+Custom/Creature	Pickable,Animator,Skinned
+CharredTowerRuins1	Custom/Piece+?+Custom/Vegetation+Custom/Creature	Pickable
+CharredTowerRuins1_dvergr	Custom/Piece+?+Custom/Vegetation+Custom/Creature+Custom/StaticRock+Custom/Flow	Pickable
+MorgenHole1	Custom/LitParticles+Custom/StaticRock+?+Custom/Piece+Custom/Blob	Pickable
+MorgenHole2	Custom/LitParticles+Custom/StaticRock+?+Custom/Piece+Custom/Blob	Pickable
+MorgenHole3	Custom/LitParticles+Custom/StaticRock+?+Custom/Piece+Custom/Blob	Pickable
+HalfBurried_ForestCrypt	Custom/Creature+Custom/StaticRock+?+Custom/Piece	Pickable,Animator,Skinned
+Ruin1	Valheim/Snow Mesh+Custom/Piece+Custom/Creature	Animator,Skinned
+Ruin2	Valheim/Snow Mesh+Custom/Piece+Custom/Creature+Custom/StaticRock	Door,Animator,Skinned
+StoneTowerRuins03	Valheim/Snow Mesh+Custom/Piece+?+Custom/StaticRock+Custom/Creature	Animator,Skinned
+StoneTowerRuins07	Valheim/Snow Mesh+Custom/Piece+Custom/Creature	Animator,Skinned
+StoneTowerRuins07_sunk	Valheim/Snow Mesh+Custom/Piece	
+StoneTowerRuins08	Valheim/Snow Mesh+Custom/Piece+Custom/Creature	Animator,Skinned
+StoneTowerRuins08_sunk	Valheim/Snow Mesh+Custom/Piece	
+StoneTowerRuins09	Valheim/Snow Mesh+Custom/Piece+Custom/Creature	Animator,Skinned
+StoneTowerRuins09_sunk	Valheim/Snow Mesh+Custom/Piece	
+StoneTowerRuins10	Valheim/Snow Mesh+Custom/Piece+Custom/Creature	Animator,Skinned
+StoneTowerRuins10_sunk	Valheim/Snow Mesh+Custom/Piece	
+TrollCave02	Custom/LitParticles+Custom/StaticRock+Custom/Decal+?+Custom/Piece+Custom/Water+Custom/Creature	Pickable
+Vendor_BlackForest	?+Custom/Piece+Custom/Distortion+Custom/StaticRock+Custom/Creature+Custom/Rug+Custom/Vegetation+Standard TwoSided	Animator,Skinned
+DN_hut01	Valheim/Snow Mesh+Custom/Piece	Door,Animator
+HotSpring2	Custom/Water+Custom/StaticRock+Valheim/Snow Mesh+Custom/Piece	Animator,Skinned
+HotSpring3	Custom/Water+Custom/StaticRock+Valheim/Snow Mesh+Custom/Piece	Animator,Skinned
+LumberCamp	Custom/Vegetation+Custom/StaticRock+Valheim/Snow Mesh+Custom/Piece+Custom/Creature+?	Door,Animator
+MorkBorg	Custom/LitParticles+Custom/StaticRock+Custom/Piece+Particles/Standard Surface2+?+Custom/Vegetation+Custom/Blob	Door,Pickable,Animator
+NorthMemorialPlace	Custom/StaticRock+Valheim/Snow Mesh+Custom/Piece+?+Custom/Creature	Pickable
+ShipSetting02	Custom/StaticRock+Custom/Piece+?+Custom/Creature	Pickable
+ShipSetting03	Custom/StaticRock+Custom/Piece+?+Custom/Creature	Pickable
+TheHole01	Custom/LitParticles+Custom/WaterMask+Custom/InteriorSide+Custom/StaticRock+Valheim/Snow Mesh+Custom/Piece+?+Custom/Creature+Particles/Standard Surface2+Custom/Rug	Door,Pickable,Animator
+Ruin3	Valheim/Snow Mesh+Custom/Piece	
+StoneHenge1	Custom/StaticRock	
+StoneHenge2	Custom/StaticRock	
+StoneHenge3	Custom/StaticRock	
+StoneTower1	Valheim/Snow Mesh+Custom/Piece+?+Custom/Vegetation+Custom/StaticRock	Pickable
+StoneTower3	Valheim/Snow Mesh+Custom/Piece+?+Custom/Vegetation+Custom/StaticRock	
+CombatRuin01	Valheim/Snow Mesh+Custom/Piece+Custom/Vegetation+?+Custom/Creature	Door,Pickable,Animator
+Dolmen02	Valheim/Snow Mesh+Custom/Piece+Custom/StaticRock+?+Custom/Creature	Pickable
+GoblinHut01	Valheim/Snow Mesh+Custom/Piece+Custom/Vegetation	
+GoblinHut02	Custom/Piece+Custom/Vegetation+?+Valheim/Snow Mesh	
+GoblinHut03	Custom/Piece+Custom/Vegetation+?	Pickable
+Hildir_camp	Custom/Distortion+Custom/StaticRock+Custom/Creature+Custom/Vegetation+?+Custom/Piece+Custom/Rug	Animator,Skinned
+ShipSetting01	Custom/StaticRock+Custom/Piece+?+Custom/Creature	Pickable
+WoodHouse1	Custom/Piece+?+Custom/Vegetation+Valheim/Snow Mesh	Door,Animator
+WoodHouse10	Valheim/Snow Mesh+Custom/Piece+?+Custom/Vegetation	
+WoodHouse11	Valheim/Snow Mesh+Custom/Piece+?+Custom/Vegetation	Door,Animator
+WoodHouse12	Custom/Piece+Valheim/Snow Mesh+?+Custom/Vegetation	Door,Pickable,Animator
+WoodHouse13	Valheim/Snow Mesh+Custom/Piece+Custom/Vegetation+?	Door,Animator
+WoodHouse2	Custom/Vegetation+Valheim/Snow Mesh+Custom/Piece+?	Door,Animator
+WoodHouse3	Valheim/Snow Mesh+Custom/Piece+Custom/Vegetation+?+Custom/StaticRock	Pickable
+WoodHouse4	Valheim/Snow Mesh+Custom/Piece+Custom/Vegetation+?	
+WoodHouse5	Valheim/Snow Mesh+Custom/Piece+?+Custom/Vegetation	
+WoodHouse6	Valheim/Snow Mesh+Custom/Piece+?+Custom/Vegetation	
+WoodHouse7	Valheim/Snow Mesh+Custom/Piece+?+Custom/Vegetation	
+WoodHouse8	Valheim/Snow Mesh+Custom/Piece+?+Custom/Vegetation	Pickable
+WoodHouse9	Valheim/Snow Mesh+Custom/Piece+?+Custom/Vegetation	
+DevBedchamber	Valheim/Snow Mesh+Custom/Piece+?+Custom/Rug+Custom/Vegetation+Custom/Water+Standard TwoSided	Door,Smelter,ArmorStand,Animator,Skinned
+DevCombatRange	Valheim/Snow Mesh+Custom/Piece+Standard TwoSided+?	
+DevCombatRing	Valheim/Snow Mesh+Custom/Piece+?	ItemStand,ArmorStand,RandomMaterialValues,Animator,Skinned
+DevDressingRoom	Valheim/Snow Mesh+Custom/Piece+?+Custom/Rug+Custom/Vegetation+Custom/Creature+Custom/Water+Standard TwoSided	Door,ArmorStand,Animator,Skinned
+DevFloor1	Valheim/Snow Mesh+Custom/Piece	
+DevForge	Valheim/Snow Mesh+Custom/Piece+Custom/Vegetation+?+Standard TwoSided+Custom/Creature+Custom/FlowOpaque+Custom/Water	Smelter,RandomMaterialValues,Animator,Skinned
+DevGarden	Valheim/Snow Mesh+Custom/Piece+Custom/Vegetation+?	Windmill,Smelter,Pickable
+DevHouse1	Valheim/Snow Mesh+Custom/Piece+Custom/Vegetation+Custom/StaticRock+Standard TwoSided+?+Custom/Creature+Custom/Rug	
+DevHouse2	Valheim/Snow Mesh+Custom/Piece+Custom/Rug	Door,Animator
+DevHouse3	Valheim/Snow Mesh+Custom/Piece+Custom/Rug+?+Custom/Creature+Standard TwoSided+Particles/Standard Surface2+Custom/StaticRock+Custom/FlowOpaque	Door,ItemStand,Animator,Skinned
+DevHouse4	Valheim/Snow Mesh+Custom/Piece+Standard TwoSided+?+Custom/Rug+Custom/Creature+Particles/Standard Surface2+Custom/FlowOpaque+Custom/Water+Custom/StaticRock	Door,ItemStand,Animator,Skinned
+DevHouse5	Custom/Piece+?+Particles/Standard Surface2+Valheim/Snow Mesh+Custom/Creature+Custom/FlowOpaque+Custom/Vegetation+Custom/Rug+Custom/Water+Custom/StaticRock+Standard TwoSided	Door,Smelter,RandomMaterialValues,Animator,Skinned
+DevHouseStart	Valheim/Snow Mesh+Custom/Piece+Custom/Creature+?+Custom/StaticRock+Standard TwoSided+Particles/Standard Surface2+Custom/Rug	Door,Smelter,Animator
+DevKitchen	Valheim/Snow Mesh+Custom/Piece+Particles/Standard Surface2+Custom/Creature+?+Standard TwoSided+Custom/Rug+Custom/Vegetation	Door,Animator
+DevMageRoom	Valheim/Snow Mesh+Custom/Piece+?+Custom/Creature+Standard TwoSided+Custom/FlowOpaque	Door,Smelter,RandomMaterialValues,Animator,Skinned
+DevSoundTest	Custom/Piece+Valheim/Snow Mesh+?+Custom/StaticRock	
+DevWall1	Valheim/Snow Mesh+Custom/Piece	
+DevWall2	Valheim/Snow Mesh+Custom/Piece+Custom/Vegetation+?	Pickable
+StoneHouse1_heath	Valheim/Snow Mesh+Custom/Piece	
+StoneHouse2_heath	Valheim/Snow Mesh+Custom/Piece	
+StoneHouse3	Valheim/Snow Mesh+Custom/Piece	
+StoneHouse4	Valheim/Snow Mesh+Custom/Piece	
+StoneHouse5_heath	Valheim/Snow Mesh+Custom/Piece	
+Mistlands_DvergrBossEntrance1	Custom/LitParticles+Custom/StaticRock+Custom/Bonemass+Custom/Piece+Valheim/Snow Mesh+Custom/Vegetation+Standard TwoSided+?	Door,Pickable,Animator,Skinned
+Mistlands_DvergrTownEntrance1	Custom/LitParticles+Custom/Piece+Valheim/Snow Mesh+Custom/StaticRock+Custom/Vegetation+Custom/Bonemass+?	
+Mistlands_DvergrTownEntrance2	Custom/LitParticles+Custom/StaticRock+Custom/Piece+Custom/Bonemass+Valheim/Snow Mesh+?+Custom/Vegetation+Standard TwoSided	
+Mistlands_Excavation1	Custom/Piece+Custom/StaticRock+?+Valheim/Snow Mesh+Custom/Flow+Custom/Creature	Pickable
+Mistlands_Excavation2	Custom/Piece+Custom/StaticRock+?+Valheim/Snow Mesh+Custom/Flow+Custom/Creature	Pickable
+Mistlands_Excavation3	Custom/Piece+Custom/StaticRock+Valheim/Snow Mesh+?+Custom/Flow	
+Mistlands_GuardTower1_new	Custom/Piece+Custom/StaticRock+Valheim/Snow Mesh+Custom/Vegetation+Standard TwoSided+?+Custom/Flow+Custom/Creature	Door,Pickable,Animator
+Mistlands_GuardTower1_ruined_new	Custom/Piece+Valheim/Snow Mesh+Custom/Vegetation+Custom/StaticRock+Standard TwoSided	Door,Animator
+Mistlands_GuardTower1_ruined_new2	Custom/Piece+Valheim/Snow Mesh+Custom/Vegetation+Custom/StaticRock+Standard TwoSided	Door,Animator
+Mistlands_GuardTower2_new	Custom/Piece+Custom/StaticRock+Valheim/Snow Mesh+Custom/Vegetation+Standard TwoSided+?+Custom/Flow+Custom/Creature	Door,Pickable,Animator
+Mistlands_GuardTower3_new	Custom/Piece+Custom/StaticRock+Custom/Vegetation+Valheim/Snow Mesh+?+Standard TwoSided+Custom/Flow+Custom/Creature	Door,Animator
+Mistlands_GuardTower3_ruined_new	Custom/Piece+Custom/Vegetation+Valheim/Snow Mesh+Custom/StaticRock+Standard TwoSided	Door,Animator
+Mistlands_Harbour1	Custom/Piece+Custom/StaticRock+?+Custom/Flow+Custom/Vegetation+Valheim/Snow Mesh+Custom/Creature	Door,Animator
+Mistlands_Lighthouse1_new	Custom/Piece+Custom/StaticRock+Valheim/Snow Mesh+Custom/Vegetation+Standard TwoSided+?+Custom/Creature	Door,Pickable,Animator
+Mistlands_RockSpire1	Custom/StaticRock+Custom/Piece+?+Valheim/Snow Mesh	
+Mistlands_Statue1	Custom/Piece+Valheim/Snow Mesh+Custom/Vegetation	
+Mistlands_Statue2	Custom/Piece+Valheim/Snow Mesh+Custom/Vegetation	
+Mistlands_StatueGroup1	Custom/Piece+Valheim/Snow Mesh+Custom/Vegetation	
+Mistlands_Viaduct1	Valheim/Snow Mesh+Custom/Piece+Custom/StaticRock+Custom/Vegetation	
+Mistlands_Viaduct2	Custom/Piece+Custom/Vegetation+Valheim/Snow Mesh+Custom/StaticRock	
+AbandonedLogCabin02	Custom/Piece+Valheim/Snow Mesh+Custom/StaticRock	Door,Animator
+AbandonedLogCabin03	Valheim/Snow Mesh+Custom/Piece+Custom/StaticRock	Door,Animator
+AbandonedLogCabin04	Custom/Piece+Valheim/Snow Mesh	Door,Animator
+AncientUpgradeStation	Valheim/Snow Mesh+Custom/Piece+?+Custom/StaticRock	
+MountainWell1	Valheim/Snow Mesh+Custom/Piece	
+StoneTowerRuins04	Valheim/Snow Mesh+Custom/Piece+Custom/StaticRock	
+StoneTowerRuins05	Valheim/Snow Mesh+Custom/Piece+?	
+StoneTowerRuins05_leet	Valheim/Snow Mesh+Custom/Piece+?	
+Grave1	Custom/StaticRock+?+Custom/Piece+Custom/Creature	
+SwampHut1	Valheim/Snow Mesh+Custom/Piece+?	Door,Animator
+SwampHut1_1	Valheim/Snow Mesh+Custom/Piece+?	Door,Animator
+SwampHut2	Valheim/Snow Mesh+Custom/Piece	Door,Animator
+SwampHut2_1	Valheim/Snow Mesh+Custom/Piece	Door,Animator
+SwampHut3	Valheim/Snow Mesh+Custom/Piece	Door,Animator
+SwampHut3_1	Valheim/Snow Mesh+Custom/Piece	Door,Animator
+SwampHut4	Valheim/Snow Mesh+Custom/Piece	Door,Animator
+SwampHut5	Valheim/Snow Mesh+Custom/Piece+Custom/Creature	Door,Animator,Skinned
+SwampRuin1	Valheim/Snow Mesh+Custom/Piece+Custom/StaticRock+Custom/Creature	Animator,Skinned
+SwampRuin2	Valheim/Snow Mesh+Custom/Piece+Custom/StaticRock+Custom/Creature	Animator,Skinned
+SwampWell1	Valheim/Snow Mesh+Custom/Piece	
+Beech_Sapling	Custom/Vegetation	
+Birch_Sapling	Custom/Vegetation	
+BogWitch_Camp	Custom/Distortion+Custom/Creature+Custom/Piece+Custom/Vegetation+Custom/FlowOpaque+Custom/Rug+?+Custom/StaticRock	Animator,Skinned
+BogWitch_Fire_Pit	Custom/Creature	
+FirTree_big_Sapling	Custom/Vegetation	
+dverger_guardstone	?+Custom/Piece	
+dvergrprops_wood_floor	Custom/Piece	
+dvergrprops_wood_stair	Custom/Piece	
+blackmarble_creep_4x1x1	Custom/StaticRock	
+blackmarble_creep_4x2x1	Custom/StaticRock	
+blackmarble_creep_slope_inverted_1x1x2	Custom/StaticRock	
+blackmarble_creep_slope_inverted_2x2x1	Custom/StaticRock	
+blackmarble_creep_stair	Custom/StaticRock	
+FirTree_Sapling	Custom/Vegetation	
+fire_pit_haldor	Custom/StaticRock+Standard TwoSided+?	
+fire_pit_hildir	?	
+blackmarble_2x2_enforced	Custom/Piece+Custom/StaticRock	
+blackmarble_column_3	Custom/Piece	
+blackmarble_floor_large	Custom/Piece	
+blackmarble_floor_triangle	Valheim/Snow Mesh+Custom/Piece	
+blackmarble_head01	Custom/Piece+Custom/StaticRock	
+blackmarble_head02	Custom/Piece+Custom/StaticRock	
+blackmarble_head_big01	Custom/Piece	
+blackmarble_head_big02	Custom/Piece	
+blackmarble_slope_1x2	Custom/Piece	
+blackmarble_slope_inverted_1x2	Custom/Piece	
+blackmarble_stair_corner	Custom/Piece	
+blackmarble_stair_corner_left	Custom/Piece	
+blackmarble_tip	Valheim/Snow Mesh+Custom/Piece	
+metalbar_1x2	Custom/StaticRock	
+Morkhalla_ChestAncient	Custom/Piece	
+Morkhalla_firepit	?	
+Morkhalla_RandomLoot	Custom/Piece+Custom/StaticRock	
+Morkhalla_RandomSpawner	Custom/Piece	
+Morkhalla_Stairs_12	Custom/StaticRock+Custom/Piece+?+Particles/Standard Surface2+Custom/Blob	Pickable
+Morkhalla_Stonepile	Custom/StaticRock	
+Oak_Sapling	Custom/Vegetation	
+PineTree_Sapling	Custom/Vegetation	
+VineAsh_sapling	Custom/Vegetation	
+VineGreen_sapling	Custom/Vegetation	
+FortressRuins_new01	Custom/Piece+Custom/StaticRock+Custom/Vegetation	Pickable
+cave_dome_bottom_lake	Custom/StaticRock+Custom/Water+?+Custom/Decal+Standard TwoSided+Custom/Creature	Pickable
+cave_new_crossroads01_hole	Custom/StaticRock+?	Pickable
+cave_new_crossroads01_hole_ice	Custom/StaticRock+?	Pickable
+cave_new_crossroads03	Custom/StaticRock+?	
+cave_new_icecorridor02	Custom/StaticRock+?	
+cave_new_icecorridor05	Custom/StaticRock+?	Pickable
+cave_shrine_endcap05	Custom/Piece+Custom/StaticRock+Custom/Decal	
+cave_shrine_endcap_noshrine02	Custom/StaticRock+Custom/Piece+Custom/Decal	
+halfBurried_forestcrypt_room1	Custom/StaticRock+?+Custom/Piece	Pickable
+dvergr_bossroom_middle_endcap01	Custom/StaticRock	
+dvergr_bossroom_middle_endcap02	Custom/StaticRock	
+dvergr_bossroom_middle_endcap03	Custom/StaticRock	
+dvergr_bossroom_top_endcap01	Custom/StaticRock	
+dvergr_bossroom_top_endcap02	Custom/StaticRock	
+dvergr_bossroom_top_endcap03	Custom/StaticRock	
+dvergr_new_bossroom_bottom_endcap_stair01	Custom/StaticRock	
+dvergr_new_bossroom_bottom_endcap_stair02	Custom/StaticRock	
+dvergr_new_bossroom_bottom_endcap_stair03	Custom/StaticRock	
+dvergr_new_bossroom_bottom_endcap_stair04	Custom/StaticRock	
+dvergr_new_bossroom_bottom_endcap_stair05	Custom/StaticRock	
+dvergr_new_bossroom_bottom_endcap_stair06	Custom/StaticRock	
+dvergr_new_bossroom_bottom_endcap_stair07	Custom/StaticRock	
+dvergr_new_bossroom_bottom_endcap_stair08	Custom/StaticRock	
+dvergr_new_bossroom_ENTRANCE02	Custom/Piece+?+Custom/StaticRock+Custom/Bonemass	Animator,Skinned
+dvergr_roombig_open02	Custom/StaticRock+Custom/Bonemass+?+Custom/Water	Pickable
+dvergr_room_TREASURE	Custom/Piece+Custom/Bonemass+Custom/StaticRock+?	Door,Pickable,Animator
+dvergr_room_TREASURE2	Custom/Piece+Custom/Bonemass+Custom/StaticRock+?	Door,Pickable,Animator
+morkhalla_endcap01	Custom/StaticRock+?+Custom/Piece+Particles/Standard Surface2+Custom/Blob	Pickable
+morkhalla_endcap02	Custom/StaticRock+Custom/Piece+Particles/Standard Surface2+?+Custom/Blob+Custom/Creature+Custom/Vegetation	Pickable
+morkhalla_entrance01	Custom/StaticRock+Custom/Piece+?+Custom/Vegetation+Custom/Blob+Particles/Standard Surface2	Door,Pickable,Animator
+morkhalla_entrance02	Custom/StaticRock+Custom/Piece+?+Custom/Vegetation+Particles/Standard Surface2+Custom/Blob	Door,Pickable,Animator
+morkhalla_floor01	Custom/StaticRock+Custom/Piece+Particles/Standard Surface2+?+Custom/Blob+Custom/Vegetation	Door,Pickable,Animator
+morkhalla_floor01_tall	Custom/StaticRock+Custom/Piece+Particles/Standard Surface2+?+Custom/Vegetation+Custom/Blob	Pickable
+morkhalla_floor02	Custom/StaticRock+Custom/Piece+Particles/Standard Surface2+?+Custom/Vegetation+Custom/Blob	Pickable
+morkhalla_floor02_tall	Custom/StaticRock+Custom/Piece+?+Custom/Vegetation+Custom/Blob+Particles/Standard Surface2	Pickable
+morkhalla_floor03	Custom/StaticRock+Custom/Piece+?+Particles/Standard Surface2+Custom/Blob+Custom/Vegetation	Pickable
+morkhalla_floor03_tall	Custom/StaticRock+Custom/Piece+?+Custom/Vegetation+Particles/Standard Surface2+Custom/Blob	Pickable
+morkhalla_floor04	Custom/StaticRock+Custom/Piece+Particles/Standard Surface2+?+Custom/Vegetation+Custom/Blob	Door,Pickable,Animator
+morkhalla_floor04_tall	Custom/StaticRock+Custom/Piece+Particles/Standard Surface2+?+Custom/Blob+Custom/Vegetation	Pickable
+morkhalla_floor05	Custom/StaticRock+Custom/Piece+?+Custom/Vegetation+Custom/Blob+Particles/Standard Surface2	Door,Pickable,Animator
+morkhalla_floor05_tall	Custom/StaticRock+Custom/Piece+Particles/Standard Surface2+?+Custom/Blob+Custom/Vegetation	Door,Pickable,Animator
+morkhalla_floor06	Custom/StaticRock+Custom/Piece+Particles/Standard Surface2+?+Custom/Blob+Custom/Vegetation	Door,Pickable,Animator
+morkhalla_floor06_tall	Custom/StaticRock+Custom/Piece+Particles/Standard Surface2+?+Custom/Blob+Custom/Vegetation	Pickable
+northvillage_fence1	Valheim/Snow Mesh+Custom/Piece	
+northvillage_fence2	Valheim/Snow Mesh+Custom/Piece	
+northvillage_granary	Valheim/Snow Mesh+Custom/Piece	Door,Animator
+northvillage_house1	Valheim/Snow Mesh+Custom/Piece+Custom/Creature+?+Custom/Rug+Custom/Vegetation+Standard TwoSided+Custom/StaticRock	Door,Animator
+northvillage_house2	Valheim/Snow Mesh+Custom/Piece+Custom/Rug+Custom/Creature+Custom/Vegetation+?+Standard TwoSided	Door,Animator
+northvillage_stable	Valheim/Snow Mesh+Custom/Piece+Custom/Rug+Custom/Vegetation	Pickable
+northvillage_tower	Valheim/Snow Mesh+Custom/Piece	Door,Animator
+northvillage_turnipfield	Valheim/Snow Mesh+Custom/Piece+Custom/Vegetation	
+northvillage_woodpile	Valheim/Snow Mesh+Custom/Piece+Custom/StaticRock	
+forestcrypt_new_BurialChamber02	?+Custom/StaticRock+Custom/Piece+Custom/Decal+Custom/Creature	Pickable
+forestcrypt_new_Burialchamber03	Custom/StaticRock+Custom/Decal+Custom/Piece+?	Pickable
+forestcrypt_new_Burialchamber04	Custom/StaticRock+Custom/Decal+Custom/Piece+?	Pickable
+forestcrypt_new_Burialchamber05	Custom/StaticRock+Custom/Decal+Custom/Piece+?	Pickable
+forestcrypt_room1	Custom/StaticRock+Custom/Decal+Custom/Piece+?	Pickable
+gobvill_bonfire	Custom/Piece+?	Pickable
+gobvill_campfire	Custom/StaticRock+Standard TwoSided+?+Valheim/Snow Mesh+Custom/Piece	
+gobvill_crafting	Custom/Piece+Valheim/Snow Mesh	
+gobvill_hut02	Custom/Piece+Custom/Vegetation+?+Valheim/Snow Mesh	
+gobvill_hut03	Custom/Piece+Custom/Vegetation+?	Pickable
+gobvill_hut1	Valheim/Snow Mesh+Custom/Piece+Custom/Vegetation	
+gobvill_platform	Custom/Vegetation+Custom/Piece+?+Valheim/Snow Mesh	
+gobvill_stakes	Valheim/Snow Mesh+Custom/Piece	
+gobvill_tent02	Custom/Piece+Custom/Vegetation+Custom/StaticRock+Standard TwoSided+?+Valheim/Snow Mesh	
+gobvill_tent1	Valheim/Snow Mesh+Custom/Piece+Custom/Vegetation+?+Custom/StaticRock+Standard TwoSided	
+meadowsvillage_greathall	Valheim/Snow Mesh+Custom/Piece+Custom/Creature	Door,Animator
+meadowsvillage_greathallruin	Valheim/Snow Mesh+Custom/Piece+Custom/Creature+?	Door,Animator
+meadowsvillage_house1	Valheim/Snow Mesh+Custom/Piece+?	Door,Animator
+meadowsvillage_house2	Valheim/Snow Mesh+Custom/Piece+?	Door,Animator
+meadowsvillage_longhouse	Valheim/Snow Mesh+Custom/Piece+Custom/Creature	Door,Animator
+meadowsvillage_longhouseruin	Valheim/Snow Mesh+Custom/Piece+?+Custom/Creature	Door,Animator
+meadowsvillage_road1	Valheim/Snow Mesh+Custom/Piece	Door,Animator
+meadowsvillage_stakewall3	Valheim/Snow Mesh+Custom/Piece	
+meadowsvillage_tower	Valheim/Snow Mesh+Custom/Piece+?	Door,Animator
+meadowsvillage_towerruin	Valheim/Snow Mesh+Custom/Piece+?	Door,Animator
+sunkencrypt_new_Corridor1	Custom/Water+Custom/StaticRock+Custom/Piece+?+Custom/Trilinearmap	
+sunkencrypt_new_Room1	Custom/Water+Custom/StaticRock+?+Custom/Piece+Custom/Flow+Custom/Trilinearmap	Pickable
+sunkencrypt_new_Room2	Custom/Water+Custom/StaticRock+?+Custom/Piece+Custom/Flow+Custom/Creature+Custom/Trilinearmap	Pickable
+sunkencrypt_new_Room3	Custom/StaticRock+?+Custom/Piece+Custom/Water+Custom/Creature+Custom/Trilinearmap	Pickable
+sunkencrypt_new_Room4	Custom/Water+Custom/StaticRock+?+Custom/Piece+Custom/Trilinearmap	Pickable
+woodfarm_farmhouse1	Valheim/Snow Mesh+Custom/Piece	Door,Animator
+woodfarm_farmhouse2	Valheim/Snow Mesh+Custom/Piece+?	Door,Animator
+woodfarm_farmhouse3	Valheim/Snow Mesh+Custom/Piece+?	Door,Animator
+woodfarm_fence1	Valheim/Snow Mesh+Custom/Piece	
+woodfarm_fence2	Valheim/Snow Mesh+Custom/Piece	
+woodfarm_henpen	Valheim/Snow Mesh+Custom/Piece+?	Pickable
+woodfarm_outhouse	Valheim/Snow Mesh+Custom/Piece+?	Door,Pickable,Animator
+woodfarm_road1	Valheim/Snow Mesh+Custom/Piece	
+woodfarm_signpost	Valheim/Snow Mesh+Custom/Piece	
+woodfarm_tower	Valheim/Snow Mesh+Custom/Piece+?	
+woodfarm_turnipfield	Valheim/Snow Mesh+Custom/Piece+Custom/Vegetation+?	Pickable
+woodfarm_woodpile	Valheim/Snow Mesh+Custom/Piece+Custom/StaticRock	
+woodfarm_yard	Custom/Piece+Valheim/Snow Mesh	
+plainsfortress_Hildir_endcap_balcony1	Valheim/Snow Mesh+Custom/Piece+Custom/StaticRock	
+plainsfortress_Hildir_endcap_barred	Custom/StaticRock+Custom/Piece	
+plainsfortress_Hildir_endcap_goblinbalcony1	Custom/Piece	
+plainsfortress_Hildir_endcap_middlewall01	Custom/StaticRock+Custom/Piece+?	
+plainsfortress_Hildir_endcap_middlewall02	Custom/StaticRock+Custom/Piece+?	
+plainsfortress_Hildir_endcap_middlewall03	Custom/StaticRock+Custom/Piece+?	
+plainsfortress_Hildir_endcap_middlewall04	Custom/StaticRock+Custom/Piece+?	
+plainsfortress_Hildir_endcap_middlewall05	Custom/StaticRock+Custom/Piece	
+plainsfortress_Hildir_endcap_middlewall06	Custom/StaticRock+Custom/Piece	
+plainsfortress_Hildir_endcap_middlewall07	Custom/StaticRock+Custom/Piece+?	
+plainsfortress_Hildir_endcap_middlewall08	Custom/StaticRock+Custom/Piece+?	
+plainsfortress_Hildir_endcap_window_barred	Custom/StaticRock+Custom/Piece	
+plainsfortress_Hildir_Floor0	Custom/StaticRock+Custom/Piece+?	
+plainsfortress_Hildir_Floor1	Custom/StaticRock+Custom/Piece+?	
+plainsfortress_Hildir_Floor2	Custom/StaticRock+Custom/Piece+?	
+plainsfortress_Hildir_Floor2_1	Custom/StaticRock+Custom/Piece+?	
+plainsfortress_Hildir_Floor2_2	Custom/StaticRock+Custom/Piece+?	
+plainsfortress_Hildir_Floor2_3	Custom/StaticRock+Custom/Piece+?	
+plainsfortress_Hildir_Floor2_4	Custom/StaticRock+Custom/Piece+?	
+plainsfortress_Hildir_Start	Custom/StaticRock+Custom/Piece	

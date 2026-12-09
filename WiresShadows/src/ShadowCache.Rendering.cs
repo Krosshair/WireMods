@@ -383,7 +383,7 @@ namespace WiresShadows
         // hearths, lanterns), as their prefab has them. Sconces, standing torches and the like get none.
         // Passing effects' lights (IsTemporary) get none in any mode.
         private static bool Allowed(Tracked t) => !t.Temporary &&
-            (Plugin.Shadows.Value != Plugin.ShadowMode.Performance || t.OriginalShadowLod || t.OriginalShadows != LightShadows.None);
+            (Plugin.Shadows.Value != Plugin.ShadowMode.Limited || t.OriginalShadowLod || t.OriginalShadows != LightShadows.None);
 
         private static float _spawnedAt = -10f;
 

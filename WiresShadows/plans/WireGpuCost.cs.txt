@@ -1,0 +1,502 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.Profiling;
+using UnityEngine.Rendering;
+using UnityEngine.Experimental.Rendering;
+
+// GPU time of Valheim's shader (one draw a renderer) against our packed shader (indirect draws), 3440x1440 deferred,
+// G-buffer pass only (GPU timestamps between CameraEvent.BeforeGBuffer and AfterGBuffer), empty-scene run subtracted.
+// WIRE_PART = list | creature | rug | twosided | cull | all
+public static class WireGpuCost
+{
+    const string BundlePath = @"D:\SteamLibrary\steamapps\common\Valheim\valheim_Data\StreamingAssets\SoftRef\Bundles\c4210710";
+    const string OutDir = @"C:\Users\kajet\AppData\Local\Temp\WireLive_gpucost\out";
+    const int W = 3440, H = 1440;
+
+    struct ItemBox { public Vector3 Center; public uint Batch; public Vector3 Extents; public uint Flags; public Vector4 LodPoint; public uint M0, M1, M2, M3; }
+    struct Part { public Renderer r; public Mesh mesh; public int sub; public Material mat; }
+
+    static StringBuilder Log = new StringBuilder();
+    static CustomSampler Samp; static Recorder Rec;
+    static Stack<IEnumerator> Stack = new Stack<IEnumerator>();
+    static Camera Cam; static RenderTexture Rt;
+    static AssetBundle Bundle;
+
+    static void Say(string s) { Log.AppendLine(s); Directory.CreateDirectory(OutDir); File.WriteAllText(Path.Combine(OutDir, "result_" + (Environment.GetEnvironmentVariable("WIRE_PART") ?? "all") + ".txt"), Log.ToString()); }
+
+    public static void Run()
+    {
+        Stack.Push(Main());
+        EditorApplication.update += Step;
+        EditorApplication.QueuePlayerLoopUpdate();
+    }
+
+    static void Step()
+    {
+        try
+        {
+            while (Stack.Count > 0)
+            {
+                var top = Stack.Peek();
+                if (!top.MoveNext()) { Stack.Pop(); continue; }
+                if (top.Current is IEnumerator sub) { Stack.Push(sub); continue; }
+                EditorApplication.QueuePlayerLoopUpdate();
+                return;
+            }
+        }
+        catch (Exception e) { Say("EXCEPTION " + e); Stack.Clear(); }
+        EditorApplication.update -= Step;
+        Say("done");
+        EditorApplication.Exit(0);
+    }
+
+    // ---------------------------------------------------------------- timing
+    // one frame: pre(), then the camera renders; the recorder reads what the GPU finished a frame or two ago
+    static IEnumerator Frames(Action pre, int warm, int n, List<double> res, bool camera)
+    {
+        for (int i = 0; i < warm + n; i++)
+        {
+            pre?.Invoke();
+            if (camera) Cam.Render();
+            yield return null;
+            if (i >= warm) res.Add(Rec.gpuElapsedNanoseconds / 1e6);
+        }
+    }
+
+    // share of screen pixels that are not black after a render (the objects are the only thing in the scene)
+    static string Coverage(string name)
+    {
+        Cam.Render();
+        var small = new RenderTexture(860, 360, 0, RenderTextureFormat.ARGB32);
+        Graphics.Blit(Rt, small);
+        var old = RenderTexture.active; RenderTexture.active = small;
+        var t = new Texture2D(860, 360, TextureFormat.RGBA32, false); t.ReadPixels(new Rect(0, 0, 860, 360), 0, 0); t.Apply();
+        RenderTexture.active = old;
+        var px = t.GetPixels32(); int lit = px.Count(c => c.r + c.g + c.b > 3);
+        Directory.CreateDirectory(OutDir); File.WriteAllBytes(Path.Combine(OutDir, name + ".png"), t.EncodeToPNG());
+        UnityEngine.Object.DestroyImmediate(t); small.Release();
+        return (100.0 * lit / px.Length).ToString("F2") + "% px";
+    }
+
+    static double Median(List<double> v) { var s = v.OrderBy(x => x).ToList(); return s[s.Count / 2]; }
+
+    // ---------------------------------------------------------------- setup
+    static void Globals()
+    {
+        var rnd = new System.Random(7);
+        var sky = new Texture2D(64, 64, TextureFormat.RGBAFloat, false);
+        sky.SetPixels(Enumerable.Range(0, 64 * 64).Select(i => new Color((float)rnd.NextDouble() * 0.6f, 0, 0, 1)).ToArray()); sky.Apply();
+        var noise = new Texture2D(64, 64, TextureFormat.RGBAFloat, false);
+        noise.SetPixels(Enumerable.Range(0, 64 * 64).Select(i => new Color((float)rnd.NextDouble(), (float)rnd.NextDouble(), 0, 1)).ToArray()); noise.Apply();
+        noise.wrapMode = TextureWrapMode.Repeat;
+        var noise3 = new Texture3D(16, 16, 16, TextureFormat.RGBAFloat, false);
+        noise3.SetPixels(Enumerable.Range(0, 4096).Select(i => new Color((float)rnd.NextDouble(), (float)rnd.NextDouble(), (float)rnd.NextDouble(), 1)).ToArray()); noise3.Apply();
+        Shader.SetGlobalTexture("_SkyAlphaTexture", sky); Shader.SetGlobalTexture("_NoiseTex", noise);
+        Shader.SetGlobalVector("_SkyAlphaPosition", new Vector3(3, 140, 5)); Shader.SetGlobalFloat("_Wet", 0.6f);
+        Shader.SetGlobalFloat("_SnowGlintSize", 0.2f); Shader.SetGlobalFloat("_SnowGlintDensity", 0.15f);
+        Shader.SetGlobalFloat("_SnowGlintStrength", 3f); Shader.SetGlobalFloat("_SnowGlintNoiseDensity", 1f);
+        Shader.SetGlobalFloat("_SnowGlintNoiseAmount", 80f); Shader.SetGlobalFloat("_SnowGlintViewAmount", 0.5f);
+        Shader.SetGlobalFloat("_SnowGlintTimeAmount", 3f); Shader.SetGlobalTexture("_SnowGlintOffsetNoise", noise3);
+        Shader.SetGlobalVector("_GlobalWind1", new Vector4(0.6f, 0f, 0.8f, 0.7f)); Shader.SetGlobalVector("_GlobalWind2", new Vector4(-0.3f, 0.1f, 0.95f, 0.4f)); Shader.SetGlobalFloat("_GlobalWindAlpha", 0.35f);
+        Shader.SetGlobalVector("_PlayerPosition", new Vector3(999999, 999999, 999999)); Shader.SetGlobalVector("_PlayerOldPosition", new Vector3(999999, 999999, 999999));
+        var fade = new GraphicsBuffer(GraphicsBuffer.Target.Structured, 65536, 4); fade.SetData(new float[65536]);
+        Shader.SetGlobalBuffer("_WireFade", fade); Shader.SetGlobalFloat("_WireNoFade", 1f);
+    }
+
+    static void Rig()
+    {
+        GraphicsSettings.SetShaderMode(BuiltinShaderType.DeferredShading, BuiltinShaderMode.UseBuiltin);
+        RenderSettings.ambientMode = AmbientMode.Flat; RenderSettings.ambientLight = new Color(.3f, .3f, .3f);
+        RenderSettings.fog = false; RenderSettings.skybox = null;
+        QualitySettings.shadows = ShadowQuality.Disable;
+        var sun = new GameObject("sun").AddComponent<Light>();
+        sun.type = LightType.Directional; sun.shadows = LightShadows.None; sun.intensity = 1.2f; sun.transform.rotation = Quaternion.Euler(40, 150, 0);
+        Cam = new GameObject("cam").AddComponent<Camera>();
+        Cam.renderingPath = RenderingPath.DeferredShading; Cam.allowHDR = true; Cam.allowMSAA = false;
+        Cam.clearFlags = CameraClearFlags.SolidColor; Cam.backgroundColor = Color.black;
+        Cam.fieldOfView = 60; Cam.farClipPlane = 2000; Cam.nearClipPlane = 0.1f;
+        Rt = new RenderTexture(W, H, 24, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+        Cam.targetTexture = Rt;
+        Samp = CustomSampler.Create("WireCost", true); Rec = Samp.GetRecorder(); Rec.enabled = true;
+        var b = new CommandBuffer(); b.BeginSample(Samp); Cam.AddCommandBuffer(CameraEvent.BeforeGBuffer, b);
+        var e = new CommandBuffer(); e.EndSample(Samp); Cam.AddCommandBuffer(CameraEvent.AfterGBuffer, e);
+        Globals();
+    }
+
+    static Texture2DArray OneLayer(Texture2D t)
+    {
+        var flags = t.mipmapCount > 1 ? TextureCreationFlags.MipChain : TextureCreationFlags.None;
+        var a = new Texture2DArray(t.width, t.height, 1, t.graphicsFormat, flags, t.mipmapCount)
+        { wrapModeU = t.wrapModeU, wrapModeV = t.wrapModeV, wrapModeW = t.wrapModeW, filterMode = t.filterMode, anisoLevel = t.anisoLevel, mipMapBias = t.mipMapBias, ignoreMipmapLimit = true };
+        for (int mip = 0; mip < t.mipmapCount; mip++) Graphics.CopyTexture(t, 0, mip, a, 0, mip);
+        return a;
+    }
+    static readonly string[] Vec = { "_Color", "_EmissionColor", "_MetalColor", "_MossColor" };
+    static readonly string[] Scal = { "_Glossiness", "_Metallic", "_MetallicAlphaGloss", "_MetalGloss", "_BumpScale", "_MossAlpha", "_MossBlend", "_MossNormal",
+        "_MossGloss", "_MossTransition", "_Cutoff", "_WaterlineOffset", "_TwoSidedNormals", "_AddRain", "_SnowSparkleLum", "_UseGlossMap" };
+    static readonly string[] CreatureOff = { "_UseStyles", "_SnowCover", "_Hue", "_Saturation", "_Value" };
+
+    static bool TakesCreature(Material m)
+    {
+        if (!m || m.shader.name != "Custom/Creature" || m.IsKeywordEnabled("NOISEGLOW")) return false;
+        foreach (var n in CreatureOff) if (m.HasFloat(n) && m.GetFloat(n) != 0f) return false;
+        return true;
+    }
+    static bool TakesRug(Material m) => m && m.shader.name == "Custom/Rug";
+    static bool TakesTwo(Material m)
+    {
+        if (!m || m.shader.name != "Standard TwoSided" || !m.IsKeywordEnabled("_ALPHATEST_ON")) return false;
+        foreach (string k in m.shaderKeywords) if (k != "_ALPHATEST_ON" && k != "_NORMALMAP" && k != "_EMISSION") return false;
+        return true;
+    }
+
+    class Kind { public string Name, ShaderAsset; public Func<Material, bool> Takes; public bool Table; public string[] Names; }
+
+    // ---------------------------------------------------------------- the three shader scenes
+    class Scene
+    {
+        public List<GameObject> Roots = new List<GameObject>();
+        public List<Part> Parts = new List<Part>();
+        public List<(Mesh, Material, GraphicsBuffer, Bounds, bool, ShadowCastingMode)> Draws = new List<(Mesh, Material, GraphicsBuffer, Bounds, bool, ShadowCastingMode)>();
+        public List<GraphicsBuffer> Bufs = new List<GraphicsBuffer>();
+        public int Prefabs, Renderers, Tris;
+        public GraphicsBuffer Inst, List, Items, Table;
+    }
+
+    static Scene Place(Kind k, List<GameObject> prefabs, int count, int cols, float spacing, string layout)
+    {
+        var sc = new Scene(); var rnd = new System.Random(5);
+        int rows = (count + cols - 1) / cols;
+        for (int i = 0; i < count; i++)
+        {
+            var pf = prefabs[i % prefabs.Count];
+            int cx = i % cols, cz = i / cols;
+            var pos = new Vector3((cx - (cols - 1) * .5f) * spacing, 0, (cz - (rows - 1) * .5f) * spacing);
+            var go = UnityEngine.Object.Instantiate(pf, pos, Quaternion.Euler(0, rnd.Next(360), 0));
+            foreach (var ps in go.GetComponentsInChildren<ParticleSystem>(true)) ps.gameObject.SetActive(false);
+            foreach (var lg in go.GetComponentsInChildren<LODGroup>(true))
+            {
+                var lods = lg.GetLODs();
+                for (int l = 1; l < lods.Length; l++) foreach (var r in lods[l].renderers) if (r) r.enabled = false;
+                lg.enabled = false;
+            }
+            foreach (var r in go.GetComponentsInChildren<MeshRenderer>(true)) if (r.sharedMaterials.Length > 0 && r.sharedMaterials.All(k.Takes)) { for (var tr = r.transform; tr != null; tr = tr.parent) tr.gameObject.SetActive(true); r.enabled = true; }
+            foreach (var r in go.GetComponentsInChildren<Renderer>(true))
+                if (!(r is MeshRenderer) || r.sharedMaterials.Any(m => !k.Takes(m))) r.enabled = false;
+            foreach (var mr in go.GetComponentsInChildren<MeshRenderer>(false))
+            {
+                if (!mr.enabled || !mr.gameObject.activeInHierarchy) continue;
+                var mf = mr.GetComponent<MeshFilter>();
+                if (!mf || !mf.sharedMesh || mr.sharedMaterials.Length > mf.sharedMesh.subMeshCount) { mr.enabled = false; continue; }
+                var mats = mr.sharedMaterials; sc.Renderers++;
+                for (int s = 0; s < mats.Length; s++) { sc.Parts.Add(new Part { r = mr, mesh = mf.sharedMesh, sub = s, mat = mats[s] }); sc.Tris += (int)(mf.sharedMesh.GetIndexCount(s) / 3); }
+            }
+            sc.Roots.Add(go);
+        }
+        sc.Prefabs = count;
+        return sc;
+    }
+
+    // camera 28 degrees down, as far back as it takes for the whole grid (and a bit of height) to sit inside the view
+    static void Frame(int cols, int rows, float spacing, float height, float minD)
+    {
+        var dir = Quaternion.Euler(28, 0, 0) * Vector3.forward;
+        float w = (cols - 1) * spacing * 0.5f + 0.5f, dp = (rows - 1) * spacing * 0.5f + 0.5f;
+        var corners = new List<Vector3>();
+        foreach (float sx in new[] { -1f, 1f }) foreach (float sz in new[] { -1f, 1f }) foreach (float y in new[] { 0f, height }) corners.Add(new Vector3(sx * w, y, sz * dp));
+        Cam.transform.rotation = Quaternion.LookRotation(dir);
+        for (float d = minD; d < 400; d += 0.25f)
+        {
+            Cam.transform.position = new Vector3(0, 0.3f, 0) - dir * d;
+            bool ok = true;
+            foreach (var c in corners) { var v = Cam.WorldToViewportPoint(c); if (v.z <= 0 || v.x < 0.03f || v.x > 0.97f || v.y < 0.03f || v.y > 0.97f) { ok = false; break; } }
+            if (ok) return;
+        }
+    }
+
+    static void BuildOwn(Scene sc, Kind k, Shader shader, bool table)
+    {
+        var parts = sc.Parts; var own = new Dictionary<Material, Material>();
+        var groups = parts.GroupBy(p => (p.mesh, p.sub, p.mat)).ToList();
+        var tableVals = new List<Vector4>(); var rows = new Dictionary<Material, int>();
+        var list = new List<uint>(); var instData = new List<Vector4>(); var itemData = new List<ItemBox>();
+        foreach (var g in groups)
+        {
+            int bas = list.Count;
+            if (!own.TryGetValue(g.Key.mat, out var m))
+            {
+                m = new Material(shader); m.CopyPropertiesFromMaterial(g.Key.mat); m.renderQueue = g.Key.mat.renderQueue; own[g.Key.mat] = m;
+                if (table)
+                {
+                    m.EnableKeyword("WIRE_MATERIAL_TABLE"); m.EnableKeyword("WIRE_TEXTURE_ARRAYS");
+                    int mask = 0; var src = g.Key.mat;
+                    string[] names = { "_MainTex", "_BumpMap", "_EmissionMap", "_MetallicGlossMap" }; int[] bits = { 1, 2, 16, 512 };
+                    for (int q = 0; q < names.Length; q++)
+                        if (src.GetTexture(names[q]) is Texture2D t2) { m.SetTexture("_WireArray" + names[q], OneLayer(t2)); mask |= bits[q]; }
+                    m.SetInteger("_WireTextureMask", mask);
+                    var row = new Vector4[11];
+                    for (int q = 0; q < Vec.Length; q++) if (src.HasVector(Vec[q]) || src.HasColor(Vec[q])) row[q] = src.GetVector(Vec[q]);
+                    for (int q = 0; q < Scal.Length; q++)
+                    {
+                        string nm = Scal[q]; if (!src.HasFloat(nm) && nm == "_UseGlossMap" && src.HasFloat("_UseGlossmap")) nm = "_UseGlossmap";
+                        if (src.HasFloat(nm)) { var v = row[4 + (q >> 2)]; v[q & 3] = src.GetFloat(nm); row[4 + (q >> 2)] = v; }
+                    }
+                    rows[g.Key.mat] = tableVals.Count; tableVals.AddRange(row);
+                }
+            }
+            foreach (var p in g)
+            {
+                int at = itemData.Count; list.Add((uint)at);
+                var o2w = p.r.localToWorldMatrix; var w2o = p.r.worldToLocalMatrix;
+                var d = new Vector4[8];
+                for (int c = 0; c < 4; c++) { d[c] = o2w.GetColumn(c); d[4 + c] = w2o.GetColumn(c); }
+                d[7].w = o2w.determinant < 0 ? -1 : 1; instData.AddRange(d);
+                itemData.Add(new ItemBox { Center = p.r.bounds.center, Extents = p.r.bounds.extents, M3 = table ? (uint)rows[g.Key.mat] : 0u });
+            }
+            var args = new GraphicsBuffer(GraphicsBuffer.Target.IndirectArguments, 1, GraphicsBuffer.IndirectDrawIndexedArgs.size);
+            args.SetData(new[] { new GraphicsBuffer.IndirectDrawIndexedArgs {
+                indexCountPerInstance = g.Key.mesh.GetIndexCount(g.Key.sub), instanceCount = (uint)(list.Count - bas),
+                startIndex = g.Key.mesh.GetIndexStart(g.Key.sub), baseVertexIndex = g.Key.mesh.GetBaseVertex(g.Key.sub), startInstance = (uint)bas } });
+            sc.Bufs.Add(args);
+            var bb = g.First().r.bounds; foreach (var p in g) bb.Encapsulate(p.r.bounds);
+            sc.Draws.Add((g.Key.mesh, m, args, bb, g.First().r.receiveShadows, ShadowCastingMode.Off));
+        }
+        sc.Inst = new GraphicsBuffer(GraphicsBuffer.Target.Structured, Math.Max(1, itemData.Count), 128); sc.Inst.SetData(instData);
+        sc.Items = new GraphicsBuffer(GraphicsBuffer.Target.Structured, Math.Max(1, itemData.Count), 64); sc.Items.SetData(itemData);
+        sc.List = new GraphicsBuffer(GraphicsBuffer.Target.Structured, Math.Max(1, list.Count), 4); sc.List.SetData(list);
+        sc.Bufs.AddRange(new[] { sc.Inst, sc.Items, sc.List });
+        if (table) { sc.Table = new GraphicsBuffer(GraphicsBuffer.Target.Structured, Math.Max(1, tableVals.Count), 16); sc.Table.SetData(tableVals); sc.Bufs.Add(sc.Table); }
+    }
+
+    static void BindOwn(Scene sc)
+    {
+        Shader.SetGlobalBuffer("_WireInst", sc.Inst); Shader.SetGlobalBuffer("_WireList", sc.List); Shader.SetGlobalBuffer("_WireItems", sc.Items);
+        if (sc.Table != null) Shader.SetGlobalBuffer("_WireMaterialValues", sc.Table);
+    }
+    static void DrawOwn(Scene sc)
+    {
+        foreach (var d in sc.Draws)
+        {
+            var rp = new RenderParams(d.Item2) { camera = Cam, lightProbeUsage = LightProbeUsage.BlendProbes, shadowCastingMode = d.Item6, receiveShadows = d.Item5, worldBounds = d.Item4 };
+            Graphics.RenderMeshIndirect(rp, d.Item1, d.Item3);
+        }
+    }
+    static void SetRef(Scene sc, bool on) { foreach (var p in sc.Parts) p.r.forceRenderingOff = !on; }
+    static void Destroy(Scene sc) { foreach (var g in sc.Roots) UnityEngine.Object.DestroyImmediate(g); foreach (var b in sc.Bufs) b.Release(); }
+
+    // ---------------------------------------------------------------- one shader
+    static IEnumerator Shaders(Kind k, int[] counts, int cols, float spacing, bool tableAlso, float height = 0.5f, float minD = 3f)
+    {
+        var shader = AssetDatabase.LoadAssetAtPath<Shader>(k.ShaderAsset);
+        if (!shader || !shader.isSupported) { Say(k.Name + ": shader not supported"); yield break; }
+        var prefabs = new List<GameObject>();
+        foreach (var n in Bundle.GetAllAssetNames())
+        {
+            if (!n.EndsWith(".prefab")) continue;
+            string nm = Path.GetFileNameWithoutExtension(n);
+            if (k.Names != null && !k.Names.Contains(nm)) continue;
+            var go = Bundle.LoadAsset<GameObject>(n);
+            if (go && go.GetComponentsInChildren<MeshRenderer>(true).Any(r => r.sharedMaterials.Any(k.Takes))) prefabs.Add(go);
+        }
+        if (Environment.GetEnvironmentVariable("WIRE_PART") == "list") { Say(k.Name + " prefabs: " + string.Join(", ", prefabs.Select(p => p.name))); yield break; }
+        Say("== " + k.Name + ": " + prefabs.Count + " distinct prefabs: " + string.Join(", ", prefabs.Select(p => p.name)));
+        foreach (int count in counts)
+        foreach (bool table in tableAlso ? new[] { true, false } : new[] { k.Table })
+        {
+            int c = cols; if (count > 100) c = cols * 3;
+            var sc = Place(k, prefabs, count, c, spacing, "");
+            Frame(c, (count + c - 1) / c, spacing, height, minD);
+            BuildOwn(sc, k, shader, table);
+            BindOwn(sc);
+            int draws = sc.Draws.Count;
+            var rb = new List<double>(); var rr = new List<double>(); var ro = new List<double>();
+            SetRef(sc, true); string covRef = Coverage(k.Name.Split(' ')[0].Replace("/", "_") + "_" + count + (table ? "t" : "p") + "_ref");
+            SetRef(sc, false); DrawOwn(sc); string covOwn = Coverage(k.Name.Split(' ')[0].Replace("/", "_") + "_" + count + (table ? "t" : "p") + "_own");
+            Say("  coverage " + covRef + " | " + covOwn + " | camera " + Cam.transform.position.ToString("F1"));
+            const int reps = 6;
+            for (int rep = 0; rep < reps; rep++)
+            {
+                var a = new List<double>(); var b = new List<double>(); var cc = new List<double>();
+                SetRef(sc, false); yield return Frames(null, 6, 16, a, true);
+                SetRef(sc, true); yield return Frames(null, 6, 16, b, true);
+                SetRef(sc, false); yield return Frames(() => DrawOwn(sc), 6, 16, cc, true);
+                double ma = Median(a), mb = Median(b), mc = Median(cc);
+                rb.Add(ma); rr.Add(mb - ma); ro.Add(mc - ma);
+            }
+            string F(List<double> v) => $"{v.Min():F3} / {Median(v):F3} / {v.Max():F3}";
+            Say($"{k.Name} x{count} prefabs ({sc.Renderers} renderers, {sc.Parts.Count} parts, {sc.Tris} tris){(table ? " table+arrays" : " plain")}: Valheim {sc.Parts.Count} draws, ours {draws} draws | GPU ms over {reps} runs (min/median/max, empty scene {Median(rb):F3} subtracted): Valheim {F(rr)} | ours {F(ro)}");
+            Destroy(sc);
+            yield return null;
+        }
+    }
+
+    // ---------------------------------------------------------------- the cull compute
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct CullItem { public Vector3 center; public uint batch; public Vector3 extents; public uint flags; public Vector3 lodPoint; public uint lod; public uint mask, pad0, gen, pad2; }
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct CullBatch { public uint shown, shadow, argShown, argShadow, members, count, p0, p1; }
+
+    static IEnumerator Cull()
+    {
+        var cs = AssetDatabase.LoadAssetAtPath<ComputeShader>("Assets/WirePieceCull.compute");
+        int kCull = cs.FindKernel("Cull"), kTiles = cs.FindKernel("CompactTiles"), kPack = cs.FindKernel("CompactPack");
+        // camera: looks along +z from the origin, 60 deg vertical, 3440x1440
+        var cam = Cam; cam.transform.position = Vector3.zero; cam.transform.rotation = Quaternion.identity;
+        var view = cam.worldToCameraMatrix; var proj = cam.projectionMatrix;
+        var gpuProj = GL.GetGPUProjectionMatrix(proj, false); var vp = gpuProj * view;
+        var planes = GeometryUtility.CalculateFrustumPlanes(cam);
+        var planeVec = planes.Select(p => new Vector4(p.normal.x, p.normal.y, p.normal.z, p.distance)).ToArray();
+        // depth pyramid: half size, farthest (x) and nearest (y) per texel, random walls 3..100 m so part of the boxes hide
+        int hw = W / 2, hh = H / 2; int levels = (int)Mathf.Floor(Mathf.Log(Mathf.Max(hw, hh), 2)) + 1;
+        var hiz = new Texture2D(hw, hh, TextureFormat.RGFloat, true, true) { filterMode = FilterMode.Point };
+        {
+            var rnd = new System.Random(3);
+            var cur = new Vector2[hw * hh]; int cw = hw, ch = hh;
+            for (int y = 0; y < hh; y++) for (int x = 0; x < hw; x++) { float z = 3f + 97f * (float)Math.Pow(rnd.NextDouble(), 2); float raw = 0.1f / z; cur[y * hw + x] = new Vector2(raw, raw); }
+            for (int m = 0; m < levels; m++)
+            {
+                hiz.SetPixelData(cur, m);
+                int nw = Math.Max(1, cw / 2), nh = Math.Max(1, ch / 2); var nx = new Vector2[nw * nh];
+                for (int y = 0; y < nh; y++) for (int x = 0; x < nw; x++)
+                {
+                    float f = 1e9f, n = -1e9f;
+                    for (int dy = 0; dy < 2; dy++) for (int dx = 0; dx < 2; dx++) { var v = cur[Math.Min(ch - 1, y * 2 + dy) * cw + Math.Min(cw - 1, x * 2 + dx)]; f = Mathf.Min(f, v.x); n = Mathf.Max(n, v.y); }
+                    nx[y * nw + x] = new Vector2(f, n);
+                }
+                cur = nx; cw = nw; ch = nh;
+            }
+            hiz.Apply(false);
+        }
+        Say("-- cull compute (WirePieceCull: Cull + CompactTiles + CompactPack, the screen path every frame), 3440x1440 camera, depth pyramid " + hw + "x" + hh + " x" + levels + " levels");
+        var cb = new CommandBuffer();
+        foreach (string layoutName in new[] { "spread", "all in view" })
+        foreach (string shape in new[] { "400 batches, equal", "40 big batches hold 80%" })
+        foreach (int N in new[] { 5000, 20000, 50000 })
+        foreach (bool useHiZ in new[] { true, false })
+        {
+            if (!useHiZ && shape != "400 batches, equal") continue;
+            var rnd = new System.Random(11 + N);
+            // batch sizes
+            int G = 400; var sizes = new int[G];
+            if (shape.StartsWith("400")) { for (int i = 0; i < G; i++) sizes[i] = N / G; }
+            else { for (int i = 0; i < 40; i++) sizes[i] = (int)(N * 0.8) / 40; for (int i = 40; i < G; i++) sizes[i] = (int)(N * 0.2) / (G - 40); }
+            int total = sizes.Sum();
+            var items = new CullItem[total]; var members = new uint[total]; var batches = new CullBatch[G];
+            var lodDist = new float[] { 25, 70, 1e30f, 25, 70, 1e30f };
+            int at = 0; uint listAt = 0; int ids = 0;
+            for (int g = 0; g < G; g++)
+            {
+                int cap = Mathf.NextPowerOfTwo(Mathf.Max(sizes[g], 16));
+                batches[g] = new CullBatch { shown = listAt, shadow = listAt + (uint)cap, argShown = (uint)(g * 2), argShadow = (uint)(g * 2 + 1), members = (uint)at, count = (uint)sizes[g] };
+                for (int i = 0; i < sizes[g]; i++)
+                {
+                    Vector3 p;
+                    if (layoutName == "spread") { float ang = (float)(rnd.NextDouble() * Math.PI * 2), r = 4 + 120 * (float)Math.Sqrt(rnd.NextDouble()); p = new Vector3(Mathf.Sin(ang) * r, (float)rnd.NextDouble() * 15 - 2, Mathf.Cos(ang) * r); }
+                    else { float z = 8 + 70 * (float)rnd.NextDouble(); float hh2 = z * Mathf.Tan(25 * Mathf.Deg2Rad) * 0.9f, hw2 = hh2 * W / H; p = new Vector3((float)(rnd.NextDouble() * 2 - 1) * hw2, (float)(rnd.NextDouble() * 2 - 1) * hh2, z); }
+                    bool lod = (i & 1) == 0;
+                    items[ids] = new CullItem { center = p, batch = (uint)g, extents = Vector3.one * (0.4f + (float)rnd.NextDouble() * 2f), flags = (uint)(1 | 2 | 16 | (lod ? 8 : 0)), lodPoint = p, lod = (uint)(lod ? (0 | (3 << 16)) : 0), mask = (uint)(1 << (i % 3)), gen = 0 };
+                    members[at + i] = (uint)ids++;
+                }
+                at += sizes[g]; listAt += (uint)cap * 2;
+            }
+            // compact jobs as SendCompactTiles
+            int TileCount(int n) => Math.Max(1, (n + 255) / 256);
+            var tiles = new List<Vector4Int>(); int multi = 0;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                for (int g = 0; g < G; g++)
+                {
+                    int first = tiles.Count, tc = TileCount(sizes[g]);
+                    if ((tc == 1) != (pass == 1)) continue;
+                    for (int t = 0; t < tc; t++) tiles.Add(new Vector4Int(g, t, first, tc));
+                }
+                if (pass == 0) multi = tiles.Count;
+            }
+            var bItems = new GraphicsBuffer(GraphicsBuffer.Target.Structured, total, 64); bItems.SetData(items);
+            var bBatches = new GraphicsBuffer(GraphicsBuffer.Target.Structured, G, 32); bBatches.SetData(batches);
+            var bMembers = new GraphicsBuffer(GraphicsBuffer.Target.Structured, total, 4); bMembers.SetData(members);
+            var bVis = new GraphicsBuffer(GraphicsBuffer.Target.Structured, total, 4);
+            var bLod = new GraphicsBuffer(GraphicsBuffer.Target.Structured, lodDist.Length, 4); bLod.SetData(lodDist);
+            var bFadeS = new GraphicsBuffer(GraphicsBuffer.Target.Structured, total, 16);
+            var bFade = new GraphicsBuffer(GraphicsBuffer.Target.Structured, total, 4);
+            var bArgs = new GraphicsBuffer(GraphicsBuffer.Target.Raw, G * 10, 4);
+            var bList = new GraphicsBuffer(GraphicsBuffer.Target.Structured, (int)listAt, 4);
+            var bTemp = new GraphicsBuffer(GraphicsBuffer.Target.Structured, (int)listAt, 4);
+            var tdata = tiles.Select(v => new Vector4(v.x, v.y, v.z, v.w)).Select(v => new uint[] { (uint)v.x, (uint)v.y, (uint)v.z, (uint)v.w }).SelectMany(x => x).ToArray();
+            var bTiles = new GraphicsBuffer(GraphicsBuffer.Target.Structured, tiles.Count, 16); bTiles.SetData(tdata);
+            var bCounts = new GraphicsBuffer(GraphicsBuffer.Target.Structured, tiles.Count, 4);
+            var argsInit = new uint[G * 10]; for (int g = 0; g < G * 2; g++) { argsInit[g * 5] = 100; argsInit[g * 5 + 2] = 0; } bArgs.SetData(argsInit);
+
+            cb.Clear();
+            cb.BeginSample(Samp);
+            cb.SetComputeVectorArrayParam(cs, "_WirePlanes", planeVec);
+            cb.SetComputeVectorParam(cs, "_WireEye", new Vector4(0, 0, 0, 0));
+            cb.SetComputeIntParam(cs, "_WireMaxLod", 0); cb.SetComputeIntParam(cs, "_WireItemCount", total);
+            cb.SetComputeFloatParam(cs, "_WireFadeStep", 0f);
+            cb.SetComputeMatrixParam(cs, "_WireHiZVP", vp);
+            cb.SetComputeVectorParam(cs, "_WireHiZCam", useHiZ ? new Vector4(proj[0, 0], proj[1, 1], 0.5f, 1f) : Vector4.zero);
+            cb.SetComputeVectorParam(cs, "_ZB", new Vector4(1000f / 0.3f - 1, 1, (1000f / 0.3f - 1) / 1000f, 1f / 1000f));
+            cb.SetComputeIntParams(cs, "_HiZInfo", hw, hh, levels, 1);
+            cb.SetComputeFloatParam(cs, "_Reversed", 1f);
+            cb.SetComputeTextureParam(cs, kCull, "_HiZ", hiz);
+            cb.SetComputeBufferParam(cs, kCull, "_WireItems", bItems); cb.SetComputeBufferParam(cs, kCull, "_WireLodDist", bLod); cb.SetComputeBufferParam(cs, kCull, "_WireVis", bVis);
+            cb.SetComputeBufferParam(cs, kCull, "_WireFadeState", bFadeS); cb.SetComputeBufferParam(cs, kCull, "_WireFadeRW", bFade);
+            cb.DispatchCompute(cs, kCull, (total + 63) / 64, 1, 1);
+            int width = Math.Min(65535, tiles.Count), height = (tiles.Count + width - 1) / width;
+            cb.SetComputeIntParam(cs, "_WireCompactJobCount", tiles.Count); cb.SetComputeIntParam(cs, "_WireCompactJobWidth", width);
+            foreach (int kk in new[] { kTiles, kPack })
+            {
+                cb.SetComputeBufferParam(cs, kk, "_WireBatches", bBatches); cb.SetComputeBufferParam(cs, kk, "_WireMembers", bMembers); cb.SetComputeBufferParam(cs, kk, "_WireVis", bVis);
+                cb.SetComputeBufferParam(cs, kk, "_WireCompactTiles", bTiles); cb.SetComputeBufferParam(cs, kk, "_WireCompactCounts", bCounts); cb.SetComputeBufferParam(cs, kk, "_WireCompactTemp", bTemp);
+                cb.SetComputeBufferParam(cs, kk, "_WireArgs", bArgs); cb.SetComputeBufferParam(cs, kk, "_WireListRW", bList);
+            }
+            cb.DispatchCompute(cs, kTiles, width, height, 1);
+            if (multi > 0) { int w2 = Math.Min(65535, multi), h2 = (multi + w2 - 1) / w2; cb.SetComputeIntParam(cs, "_WireCompactJobCount", multi); cb.SetComputeIntParam(cs, "_WireCompactJobWidth", w2); cb.DispatchCompute(cs, kPack, w2, h2, 1); }
+            cb.EndSample(Samp);
+
+            // how many are shown, from one run
+            Graphics.ExecuteCommandBuffer(cb);
+            var vis = new uint[total]; bVis.GetData(vis); int shownN = vis.Count(v => (v & 1) != 0), castN = vis.Count(v => (v & 2) != 0);
+            var rs = new List<double>(); var runs = new List<double>();
+            for (int rep = 0; rep < 6; rep++)
+            {
+                var a = new List<double>();
+                for (int i = 0; i < 6 + 16; i++) { Graphics.ExecuteCommandBuffer(cb); yield return null; if (i >= 6) a.Add(Rec.gpuElapsedNanoseconds / 1e6); }
+                runs.Add(Median(a));
+            }
+            Say($"cull {layoutName}, {shape}, {total} items, hiz {(useHiZ ? "on" : "off")}: shown {shownN}, casting {castN}, {tiles.Count} tile jobs ({multi} multi-tile): GPU ms over 6 runs (min/median/max) {runs.Min():F4} / {Median(runs):F4} / {runs.Max():F4}");
+            foreach (var b in new[] { bItems, bBatches, bMembers, bVis, bLod, bFadeS, bFade, bArgs, bList, bTemp, bTiles, bCounts }) b.Release();
+        }
+    }
+    struct Vector4Int { public int x, y, z, w; public Vector4Int(int a, int b, int c, int d) { x = a; y = b; z = c; w = d; } }
+
+    static IEnumerator Main()
+    {
+        string part = Environment.GetEnvironmentVariable("WIRE_PART") ?? "all";
+        Say("gpu " + SystemInfo.graphicsDeviceName + " (" + SystemInfo.graphicsDeviceType + "), " + W + "x" + H + ", Unity " + Application.unityVersion + ", part " + part);
+        Bundle = AssetBundle.GetAllLoadedAssetBundles().FirstOrDefault(b => b.name.Contains("c4210710")) ?? AssetBundle.LoadFromFile(BundlePath);
+        Rig();
+        // sanity: is the GPU recorder alive
+        var probe = new List<double>(); yield return Frames(null, 3, 6, probe, true);
+        Say("empty frame GPU ms (G-buffer pass): " + string.Join(", ", probe.Select(x => x.ToString("F4"))) + "  recorder valid " + Rec.isValid);
+        var creature = new Kind { Name = "Custom/Creature -> WireCreature", ShaderAsset = "Assets/WireCreature.shader", Takes = TakesCreature, Table = true };
+        var rug = new Kind { Name = "Custom/Rug -> WireRug", ShaderAsset = "Assets/WireRug.shader", Takes = TakesRug };
+        var two = new Kind { Name = "Standard TwoSided -> WireTwoSided", ShaderAsset = "Assets/WireTwoSided.shader", Takes = TakesTwo };
+        if (part == "list") { yield return Shaders(creature, new int[0], 8, 0.4f, false); yield return Shaders(rug, new int[0], 5, 3.5f, false); yield return Shaders(two, new int[0], 5, 3f, false); yield break; }
+        // what a base shows: placed food, mead, feasts, a few trophies; the ten vanilla rugs; fire pits, braziers, oven
+        creature.Names = new[] { "CookedEgg", "MashedMeat", "Salad", "MarinatedGreens", "ScorchingMedley", "CookedMooseMeat", "SerpentMeatCooked", "CookedAsksvinMeat",
+            "MeadHasty", "MeadHealthMedium", "MeadHealthMinor", "MeadLightfoot", "MeadStrength", "MeadSwimmer", "MeadTamer", "MeadBzerker", "MeadBugRepellent", "MeadTrollPheromones" };
+        rug.Names = new[] { "jute_carpet", "jute_carpet_blue", "rug_Bjorn", "rug_asksvin", "rug_deer", "rug_fur", "rug_moose", "rug_seal", "rug_straw", "rug_wolf" };
+        two.Names = new[] { "fire_pit", "piece_brazierceiling01", "piece_brazierfloor01", "piece_brazierfloor02", "piece_oven", "MountainKit_brazier", "CastleKit_brazier", "fire_pit_haldor", "MountainKit_brazier_blue", "MountainKit_brazier_purple" };
+        if (part == "creature" || part == "all") yield return Shaders(creature, new[] { 40, 400 }, 8, 0.45f, true, 0.4f, 3f);
+        if (part == "rug" || part == "all") yield return Shaders(rug, new[] { 10, 100 }, 5, 3.5f, false, 0.1f, 6f);
+        if (part == "twosided" || part == "all") yield return Shaders(two, new[] { 15, 150 }, 5, 3f, false, 1.5f, 6f);
+        if (part == "cull" || part == "all") yield return Cull();
+    }
+}

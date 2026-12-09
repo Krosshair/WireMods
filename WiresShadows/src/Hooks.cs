@@ -159,7 +159,7 @@ namespace WiresShadows
         // Re-render once the door has swung.
         private static void Postfix(Door __instance, bool __state)
         {
-            if (__state) ShadowCache.DoorMoved(__instance);
+            if (__state) { ShadowCache.DoorMoved(__instance); Instancing.DoorMoved(__instance); }
         }
     }
 

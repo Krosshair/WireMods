@@ -26,7 +26,9 @@ namespace WiresShadows
             "_TwoSidedNormals", "_AddRain", "_SnowSparkleLum", "_UseGlossMap"
         };
         private static readonly HashSet<string> s_tableProperties = MakeTableProperties();
-        private static HashSet<string> MakeTableProperties() { var set=new HashSet<string>(MaterialVectorNames); set.UnionWith(MaterialScalarNames);return set; }
+        // Valheim's Creature shader spells it _UseGlossmap, its rock shader _UseGlossMap: one table slot.
+        private const string UseGlossmapCreature = "_UseGlossmap";
+        private static HashSet<string> MakeTableProperties() { var set=new HashSet<string>(MaterialVectorNames); set.UnionWith(MaterialScalarNames);set.Add(UseGlossmapCreature);return set; }
         private static readonly Dictionary<(Material,bool), MaterialEntry> s_materialEntries =
             new Dictionary<(Material,bool), MaterialEntry>();
         private static readonly Dictionary<string, List<MaterialFamily>> s_materialFamilies =
@@ -68,6 +70,8 @@ namespace WiresShadows
             var draw = new Material(shader) { name = original.name + " (batched)" };
             draw.CopyPropertiesFromMaterial(original);
             if (shader == RockShader) draw.SetFloat("_WireNoInst", original.enableInstancing ? 0f : 1f);
+            if (shader == RugShader) draw.renderQueue = original.renderQueue; // the second fur layers sit at 2201
+            if (shader == TwoSidedShader) draw.renderQueue = original.renderQueue;
             if (varied) draw.EnableKeyword("WIRE_UV_INSTANCE");
             return draw;
         }
@@ -145,11 +149,15 @@ namespace WiresShadows
             for (int i=0;i<MaterialVectorNames.Length;i++)
                 if(draw.HasVector(MaterialVectorNames[i]) || draw.HasColor(MaterialVectorNames[i])) s_materialScratch[i]=draw.GetVector(MaterialVectorNames[i]);
             for (int i=0;i<MaterialScalarNames.Length;i++)
-                if(draw.HasFloat(MaterialScalarNames[i]))
+            {
+                string scalar=MaterialScalarNames[i];
+                if(!draw.HasFloat(scalar) && draw.HasFloat(UseGlossmapCreature) && scalar=="_UseGlossMap") scalar=UseGlossmapCreature;
+                if(draw.HasFloat(scalar))
                 {
                     int row=4+(i>>2);Vector4 v=s_materialScratch[row];
-                    v[i&3]=draw.GetFloat(MaterialScalarNames[i]);s_materialScratch[row]=v;
+                    v[i&3]=draw.GetFloat(scalar);s_materialScratch[row]=v;
                 }
+            }
         }
 
         private static int InternMaterialRow(MaterialFamily family)

@@ -81,7 +81,7 @@ namespace WiresShadows
             if (Placements.Count > 0)
                 UpdatePlacements();
             UpdateStandHandoffs(); // Dropped items no longer need a static-map handoff.
-            if (!_active || !Plugin.UseShader.Value || !Plugin.CachedShadows || Plugin.BenchNoMoving ||
+            if (!_active || !Plugin.UseShader.Value || !Plugin.CachedShadows ||
                 _dynMaps == null || !Batching ||
                 _slots.Length == 0)
                 return;
@@ -511,8 +511,6 @@ namespace WiresShadows
         }
         private CommandBuffer _frameCb;
         private bool _framePending;
-        // After the benchmark left them out (Plugin.BenchNoMoving): every moving face drawn again.
-        internal static void BenchmarkMovingBack() => Instance?.InvalidateMovingFaces();
 
         private void OnEnable() => Camera.onPreCull += RunFrame;
         private void OnDisable() { Camera.onPreCull -= RunFrame; }

@@ -3,6 +3,24 @@
 Written 2026-12-08 by Opus for execution by a later model. Read this whole file, then the linked plan for the step you do.
 Detail plans: SUN_SHADOW_LIST.md (built, staged), VBAO.md, CLOUD_SHADOWS.md. Ledger and rejected ideas: ../workflow.md.
 
+## Status 2026-12-09 (shipped in 0.8.0/0.8.1; the older status blocks below are history)
+| Step | Result |
+|---|---|
+| A1 sun view cut | In the build, default on (proven identical in WireLive, N=200 and 700, Assets/Editor/WireSunViewCutTest.cs) |
+| A2 default selection | Done: "Sun cascade selection" default on |
+| A3, A4 | Rejected (see below) |
+| A5 contact skip | In the build (mask floor in ContactShadows.cs, shader in the embedded bundle) |
+| A6 idle overhead, A7 shared depth pyramid | Not done; no code-proven cause for A6, A7 is about .02-.05 ms |
+| A8, A9 moving shadows, tiled lights | In the build; not re-ranked |
+| B1 VBAO | Dropped for good (he wants Valheim's AO look); the "Bitmask ambient occlusion" line in old config files is an orphan |
+| B2 cloud shadows | In the build, default on |
+| B3a derived trace length | Not wanted: the map texel is about a centimetre, so it would shorten the reach to a few pixels |
+| B3b writer ownership | Skipped: needs an R32_UINT target (about 4x memory, est. .05 ms on a 4090, .2 ms on a 1070) for a fix nobody saw; overlaps only near the sun's screen position |
+| B3c point-light contact shadows | Not started, needs his go |
+| B1b hybrid AO (prototype, WireLive 2026-12-09) | Structures (batched pieces, marked in G-buffer 2 alpha) get the bitmask, everything else keeps Valheim's GTAO. Distance from ray traced on structures .198 -> .137 (half size .133), foliage unchanged. Looks different from Valheim on 30-40% of structure pixels (his call: he likes it). Cost, RTX 4090, 3440x1440, occlusion pass only: GTAO half .09-.17 ms, bitmask 1x8 half .19-.23 ms, full .85 ms (lab shader, not the mip-optimised one). Needs: WirePiece writes alpha 0, one Amplify occlusion shader with both branches (GTAOReference.shader is the port), his bundle build. Files: plans/hybrid_ao_report.txt, hybrid_ao_cost.txt, hybrid_ao_sheet.jpg |
+Open idea: contact reach as a fixed world length (a number he must give; close-up needs more than 188 samples, so a bigger kernel).
+Release lesson: never embed or load a native binary (0.8.0 was held back by Thunderstore and Hexium for WireGpuProbe.dll). GPU per-pass timing is gone with it.
+
 ## Status 2026-12-08: track A, WireLive tests done
 - Valheim/LightRework are Unity 6000.0.75f1 (not 2022.3); CGIncludes are local.
 - A2: the cut already exists in the experimental selection. Open: whether that setting defaults on (his call).

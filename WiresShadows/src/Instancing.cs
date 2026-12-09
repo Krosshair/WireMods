@@ -28,7 +28,7 @@ namespace WiresShadows
     // property block (highlighted, snowy, Ashlands damage), two-sided shadow casters.
     internal static partial class Instancing
     {
-        internal static Shader PieceShader, RockShader, VegShader;
+        internal static Shader PieceShader, RockShader, VegShader, CreatureShader, RugShader, TwoSidedShader;
         internal static ComputeShader CullCompute;
 
         private static bool Wanted =>
@@ -475,6 +475,10 @@ namespace WiresShadows
             internal readonly List<Renderer> FaceRenderers = new List<Renderer>(); // Valheim's still, in the cached maps from here
             internal readonly List<Inst> Insts = new List<Inst>();
             internal bool NothingLeft; // a light sorting it found every part in batches or left out (ShadowCache.SortRoot)
+            internal readonly List<Animator> Animators = new List<Animator>(1); // a door's: its parts move with them (Instancing.Doors.cs)
+            internal readonly List<Inst> Moving = new List<Inst>(4);
+            internal bool Following;
+            internal float Until;
         }
 
         // A LOD group shape (size and transition heights): where its distances sit in _WireLodDist.
@@ -557,6 +561,7 @@ namespace WiresShadows
             HoldsDue();
             if (s_pending.Count > 0) RegisterPending();
             RigidFrame(cam);
+            if (s_swinging.Count > 0) DoorsFollow();
             for (int i = 0; i < s_boundsDirty.Count; i++) SetBounds(s_boundsDirty[i]);
             s_boundsDirty.Clear();
 
@@ -1357,10 +1362,34 @@ namespace WiresShadows
                 s = name == "Custom/Piece" ? (Plugin.BatchPieces.Value ? PieceShader : null)
                     : name == "Custom/StaticRock" ? (Plugin.BatchRocks.Value && RockShader != null && RockShader.isSupported && !m.IsKeywordEnabled("_FRESNEL_ON") ? RockShader : null)
                     : name == "Custom/Vegetation" ? (Plugin.BatchTrees.Value && VegShader != null && VegShader.isSupported && !m.IsKeywordEnabled("_USEMETALMAP_ON") ? VegShader : null)
+                    : name == "Custom/Creature" ? (Plugin.BatchPieces.Value && CreatureShader != null && CreatureShader.isSupported && CreatureBatchable(m) ? CreatureShader : null)
+                    : name == "Custom/Rug" ? (Plugin.BatchPieces.Value && RugShader != null && RugShader.isSupported ? RugShader : null)
+                    : name == "Standard TwoSided" ? (Plugin.BatchPieces.Value && TwoSidedCutout(m) ? TwoSidedShader : null)
                     : null;
                 s_batchShader[m] = s;
             }
             return s;
+        }
+
+        // WireCreature leaves out the noise glow, styles, snow cover and the hue/saturation/value shift:
+        // a material that uses one of them stays Valheim's. At 0 they change nothing (see the shader).
+        private static bool CreatureBatchable(Material m)
+        {
+            if (m.IsKeywordEnabled("NOISEGLOW")) return false;
+            foreach (string name in s_creatureOff)
+                if (m.HasFloat(name) && m.GetFloat(name) != 0f) return false;
+            return true;
+        }
+        private static readonly string[] s_creatureOff = { "_UseStyles", "_SnowCover", "_Hue", "_Saturation", "_Value" };
+
+        // WireTwoSided has the cutout look with an optional normal map and emission: anything else
+        // (metal/gloss map, parallax, detail, blended modes) stays with Valheim's renderer.
+        private static bool TwoSidedCutout(Material m)
+        {
+            if (TwoSidedShader == null || !TwoSidedShader.isSupported || !m.IsKeywordEnabled("_ALPHATEST_ON")) return false;
+            foreach (string k in m.shaderKeywords)
+                if (k != "_ALPHATEST_ON" && k != "_NORMALMAP" && k != "_EMISSION") return false;
+            return true;
         }
 
         private static readonly List<MeshRenderer> s_found = new List<MeshRenderer>(32);
@@ -1400,12 +1429,13 @@ namespace WiresShadows
                 return Register(p, type, true, PieceKey(p), false, fixedHousing, true);
             if (!s_skipType.TryGetValue(type, out bool skip))
                 s_skipType[type] = skip =
-                    p.GetComponentInChildren<Door>(true) || p.GetComponentInChildren<Ship>(true) || p.GetComponentInChildren<Vagon>(true) ||
-                    p.GetComponentInChildren<Windmill>(true) || p.GetComponentInChildren<Turret>(true) || p.GetComponentInChildren<Animator>(true) ||
+                    p.GetComponentInChildren<Ship>(true) || p.GetComponentInChildren<Vagon>(true) ||
+                    p.GetComponentInChildren<Windmill>(true) || p.GetComponentInChildren<Turret>(true) || AnimatorBesidesDoors(p) ||
                     p.GetComponentInChildren<Smelter>(true) || p.GetComponentInChildren<ItemStand>(true) || p.GetComponentInChildren<ArmorStand>(true) ||
                     p.GetComponentInChildren<MaterialVariation>(true) || UnsupportedVariation(p) ||
                     p.GetComponentInChildren<ShieldGenerator>(true) || p.GetComponentInChildren<TeleportWorld>(true);
             if (skip) return null; // parts that move, swap or get their look set later
+            if (IsDoorType(p, type)) return RegisterDoor(p, type);
             if (!s_noFaceType.TryGetValue(type, out bool noFace))
                 s_noFaceType[type] = noFace = p.GetComponentInChildren<CookingStation>(true) || p.GetComponentInChildren<Fermenter>(true);
             bool harvestable = Harvestable(p);
@@ -1416,6 +1446,14 @@ namespace WiresShadows
             ItemStandPrefab = "itemstand".GetStableHashCode(), ItemStandHPrefab = "itemstandh".GetStableHashCode(),
             TurretPrefab = "piece_turret".GetStableHashCode(), FulingTurretPrefab = "fuling_turret".GetStableHashCode(),
             ShieldPrefab = "piece_shieldgenerator".GetStableHashCode();
+        // Machines whose "New" housing is plain Custom/Piece with no script, body or animator in it (checked per
+        // prefab). Their lava, doors, water and logs sit outside that subtree and stay with Valheim's renderer.
+        private static readonly HashSet<int> HousingTypes = new HashSet<int>
+        {
+            SmelterPrefab, ItemStandPrefab, ItemStandHPrefab, TurretPrefab, FulingTurretPrefab,
+            "charcoal_kiln".GetStableHashCode(), "piece_FrostKiln".GetStableHashCode(),
+            "piece_bathtub".GetStableHashCode(), "piece_oven".GetStableHashCode(),
+        };
 
         private static readonly List<Rigidbody> s_housingBodies = new List<Rigidbody>(8);
         private static readonly List<RandomMaterialValues> s_variations = new List<RandomMaterialValues>(4);
@@ -1428,8 +1466,7 @@ namespace WiresShadows
                     shield.m_disabledObject.transform.parent == p.transform)
                     root = shield.m_disabledObject.transform;
             }
-            else if ((type == SmelterPrefab || type == ItemStandPrefab || type == ItemStandHPrefab ||
-                      type == TurretPrefab || type == FulingTurretPrefab) &&
+            else if (HousingTypes.Contains(type) &&
                      p.TryGetComponent<WearNTear>(out var wear) && wear.m_new != null &&
                      wear.m_new.activeInHierarchy && wear.m_new.transform.parent == p.transform)
             {
@@ -1669,7 +1706,7 @@ namespace WiresShadows
                 {
                     ShadowCastingMode cast = i.B.Key.Cast;
                     if (cast != ShadowCastingMode.ShadowsOnly) f |= 1;
-                    if (cast == ShadowCastingMode.On) f |= 2;
+                    if (cast == ShadowCastingMode.On && BatchShader(i.B.Key.Mat) != RugShader) f |= 2; // a rug has no shadow pass: its group has no shadow list (JoinGroup)
                     if (s_items[i.Slot].Lod != 0) { f |= 8; if (i.Fades) f |= 32; }
                     if (i.Face) f |= 16;
                     if (i.B.Key.Dynamic) f |= 64;
@@ -1718,6 +1755,7 @@ namespace WiresShadows
         // Back to a normal renderer.
         private static void Release(Owned o)
         {
+            StopFollowing(o);
             foreach (Inst i in o.Insts) Remove(i);
             foreach (Renderer r in o.Renderers)
             {
@@ -1992,7 +2030,8 @@ namespace WiresShadows
         {
             if (!FacesByReach) return;
             Owned o = OwnedOf(root);
-            if (o != null) o.NothingLeft = true;
+            // a door's parts leave a light's lists while it swings, so a sort that found nothing then says nothing later
+            if (o != null && o.Moving.Count == 0) o.NothingLeft = true;
         }
 
         internal static void SortAgain(Transform root)
@@ -2313,7 +2352,7 @@ namespace WiresShadows
                     g = new Group
                     {
                         Key = gk, P = b.S.P, Index = s_groupList.Count,
-                        Screen = gk.Cast != ShadowCastingMode.ShadowsOnly, Casts = gk.Cast == ShadowCastingMode.On,
+                        Screen = gk.Cast != ShadowCastingMode.ShadowsOnly, Casts = gk.Cast == ShadowCastingMode.On && mine.shader != RugShader, // Valheim's rug has no shadow pass
                     };
                     g.Rp = new RenderParams(mine)
                     {

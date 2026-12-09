@@ -19,7 +19,7 @@ namespace WiresShadows
     {
         public const string Guid = "wire.valheim.shadows";
         public const string Name = "Wire's Shadows";
-        public const string Version = "0.8.1";
+        public const string Version = "0.8.2";
 
         private const string BundleResource = "wiresshadows.bundle"; // the shaders, built into the DLL
 
@@ -36,7 +36,7 @@ namespace WiresShadows
         internal const int FarMovingLights = 8;
 
         internal const float Distance = 60f;
-        internal static ConfigEntry<bool> Benchmark, FullBenchmark;
+        internal static ConfigEntry<bool> Benchmark;
         internal static ConfigEntry<bool> SunCascadeSelection;
         // Kajetan's testing tools, only with BepInExconfigwire.valheim.shadows.dev present: the switches
         // below. Without it they keep their
@@ -53,7 +53,7 @@ namespace WiresShadows
         internal static ConfigEntry<bool> WeatherFacing;
         internal static ConfigEntry<bool> ContactShadowsOn;
         internal static ConfigEntry<bool> CloudShadowsOn;
-        internal enum ShadowMode { All, Performance, Off }
+        internal enum ShadowMode { All, Limited, Off }
         internal static ConfigEntry<ShadowMode> Shadows;
         private static readonly int BurleyId = Shader.PropertyToID("_WireBurley");
         
@@ -127,7 +127,7 @@ namespace WiresShadows
             UseShader = Setting(General, "Enabled", true,
                 "Master switch for Wire's Shadows. Off restores Valheim's lighting and shadows.");
             Shadows = Setting(General, "Shadows", ShadowMode.All,
-                "Which placed lights cast shadows. All: every light. Performance: only the lights Valheim gives shadows (fires, braziers, hearths, lanterns); sconces, standing torches and the like get none. Off: no shadows from placed lights. Passing effects (spells, a boss's fire) get none from the mod in any mode. Valheim's Point light shadows setting isn't used for placed lights.");
+                "Which placed lights cast shadows. All: every light. Limited (not recommended): only the lights Valheim gives shadows (fires, braziers, hearths, lanterns); sconces, standing torches and the like get none. It only saves fps when many creatures are inside your lights' reach, and it saves video memory. Off: no shadows from placed lights. Passing effects (spells, a boss's fire) get none from the mod in any mode. Valheim's Point light shadows setting isn't used for placed lights.");
             Shadows.SettingChanged += (_, __) => ShadowCache.ShadowsSettingChanged();
             // All rendering quality and capacity choices now use the working
             // built-in defaults. They are not user-facing configuration toggles.
@@ -183,12 +183,9 @@ namespace WiresShadows
 
             Benchmark = Setting(Testing, "Benchmark", false,
                 "Measures your frame rate with the mod on and with it off where you stand (about 15 seconds). Stand still and keep the same view meanwhile. Resets itself.");
-            FullBenchmark = DevSetting(Testing, "Full benchmark", false,
-                "Each part of the mod left out for a moment (three times each, between runs of the full mod) and the mod against Valheim's lighting, with the main thread by stage. About 3 minutes; the report is written to BepInEx/WiresShadows. Resets itself.");
             SunCascadeSelection = DevSetting(Speed, "Sun cascade selection", true, "D3D11 per-cascade indirect selection: each sun cascade draws only the casters that can shadow the view. Keeps original range, resolution, LODs, fades and shader cascade guard. Benchmark each part tests the opposite setting.");
             SunCascadeSelection.SettingChanged += (_, __) => Instancing.SunSettingChanged();
             Benchmark.SettingChanged += (_, __) => { if (Benchmark.Value && GetComponent<Bench>() == null) gameObject.AddComponent<Bench>(); };
-            FullBenchmark.SettingChanged += (_, __) => { if (FullBenchmark.Value && GetComponent<Bench>() == null) gameObject.AddComponent<Bench>(); };
             AssetBundle bundle = null;
             using (Stream stream = typeof(Plugin).Assembly.GetManifestResourceStream(BundleResource))
                 if (stream != null)
@@ -213,6 +210,9 @@ namespace WiresShadows
                     else if (s.name == "Hidden/WirePiece") Instancing.PieceShader = s;
                     else if (s.name == "Hidden/WireRock") Instancing.RockShader = s;
                     else if (s.name == "Hidden/WireVegetation") Instancing.VegShader = s;
+                    else if (s.name == "Hidden/WireCreature") Instancing.CreatureShader = s;
+                    else if (s.name == "Hidden/WireRug") Instancing.RugShader = s;
+                    else if (s.name == "Hidden/WireTwoSided") Instancing.TwoSidedShader = s;
                     else if (s.name == "Hidden/WireOcclusionMask") Occlusion.MaskShader = s;
                     else if (s.name == "Hidden/WireSunProjection") Instancing.SunProjectionShader = s;
                 }
@@ -269,7 +269,6 @@ namespace WiresShadows
             CloudShadows.Apply();
         }
 
-        internal static bool BenchNoMoving; // benchmark: moving shadows not made at all for a moment
 
         private void Apply()
         {
