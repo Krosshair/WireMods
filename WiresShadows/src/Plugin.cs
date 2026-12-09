@@ -19,7 +19,7 @@ namespace WiresShadows
     {
         public const string Guid = "wire.valheim.shadows";
         public const string Name = "Wire's Shadows";
-        public const string Version = "0.8.0";
+        public const string Version = "0.8.1";
 
         private const string BundleResource = "wiresshadows.bundle"; // the shaders, built into the DLL
 
@@ -184,7 +184,7 @@ namespace WiresShadows
             Benchmark = Setting(Testing, "Benchmark", false,
                 "Measures your frame rate with the mod on and with it off where you stand (about 15 seconds). Stand still and keep the same view meanwhile. Resets itself.");
             FullBenchmark = DevSetting(Testing, "Full benchmark", false,
-                "Each part of the mod left out for a moment (three times each, between runs of the full mod) and the mod against Valheim's lighting, with the main thread by stage and the GPU by pass. About 3 minutes; the report is written to BepInEx/WiresShadows. Resets itself.");
+                "Each part of the mod left out for a moment (three times each, between runs of the full mod) and the mod against Valheim's lighting, with the main thread by stage. About 3 minutes; the report is written to BepInEx/WiresShadows. Resets itself.");
             SunCascadeSelection = DevSetting(Speed, "Sun cascade selection", true, "D3D11 per-cascade indirect selection: each sun cascade draws only the casters that can shadow the view. Keeps original range, resolution, LODs, fades and shader cascade guard. Benchmark each part tests the opposite setting.");
             SunCascadeSelection.SettingChanged += (_, __) => Instancing.SunSettingChanged();
             Benchmark.SettingChanged += (_, __) => { if (Benchmark.Value && GetComponent<Bench>() == null) gameObject.AddComponent<Bench>(); };

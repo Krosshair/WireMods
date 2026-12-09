@@ -1,3 +1,7 @@
+## 0.8.1
+
+* Fixed: 0.8.0 could not be published on Thunderstore and Hexium. The benchmark no longer carries a native helper file, so its GPU time per pass is gone; the Full benchmark still reports frame time and main thread by stage.
+
 ## 0.8.0
 
 * Added: GPU instancing and indirect rendering for compatible building pieces, rocks, vegetation, crops, settled logs, Grausten pieces, stationary machinery, item stands and Charred stone spawners.

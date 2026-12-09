@@ -1,7 +1,7 @@
 {
     "name":  "WiresShadows",
     "description":  "Improved visuals and performance. Cached shadows, improved AO and BRDF, contact shadows, indirect rendering and GPU instancing.",
-    "version_number":  "0.8.0",
+    "version_number":  "0.8.1",
     "website_url":  "",
     "dependencies":  [
 

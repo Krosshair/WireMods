@@ -61,7 +61,7 @@ namespace WiresShadows
             r.AppendLine("View " + Screen.width + "x" + Screen.height + ", at (" + pos.x.ToString("F0") + ", " + pos.y.ToString("F0") + ", " + pos.z.ToString("F0") + ")" +
                 (EnvMan.instance != null ? ", " + EnvMan.instance.GetCurrentBiome() + ", " + EnvMan.instance.GetCurrentEnvironment().m_name : ""));
             r.AppendLine(_steps.Length + " runs of " + Window.ToString("0.0") + " s in " + (Time.realtimeSinceStartup - _runStart).ToString("0") + " s. Each part: " + Pairs +
-                " times left out, each between two runs of the full mod. GPU timers on throughout (their overhead is in every run alike).");
+                " times left out, each between two runs of the full mod.");
             r.AppendLine("A number is cost = frame with the part on minus off; 'saves' = the part makes it faster. Brackets: the " + Pairs + " repeats' lowest and highest.");
             r.AppendLine("'no difference' = under " + FrameNoise.ToString("0.00") + " ms (GPU " + GpuNoise.ToString("0.00") + "); 'leans' = the average counts but a repeat disagrees. Parts' numbers do not add up exactly.");
             r.AppendLine();
@@ -69,7 +69,7 @@ namespace WiresShadows
             Part van = _parts.First(p => p.Vanilla);
             r.AppendLine("== The mod against Valheim ==");
             screen.AppendLine("Mod against Valheim (" + (van.Idx.Count) + " repeats):");
-            for (int m = 0; m < 4; m++)
+            for (int m = 0; m < 3; m++)
             {
                 var c = Costs(van, m);
                 double on = van.Idx.Select(i => (Metric(i - 1, m) + Metric(i + 1, m)) / 2).Where(x => !double.IsNaN(x)).DefaultIfEmpty(double.NaN).Average();
@@ -123,7 +123,7 @@ namespace WiresShadows
                 {
                     r.AppendLine(p.Label + (p.Step == Step.Sun || p.Step == Step.Clouds ? (p.OnInFull ? "  (on in your settings)" : "  (off in your settings: shown turned on)") : ""));
                     var cs = new List<double>[4];
-                    for (int m = 0; m < 4; m++)
+                    for (int m = 0; m < 3; m++)
                     {
                         cs[m] = Costs(p, m);
                         r.AppendLine("    " + MetricShort[m].PadRight(7) + Cell(cs[m], m == 3 ? GpuNoise : FrameNoise));

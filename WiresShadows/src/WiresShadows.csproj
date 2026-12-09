@@ -13,7 +13,6 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="wiresshadows.bundle" LogicalName="wiresshadows.bundle" />
-    <EmbeddedResource Include="WireGpuProbe.dll" LogicalName="WireGpuProbe.dll" />
     <!-- Amplify Occlusion's MIT license, for the AO apply shader in the bundle (built from its source). -->
     <EmbeddedResource Include="LICENSE_AmplifyOcclusion.txt" LogicalName="LICENSE_AmplifyOcclusion.txt" />
     <EmbeddedResource Include="LICENSE_BendSSS.txt" LogicalName="LICENSE_BendSSS.txt" />
