@@ -10,7 +10,7 @@ namespace WiresAcoustics
     // as the loss at 125 Hz (the gain) and a low-pass taking the rest of the loss at 2 kHz.
     internal static class Diffraction
     {
-        private const float Step = .05f, Max = 50f, Cap = 20f, Sound = 343f;
+        private const float Step = .05f, Max = 50f, Cap = 20f, Sound = Doppler.Speed;
         private static readonly float[] Gains, MidEnergies;
 
         static Diffraction()

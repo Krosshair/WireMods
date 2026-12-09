@@ -744,9 +744,9 @@ namespace WiresAcoustics
                 Decay = decay,
                 DecayHF = Mathf.Lerp(1.2f, .3f, Mathf.Clamp01(alpha * 2.5f)),
                 Reflections = Mathf.Lerp(-2600f, -250f + reverbLevel * .6f, enclosure) - 300f * cozy,
-                ReflectionsDelay = Mathf.Clamp(2f * nearest * RoomScale / 343f, .002f, .3f),
+                ReflectionsDelay = Mathf.Clamp(2f * nearest * RoomScale / Doppler.Speed, .002f, .3f),
                 Reverb = Mathf.Lerp(-2200f, 200f + reverbLevel, wet),
-                ReverbDelay = Mathf.Clamp(path * RoomScale / 343f, .005f, .1f)
+                ReverbDelay = Mathf.Clamp(path * RoomScale / Doppler.Speed, .005f, .1f)
             };
             // Out in the open the same: open sky lets the sound out, so it's dry, apart from the
             // ground and what stands round you.

@@ -16,7 +16,7 @@ namespace WiresAcoustics
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "wire.valheim.acoustics";
-        public const string Version = "0.10.1";
+        public const string Version = "0.10.2";
         internal static ManualLogSource Log;
         internal static ConfigEntry<bool> Enabled, RoomReverb, Occlusion, Hrtf, RealDistance, DebugLog, DynamicMix, AdaptiveMix, MasterPeak, AudioTrace;
         internal static ConfigEntry<bool> TravelTime, DopplerOn, Air, Wind, Placement, VoiceChatOn, RandomLoopPhase;
@@ -49,7 +49,7 @@ namespace WiresAcoustics
             Hrtf = Setting("General", "HRTF (headphones)", true,
                 "Where a sound is around your head, by how real heads and ears change it from that direction (delay, level and tone at each ear), instead of plain left/right panning. Made for headphones; turn off on speakers. On surround (5.1, 7.1) output the game's own panning is used.");
             TravelTime = Setting("General", "Travel time", true,
-                "Sound takes time to reach you (350 m/s from your character's head): a sound far away starts as late as its distance makes it, up to half a second.");
+                "Sound takes time to reach you (343.4 m/s from your character's head): a sound far away starts after its physical travel time, without an artificial maximum.");
             DopplerOn = Setting("General", "Doppler", true,
                 "Sounds coming toward you are higher, going away lower. Needs Realistic distance (off: the game's own).");
             Air = Setting("General", "Air", true, "The further a sound travels, the more of its highs the air takes away (by the weather).");

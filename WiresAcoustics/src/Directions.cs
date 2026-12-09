@@ -27,6 +27,43 @@ namespace WiresAcoustics
         private static Vector3 s_lastEar;
         private static float s_lastAt = -1f;
 
+        private static Vector3 s_cameraPosition;
+        private static Quaternion s_cameraInverse;
+        private static ulong s_cameraEpoch;
+        private static bool s_cameraKnown;
+        internal struct PoseCache
+        {
+            internal ulong Epoch;
+            internal Vector3 Source, Heard, Local;
+            internal float Distance;
+            internal bool HasLocal;
+        }
+
+        // Reuse only results of the ORIGINAL Unity arithmetic, never
+        // approximately equal poses. No changed timing or angular threshold.
+        private static unsafe bool Same(Vector3 a, Vector3 b) =>
+            *(int*)&a.x == *(int*)&b.x && *(int*)&a.y == *(int*)&b.y &&
+            *(int*)&a.z == *(int*)&b.z;
+        private static unsafe bool Same(Quaternion a, Quaternion b) =>
+            *(int*)&a.x == *(int*)&b.x && *(int*)&a.y == *(int*)&b.y &&
+            *(int*)&a.z == *(int*)&b.z && *(int*)&a.w == *(int*)&b.w;
+
+        private static bool CameraUnchanged(Vector3 p, Quaternion q)
+        {
+            if (s_cameraKnown && Same(s_cameraPosition,p) && Same(s_cameraInverse,q)) return true;
+            s_cameraPosition=p; s_cameraInverse=q;
+            s_cameraKnown=true; ++s_cameraEpoch;
+            return false;
+        }
+
+        private static Vector3 LocalDirection(Vector3 source, float distance, Vector3 heard,
+                                               Vector3 lp, Quaternion inv)
+        {
+            Vector3 toHeard = heard - lp;
+            return heard != Vector3.zero && toHeard.sqrMagnitude > 1e-4f ? inv * toHeard.normalized :
+                distance > .01f ? inv * (source / distance) : Vector3.forward;
+        }
+
         private struct Job : IJobParallelFor
         {
             public Vector3 Ear;
@@ -82,6 +119,7 @@ namespace WiresAcoustics
                 s_pending = false;
                 Vector3 lp = listener.position;
                 Quaternion inv = Quaternion.Inverse(listener.rotation);
+                bool sameCamera = CameraUnchanged(lp, inv);
                 // Wind carries sound: downwind of a sound it reaches further, upwind less (the wind
                 // bends it down toward you or up over you). Grows with distance: nothing up close.
                 // Only the direction (the camera turns every frame) needs every frame; the rest changes
@@ -104,7 +142,7 @@ namespace WiresAcoustics
                     Vector4 er = s_ears[i];
                     f.LastDist = er.w;
                     f.Doppler = f.Placed && doppler ? Doppler.Speed / (Doppler.Speed + s_dop[i].y) : 1f;
-                    if (f.Kind == AcousticFilter.Kinds.Other && (f.Doppler != 1f || f.OtherPitchKnown)) Doppler.ApplyOther(f);
+                    if (f.Kind == AcousticFilter.Kinds.Other && !f.NativePitchDriven && (f.Doppler != 1f || f.OtherPitchKnown)) Doppler.ApplyOther(f);
                     Vector3 worldSource = s_dirs[i];
                     if (slow && f.Placed)
                     {
@@ -120,8 +158,10 @@ namespace WiresAcoustics
                         Vector3 physicalSource = s_jobEar - new Vector3(er.x, er.y, er.z) * er.w;
                         if (f.WatchLoop)
                         {
-                            ContinuousEdges.Evaluate(f, Hearing.At, physicalSource);
-                            Occlusion.WatchLoop(f, physicalSource, Hearing.At, now);
+                            if (f.EdgeModelValid && f.EdgeCanOverride)
+                                ContinuousEdges.Evaluate(f, Hearing.At, physicalSource);
+                            if (Occlusion.LoopDue(f, now))
+                                Occlusion.WatchLoop(f, physicalSource, Hearing.At, now);
                         }
                         // This also covers moving, longer one-shot effects.
                         if (f.AnalyticActive)
@@ -136,7 +176,18 @@ namespace WiresAcoustics
                         f.Kind == AcousticFilter.Kinds.Other || f.Kind == AcousticFilter.Kinds.Voice);
                     if (!width && !publish) continue;
                     Vector3 direction = worldSource - lp;
-                    float currentDist = direction.magnitude;
+                    ref PoseCache cache = ref f.DirectionPose;
+                    bool sameSource = sameCamera && cache.Epoch == s_cameraEpoch &&
+                                      Same(cache.Source, worldSource);
+                    float currentDist = sameSource ? cache.Distance : direction.magnitude;
+                    // During camera motion don't populate or read the cache.
+                    if (sameCamera && !sameSource)
+                    {
+                        cache.Epoch = s_cameraEpoch;
+                        cache.Source = worldSource;
+                        cache.Distance = currentDist;
+                        cache.HasLocal = false;
+                    }
                     if (width)
                     {
                         float physicalWidth = !f.LocalizedEvent && f.AreaRadius > 0f
@@ -146,9 +197,19 @@ namespace WiresAcoustics
                     if (publish)
                     {
                         Vector3 heard = f.Routed ? f.RoutePoint : Vector3.zero;
-                        Vector3 toHeard = heard - lp;
-                        f.SetDirection(heard != Vector3.zero && toHeard.sqrMagnitude > 1e-4f ? inv * toHeard.normalized :
-                            currentDist > .01f ? inv * (direction / currentDist) : Vector3.forward);
+                        Vector3 local;
+                        if (sameSource && cache.HasLocal && Same(cache.Heard, heard)) local = cache.Local;
+                        else
+                        {
+                            local = LocalDirection(direction, currentDist, heard, lp, inv);
+                            if (sameCamera)
+                            {
+                                cache.Heard = heard; cache.Local = local; cache.HasLocal = true;
+                            }
+                        }
+                        // Another subsystem can have published a different
+                        // direction since our last step; keep the setter.
+                        f.SetDirection(local);
                     }
                 }
                 AnalyticWorker.Submit();
@@ -166,7 +227,7 @@ namespace WiresAcoustics
             for (int i = 0; i < List.Count; i++)
             {
                 AcousticFilter f = List[i];
-                s_dirs[i] = f != null ? f.transform.position : default;
+                s_dirs[i] = f != null ? f.DirectionTransform.position : default;
             }
             s_job = new Job { Ear = Hearing.At, Dt = dt,
                               Response = dt > 1e-4f ? 1f - Mathf.Exp(-dt / .07469f) : 0f,

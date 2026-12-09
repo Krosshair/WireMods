@@ -79,6 +79,22 @@ namespace WiresAcoustics
             internal int Pending;  // ways still being probed (each its own small piece, Batch)
             internal float StartedAt; // when this pass was sent
             internal int Version;  // which probe pass a piece's result belongs to
+            private int m_checkedGen, m_checkedWorld;
+            private Vector3 m_checkedAt;
+            private float m_checkedSpan;
+            private bool m_checked, m_changed;
+
+            internal bool GeometryChanged()
+            {
+                int world = Occlusion.WorldGen;
+                if (Gen == world) return false;
+                if (m_checked && m_checkedWorld == world && m_checkedGen == Gen &&
+                    m_checkedAt.Equals(At) && m_checkedSpan == Span) return m_changed;
+                m_changed = Occlusion.ChangedNear(Gen, At, At, Span + Occlusion.SameWall);
+                m_checkedWorld = world; m_checkedGen = Gen;
+                m_checkedAt = At; m_checkedSpan = Span; m_checked = true;
+                return m_changed;
+            }
         }
         internal const int Slots = 2;
 
@@ -89,7 +105,7 @@ namespace WiresAcoustics
             Vector3 d = at - r.At;
             float off = Vector3.Dot(d, r.N);
             if (Mathf.Abs(off) >= Occlusion.SameWall || (d - r.N * off).magnitude > r.Span) return false;
-            return !Occlusion.ChangedNear(r.Gen, r.At, r.At, r.Span + Occlusion.SameWall);
+            return !r.GeometryChanged();
         }
 
         internal static int Match(Record[] recs, Vector3 at, Vector3 n)
@@ -119,8 +135,7 @@ namespace WiresAcoustics
             float detour = float.MaxValue;
             foreach (Record rec in recs)
             {
-                if (!rec.Valid || Occlusion.ChangedNear(rec.Gen, rec.At,
-                    rec.At, rec.Span + Occlusion.SameWall)) continue;
+                if (!rec.Valid || rec.GeometryChanged()) continue;
                 float dot = Vector3.Dot(line, rec.N);
                 if (Mathf.Abs(dot) < 1e-4f) continue;
                 float t = Vector3.Dot(rec.At - listener, rec.N) / dot;

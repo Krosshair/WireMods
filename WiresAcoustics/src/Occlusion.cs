@@ -764,9 +764,9 @@ namespace WiresAcoustics
         {
             float moved = f.EdgeModelValid && f.EdgeCanOverride && f.EdgePositionKnown
                 ? ModelMoved : (nearby ?? HasNearbyWall(f, ear)) ? EdgeMoved : LoopMoved;
-            return !ChangedNear(f.CheckedGen, ear, at, Corners.Reach) &&
-                (ear - f.CheckedFrom).sqrMagnitude < moved * moved &&
-                (at - f.CheckedAt).sqrMagnitude < moved * moved;
+            return (ear - f.CheckedFrom).sqrMagnitude < moved * moved &&
+                (at - f.CheckedAt).sqrMagnitude < moved * moved &&
+                !ChangedNear(f.CheckedGen, ear, at, Corners.Reach);
         }
 
         private static bool HasNearbyWall(AcousticFilter f, Vector3 ear)
@@ -776,7 +776,7 @@ namespace WiresAcoustics
                 foreach (Corners.Record rec in f.Records)
                     if (rec != null && rec.Valid &&
                         (ear - rec.At).sqrMagnitude < Corners.Reach * Corners.Reach &&
-                        !ChangedNear(rec.Gen, rec.At, rec.At, rec.Span + SameWall)) return true;
+                        !rec.GeometryChanged()) return true;
             return false;
         }
 
@@ -803,6 +803,9 @@ namespace WiresAcoustics
             private static System.Exception Finalizer(System.Exception __exception) { s_myStep = false; return __exception; }
         }
 
+        internal static bool LoopDue(AcousticFilter f, float now) =>
+            f.Active && !(now - f.CheckedTime < EdgeMinGap);
+
         internal static void WatchLoop(AcousticFilter f, Vector3 at, Vector3 ear, float now)
         {
             float since = now - f.CheckedTime;
@@ -812,7 +815,7 @@ namespace WiresAcoustics
             if (Unchanged(f, at, ear, nearby)) return;
             AudioSource src = f.Source;
             if (src == null || !src.isPlaying) { f.WatchLoop = false; return; }
-            Vector3 p = f.transform.position;
+            Vector3 p = f.DirectionTransform.position;
             // Listener/source motion is NOT a change to world geometry.
             // Keep the ordinary audio-time glide for position updates;
             // Batch.GeometryChanged sets FastGeometryResponse for an actual

@@ -648,7 +648,7 @@ namespace WiresAcoustics
         // than abrupt switches at those values.
         private static float HeardFrom(Vector3 listener, Vector3 source, Vector3 via, float eDirect, float eRound)
         {
-            float delay = ((via - listener).magnitude + (source - via).magnitude - (source - listener).magnitude) / 343f;
+            float delay = ((via - listener).magnitude + (source - via).magnitude - (source - listener).magnitude) / Doppler.Speed;
             if (eRound <= 0f) return 0f;
             if (eDirect <= 0f) return 1f;
             float db = 10f * Mathf.Log10(eRound / eDirect);

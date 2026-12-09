@@ -15,10 +15,10 @@
 
 struct EarTable {
  int id,rows,cols,n,past;
- std::vector<float> heights,taps,delays,sinc;
+ std::vector<float> heights,taps,delays,sinc;bool zeroSinc;
  EarTable(int id,int rows,int cols,int n,int past,const float* h,const float* t,const float* d,const float* s):
   id(id),rows(rows),cols(cols),n(n),past(past),heights(h,h+rows),
-  taps(t,t+(size_t)2*rows*cols*n),delays(d,d+(size_t)2*rows*cols),sinc(s,s+129*8){}
+  taps(t,t+(size_t)2*rows*cols*n),delays(d,d+(size_t)2*rows*cols),sinc(s,s+129*8),zeroSinc(positiveZeroSinc(s)){}
  void blend(float x,float y,float z,float amount,float* hL,float* hR,float& dl,float& dr)const{
   std::fill(hL,hL+n,0.f);std::fill(hR,hR+n,0.f);dl=dr=0.f;
   if(amount==0.f){hL[n-1]=hR[n-1]=1.f;return;}
@@ -179,7 +179,7 @@ struct BoundVoice {
      ear->blend(p.x,p.y,p.z,p.amount,left.data(),right.data(),dl,dr);
      earId=ear->id;lastX=p.x;lastY=p.y;lastZ=p.z;lastAmount=p.amount;
     }
-    p.earId=ear->id;p.taps=ear->n;p.past=ear->past;p.hL=left.data();p.hR=right.data();p.delayL=dl;p.delayR=dr;p.sinc=ear->sinc.data();
+    p.earId=ear->id;p.taps=ear->n;p.past=ear->past;p.hL=left.data();p.hR=right.data();p.delayL=dl;p.delayR=dr;p.sinc=ear->sinc.data();p.zeroSinc=ear->zeroSinc;
    }
    int length=(int)frames*ch;
    NativeMeter* history=meter.load(std::memory_order_acquire);
@@ -189,8 +189,10 @@ struct BoundVoice {
    double before=metered?energy(in,length):0.;
    bool silent=dsp.gain<1e-4f&&p.gain<1e-4f;
    if(!silent){g_channels.store(ch,std::memory_order_relaxed);g_length.store(length,std::memory_order_relaxed);}
-   if(in!=out)cp(in,out,length);
-   if(!dsp.run(out,(int)frames,ch,p))return false;
+   if(!dsp.idleOutput(in,out,(int)frames,ch,p)){
+    if(in!=out)cp(in,out,length);
+    if(!dsp.run(out,(int)frames,ch,p))return false;
+   }
    usedSnap=slot.snap;usedPrime=slot.prime;
    observedGain.store(dsp.gain,std::memory_order_relaxed);observedCutoff.store(dsp.cutoff,std::memory_order_relaxed);
    if(timed){

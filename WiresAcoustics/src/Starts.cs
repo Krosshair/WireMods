@@ -8,17 +8,15 @@ using UnityEngine;
 
 namespace WiresAcoustics
 {
-    // New sounds and the travel of sound. A sound that starts doesn't play at once: its wall check
-    // (three rays to it and three to the side of its source you'd see) goes to the worker threads,
-    // and it starts as soon as the completed batch is consumed, already muffled as it should be. A random bird or insect call
-    // first has its open-air spot found the same way (rays down from above), then its wall check.
-    // Then it plays as late as its distance makes it at 350 m/s (Doppler.Speed), the frame or two it
-    // waited counted in: up close the wait is the travel, further off it's hidden inside it.
+    // New sounds use worker raycasts consumed in the submitting update,
+    // with an initial occlusion result before playback. Open-air placement
+    // may require an additional pass. Travel uses the physical speed of
+    // sound (Doppler.Speed), less the time already spent preparing the sound.
     // Your own sounds (nothing between your head and your body) start at once.
     internal static class Starts
     {
         private const int MaxHits = Occlusion.MaxHits;
-        private const float Most = .5f; // longest travel delay (a one-off's object is removed after its clip; this keeps its end)
+        // Travel time has no artificial maximum.
 
         private struct Req
         {
@@ -157,6 +155,7 @@ namespace WiresAcoustics
                         clip.loadType != AudioClipLoadType.Streaming)
                     {
                         EmitterPool.PlayDelayed(src, delay);
+                        RememberTravel(z.transform, src, delay);
                         DirectDelayed.Add(src);
                         return;
                     }
@@ -275,6 +274,58 @@ namespace WiresAcoustics
             if (delay < .001f) { if (!src.isPlaying) EmitterPool.Play(src); return; } // under a millisecond: now
             if (src.isPlaying) src.Stop();
             EmitterPool.PlayDelayed(src, delay);
+            RememberTravel(z.transform, src, delay);
+        }
+
+        // Only natural timer expiry is deferred. Do not retain effects across
+        // explicit destruction, disabling, network removal or world shutdown.
+        private sealed class Arrival
+        {
+            internal AudioSource Source;
+            internal AudioClip Clip;
+            internal double Deadline;
+        }
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TimedDestruction, List<Arrival>> Arrivals =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<TimedDestruction, List<Arrival>>();
+
+        private static void RememberTravel(Transform origin, AudioSource source, float delay)
+        {
+            if (source == null || source.clip == null || source.loop ||
+                !(delay > 0f) || float.IsInfinity(delay)) return;
+            var timer = origin.GetComponentInParent<TimedDestruction>();
+            if (timer == null) return;
+            var entries = Arrivals.GetOrCreateValue(timer);
+            double deadline = AudioSettings.dspTime + delay;
+            for (int i = 0; i < entries.Count; i++)
+                if (ReferenceEquals(entries[i].Source, source))
+                {
+                    entries[i].Clip = source.clip;
+                    entries[i].Deadline = deadline;
+                    return;
+                }
+            entries.Add(new Arrival { Source = source, Clip = source.clip, Deadline = deadline });
+        }
+
+        [HarmonyPatch(typeof(TimedDestruction), "DestroyNow")]
+        private static class FinishDelayedSound
+        {
+            private static bool Prefix(TimedDestruction __instance)
+            {
+                if (!Arrivals.TryGetValue(__instance, out var entries)) return true;
+                double clock = AudioSettings.dspTime;
+                for (int i = entries.Count - 1; i >= 0; i--)
+                {
+                    var a = entries[i];
+                    var src = a.Source;
+                    if (src == null || !src.isActiveAndEnabled || src.loop ||
+                        src.clip != a.Clip || !src.transform.IsChildOf(__instance.transform) ||
+                        (clock >= a.Deadline && !src.isPlaying))
+                        entries.RemoveAt(i);
+                }
+                if (entries.Count != 0) return false;
+                Arrivals.Remove(__instance);
+                return true;
+            }
         }
 
         private static float DelayFor(ZSFX z, AcousticFilter existing, float waited)
@@ -282,11 +333,11 @@ namespace WiresAcoustics
             if (!Plugin.TravelTime.Value) return 0f;
             AcousticFilter f = existing != null ? existing : z.GetComponent<AcousticFilter>();
             return f != null && f.Cue ? 0f :
-                Mathf.Min((z.transform.position - Hearing.At).magnitude / Doppler.Speed, Most) - waited;
+                (z.transform.position - Hearing.At).magnitude / Doppler.Speed - waited;
         }
 
-        // Every frame from the game's audio update, first: last frame's checks read and their sounds
-        // started, then (Schedule, last) this frame's sent off.
+        // Consume completed start checks. Schedule also calls Step directly
+        // after the physics batch completes, allowing same-update playback.
         internal static void Step()
         {
             if (!s_pending) return;

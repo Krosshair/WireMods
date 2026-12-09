@@ -18,7 +18,7 @@ namespace WiresAcoustics
     // geometry evaluation. Existing DSP still reproduces only two bands.
     internal static class FresnelEdge
     {
-        private const float Speed = 343f;
+        private const float Speed = Doppler.Speed;
         private const float Highest = 8f, Step = .02f;
         private const int Count = 401;
         private const float MidFrequency = 2000f;

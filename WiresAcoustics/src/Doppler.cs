@@ -12,9 +12,9 @@ namespace WiresAcoustics
     // each frame. Unity's own Doppler stays off for these sounds.
     internal static class Doppler
     {
-        // The speed of sound for the mod: 350 m/s instead of air's 343, so the frame a new sound
-        // waits for its wall check (Starts) is part of its travel time rather than on top of it.
-        internal const float Speed = 350f;
+        // Speed of sound in air at approximately 20 C. New sound checks
+        // complete within the submitting update; no frame compensation.
+        internal const float Speed = 343.4f;
         internal const float MaxSpeed = 50f, Jump = 2f;
 
         private static readonly AccessTools.FieldRef<ZSFX, float> BasePitch = AccessTools.FieldRefAccess<ZSFX, float>("m_basePitch");

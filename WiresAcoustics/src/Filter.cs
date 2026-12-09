@@ -166,6 +166,8 @@ namespace WiresAcoustics
         private volatile float m_dx, m_dy, m_dz = 1f;
         internal float BaseSpread = -1f;
         internal AudioSource Source;
+        internal Transform DirectionTransform;
+        internal Directions.PoseCache DirectionPose;
         internal bool Voice;       // a voice chat stream: muffled from Room's tick
         internal bool Routed;      // heard through an opening or round a corner: the HRTF places it there
         internal Vector3 RoutePoint;
@@ -717,6 +719,7 @@ namespace WiresAcoustics
             // (No distance fade: Unity's logarithmic rolloff holds its level past the max distance, it
             // doesn't cut off. Measured in game: a sound 41 m out with a 10 m range still plays. So the
             // game's own range is left exactly as it is.)
+            DirectionTransform = transform;
             m_alive = true;
             EmitterPool.Bind(this);
             TryNativeBind();

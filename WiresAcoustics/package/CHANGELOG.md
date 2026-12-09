@@ -1,3 +1,13 @@
+## 0.10.2
+
+* Fixed: Excessive native audio processing overhead introduced in 0.10.1, particularly when many sounds are active or fading out.
+* Fixed: Distortion during repeated low-frequency mixer overloads through adaptive master peak protection, without additional playback latency.
+* Fixed: Local timed emitters cutting short delayed one-shot sounds.
+* Performance: Significantly reduced DSP overhead for silent and virtual voices, bypassing unnecessary processing and eliminating costly arithmetic on inaudible filter tails.
+* Performance: Optimized binaural convolution and recursive low-pass filtering using wider SIMD and fused multiply-add operations, preserving audible quality and spatial accuracy.
+* Performance: Reduced redundant direction, distance, filter coefficient and acoustic geometry calculations for stationary and moving sound sources.
+* Changed: Sound propagation and Doppler now use a consistent speed of sound of 343.4 m/s, with the artificial travel-time cap removed.
+
 ## 0.10.1
 
 * Reduced audio processing overhead for stationary and moving sound sources through optimized binaural delays and air absorption filters.

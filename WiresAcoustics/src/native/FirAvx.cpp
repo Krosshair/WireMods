@@ -9,9 +9,20 @@ static inline __m256 outputs(const float* h,const float* x,int n){
  __m256 b=_mm256_add_ps(_mm256_add_ps(a0,a4),_mm256_add_ps(a1,a5));
  b=_mm256_add_ps(b,_mm256_add_ps(a2,a6));return _mm256_add_ps(b,_mm256_add_ps(a3,a7));
 }
+static inline __m256 fixed64(const float* h,const float* x){
+ __m256 a0=_mm256_setzero_ps(),a1=a0,a2=a0,a3=a0,a4=a0,a5=a0,a6=a0,a7=a0;
+ #define O(J,K) a##K=_mm256_add_ps(a##K,_mm256_mul_ps(_mm256_set1_ps(h[J+K]),_mm256_loadu_ps(x+J+K)));
+ #define R(J) O(J,0) O(J,1) O(J,2) O(J,3) O(J,4) O(J,5) O(J,6) O(J,7)
+ R(0) R(8) R(16) R(24) R(32) R(40) R(48) R(56)
+ #undef R
+ #undef O
+ __m256 b=_mm256_add_ps(_mm256_add_ps(a0,a4),_mm256_add_ps(a1,a5));
+ b=_mm256_add_ps(b,_mm256_add_ps(a2,a6));return _mm256_add_ps(b,_mm256_add_ps(a3,a7));
+}
+
 void WireFirBlock8(const float* hL,const float* hR,const float* xL,const float* xR,int n,float* out,int frames){
  for(int i=0;i<frames;i+=8){
-  __m256 l=outputs(hL,xL+i,n),r=outputs(hR,xR+i,n);
+  __m256 l=n==64?fixed64(hL,xL+i):outputs(hL,xL+i,n),r=n==64?fixed64(hR,xR+i):outputs(hR,xR+i,n);
   __m256 lo=_mm256_unpacklo_ps(l,r),hi=_mm256_unpackhi_ps(l,r);
   _mm256_storeu_ps(out+2*i,_mm256_permute2f128_ps(lo,hi,0x20));
   _mm256_storeu_ps(out+2*i+8,_mm256_permute2f128_ps(lo,hi,0x31));
@@ -82,3 +93,128 @@ void WireFirContiguous(const float* x,float* out,const float* h,int n,int groups
  else if(groups==3)contiguousFir<3>(x,out,h,n);
  else contiguousFir<4>(x,out,h,n);
 }
+
+// Explicit fused operations; original grouping and 64 taps retained.
+static inline __m256 outputsFma(const float* h,const float* x,int n){
+ __m256 a0=_mm256_setzero_ps(),a1=a0,a2=a0,a3=a0,a4=a0,a5=a0,a6=a0,a7=a0;
+ #define O(K) a##K=_mm256_fmadd_ps(_mm256_set1_ps(h[j+K]),_mm256_loadu_ps(x+j+K),a##K);
+ for(int j=0;j<n;j+=8){O(0) O(1) O(2) O(3) O(4) O(5) O(6) O(7)}
+ #undef O
+ __m256 b=_mm256_add_ps(_mm256_add_ps(a0,a4),_mm256_add_ps(a1,a5));
+ b=_mm256_add_ps(b,_mm256_add_ps(a2,a6));return _mm256_add_ps(b,_mm256_add_ps(a3,a7));
+}
+static inline __m256 fixed64Fma(const float* h,const float* x){
+ __m256 a0=_mm256_setzero_ps(),a1=a0,a2=a0,a3=a0,a4=a0,a5=a0,a6=a0,a7=a0;
+ #define O(J,K) a##K=_mm256_fmadd_ps(_mm256_set1_ps(h[J+K]),_mm256_loadu_ps(x+J+K),a##K);
+ #define R(J) O(J,0) O(J,1) O(J,2) O(J,3) O(J,4) O(J,5) O(J,6) O(J,7)
+ R(0) R(8) R(16) R(24) R(32) R(40) R(48) R(56)
+ #undef R
+ #undef O
+ __m256 b=_mm256_add_ps(_mm256_add_ps(a0,a4),_mm256_add_ps(a1,a5));
+ b=_mm256_add_ps(b,_mm256_add_ps(a2,a6));return _mm256_add_ps(b,_mm256_add_ps(a3,a7));
+}
+
+void WireFirBlock8Fma(const float* hL,const float* hR,const float* xL,const float* xR,int n,float* out,int frames){
+ for(int i=0;i<frames;i+=8){
+  __m256 l=n==64?fixed64Fma(hL,xL+i):outputsFma(hL,xL+i,n),r=n==64?fixed64Fma(hR,xR+i):outputsFma(hR,xR+i,n);
+  __m256 lo=_mm256_unpacklo_ps(l,r),hi=_mm256_unpackhi_ps(l,r);
+  _mm256_storeu_ps(out+2*i,_mm256_permute2f128_ps(lo,hi,0x20));
+  _mm256_storeu_ps(out+2*i+8,_mm256_permute2f128_ps(lo,hi,0x31));
+ }
+}
+
+
+// Four successive outputs in each 128-bit lane. Prefix expansion of
+// y[i]=a*x[i]+(1-a)*y[i-1]. The second stage consumes the first.
+// No change to the transfer function, gain ramp, sample alignment or latency.
+static inline __m256 prefix4(__m256 x,__m256 previous,__m256 a,__m256 b,__m256 b2,__m256 powers){
+ __m256 v=_mm256_mul_ps(x,a);
+ v=_mm256_fmadd_ps(b,_mm256_castsi256_ps(_mm256_slli_si256(_mm256_castps_si256(v),4)),v);
+ v=_mm256_fmadd_ps(b2,_mm256_castsi256_ps(_mm256_slli_si256(_mm256_castps_si256(v),8)),v);
+ return _mm256_fmadd_ps(powers,previous,v);
+}
+int WireMonoStereoPrefix(const float* data,int n,bool stereo,float a,float g0,float g1,
+ float& mono,float& mono2,float& side,float& side2,float* m,float* s){
+ int count=n&~3;float b=1.f-a,b2=b*b,b3=b2*b,b4=b2*b2,inv=1.f/n,dg=g1-g0;
+ __m128 pow=_mm_setr_ps(b,b2,b3,b4);
+ __m256 powers=_mm256_insertf128_ps(_mm256_castps128_ps256(pow),pow,1);
+ __m256 aa=_mm256_set1_ps(a),bb=_mm256_set1_ps(b),bb2=_mm256_set1_ps(b2);
+ __m256 p=_mm256_setr_ps(mono,mono,mono,mono,side,side,side,side),q=_mm256_setr_ps(mono2,mono2,mono2,mono2,side2,side2,side2,side2);
+ const __m128 half=_mm_set1_ps(.5f),gbase=_mm_set1_ps(g0),delta=_mm_set1_ps(dg),iv=_mm_set1_ps(inv);
+ __m128i idx=_mm_setr_epi32(0,1,2,3);
+ for(int i=0;i<count;i+=4){
+  __m128 v0=_mm_loadu_ps(data+i*2),v1=_mm_loadu_ps(data+i*2+4);
+  __m128 l=_mm_shuffle_ps(v0,v1,_MM_SHUFFLE(2,0,2,0)),r=_mm_shuffle_ps(v0,v1,_MM_SHUFFLE(3,1,3,1));
+  __m128 mid=_mm_mul_ps(_mm_add_ps(l,r),half);
+  __m128 sd=stereo?_mm_mul_ps(_mm_sub_ps(l,r),half):_mm_setzero_ps();
+  __m256 v=_mm256_insertf128_ps(_mm256_castps128_ps256(mid),sd,1);
+  p=prefix4(v,p,aa,bb,bb2,powers);q=prefix4(p,q,aa,bb,bb2,powers);
+  __m128 gain=_mm_add_ps(gbase,_mm_mul_ps(delta,_mm_mul_ps(_mm_cvtepi32_ps(idx),iv)));
+  idx=_mm_add_epi32(idx,_mm_set1_epi32(4));
+  _mm_storeu_ps(m+i,_mm_mul_ps(_mm256_castps256_ps128(q),gain));
+  if(stereo)_mm_storeu_ps(s+i,_mm_mul_ps(_mm256_extractf128_ps(q,1),gain));
+  p=_mm256_permute_ps(p,0xff);q=_mm256_permute_ps(q,0xff);
+ }
+ mono=_mm_cvtss_f32(_mm256_castps256_ps128(p));mono2=_mm_cvtss_f32(_mm256_castps256_ps128(q));
+ if(stereo){side=_mm_cvtss_f32(_mm256_extractf128_ps(p,1));side2=_mm_cvtss_f32(_mm256_extractf128_ps(q,1));}
+ return count;
+}
+
+// Reuse each broadcast coefficient for sixteen consecutive output samples.
+// Four independent accumulators per vector avoid a long dependency chain.
+static inline void fir16(const float* h,const float* x,__m256& lo,__m256& hi){
+ __m256 a[4]={},b[4]={};
+ for(int j=0;j<64;j+=4){
+  #define P(K) {__m256 c=_mm256_broadcast_ss(h+j+K);a[K]=_mm256_fmadd_ps(c,_mm256_loadu_ps(x+j+K),a[K]);b[K]=_mm256_fmadd_ps(c,_mm256_loadu_ps(x+j+K+8),b[K]);}
+  P(0) P(1) P(2) P(3)
+  #undef P
+ }
+ lo=_mm256_add_ps(_mm256_add_ps(a[0],a[1]),_mm256_add_ps(a[2],a[3]));
+ hi=_mm256_add_ps(_mm256_add_ps(b[0],b[1]),_mm256_add_ps(b[2],b[3]));
+}
+static inline void storeStereo8(float* out,__m256 l,__m256 r){
+ __m256 lo=_mm256_unpacklo_ps(l,r),hi=_mm256_unpackhi_ps(l,r);
+ _mm256_storeu_ps(out,_mm256_permute2f128_ps(lo,hi,0x20));
+ _mm256_storeu_ps(out+8,_mm256_permute2f128_ps(lo,hi,0x31));
+}
+void WireFirWide(const float* hL,const float* hR,const float* xL,const float* xR,int n,float* out,int frames){
+ int i=0;
+ if(n==64)for(;i+16<=frames;i+=16){
+  __m256 l0,l1,r0,r1;fir16(hL,xL+i,l0,l1);fir16(hR,xR+i,r0,r1);
+  storeStereo8(out+2*i,l0,r0);storeStereo8(out+2*i+16,l1,r1);
+ }
+ if(i<frames)WireFirBlock8Fma(hL,hR,xL+i,xR+i,n,out+2*i,frames-i);
+}
+// Keep the exact existing eight-sample interpolation schedule, but
+// update both coefficient arrays and convolve inside one AVX2 function.
+void WireFirMoving(float* hL,float* hR,const float* sL,const float* sR,const float* xL,const float* xR,int n,float* out,int frames){
+ for(int i=0;i<frames;i+=8){
+  for(int j=0;j<n;j+=8){
+   _mm256_storeu_ps(hL+j,_mm256_add_ps(_mm256_loadu_ps(hL+j),_mm256_loadu_ps(sL+j)));
+   _mm256_storeu_ps(hR+j,_mm256_add_ps(_mm256_loadu_ps(hR+j),_mm256_loadu_ps(sR+j)));
+  }
+  __m256 l=n==64?fixed64Fma(hL,xL+i):outputsFma(hL,xL+i,n),r=n==64?fixed64Fma(hR,xR+i):outputsFma(hR,xR+i,n);
+  storeStereo8(out+2*i,l,r);
+ }
+}
+
+// Wider stationary FIR, coefficient reuse across eight output vectors.
+static inline void fir64(const float* h,const float* x,__m256* v){
+ __m256 a[8]={};
+ for(int j=0;j<64;j++){
+  __m256 c=_mm256_broadcast_ss(h+j);
+  #define P(K) a[K]=_mm256_fmadd_ps(c,_mm256_loadu_ps(x+j+8*K),a[K]);
+  P(0) P(1) P(2) P(3) P(4) P(5) P(6) P(7)
+  #undef P
+ }
+ for(int k=0;k<8;k++)v[k]=a[k];
+}
+void WireFirWide64(const float* hL,const float* hR,const float* xL,const float* xR,int n,float* out,int frames){
+ int i=0;
+ if(n==64)for(;i+64<=frames;i+=64){
+  __m256 l[8],r[8];fir64(hL,xL+i,l);fir64(hR,xR+i,r);
+  for(int k=0;k<8;k++)storeStereo8(out+2*i+16*k,l[k],r[k]);
+ }
+ if(i<frames)WireFirWide(hL,hR,xL+i,xR+i,n,out+2*i,frames-i);
+}
+
