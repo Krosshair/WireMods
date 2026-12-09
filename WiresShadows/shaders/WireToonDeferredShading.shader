@@ -42,6 +42,52 @@ Shader "Hidden/WireToonDeferredShading"
             #define WIRE_EYE _WireReceiverEye.xyz
             #include "WireLightShared.cginc"
 
+            // Wire's Shadows: the sunlight Valheim's own clouds hold back. The cloud pattern, its drift and its
+            // opacity are worked out as Valheim's cloud shader does (Custom/Clouds, read from its compiled code),
+            // where the ray from the surface to the sun (or moon) meets the cloud dome.
+
+            sampler2D _WireCloudTex, _WireCloudRainTex, _WireCloudRefractTex;
+            float4 _WireCloudCentre;    // xyz: the dome's centre, w: 1 while cloud shadows are on
+            float4 _WireCloudRadii;     // x: the dome's radius across, y: its height (m)
+            float4 _WireCloudClear;     // x: _UVScale, y: _Opacity
+            float4 _WireCloudRain;      // x: _RainUVScale, y: _Rain * _RainOpacity
+            float4 _WireCloudRefract;   // x: _RefractionScale, y: _RefractionIntensity, z: _RefractionSpeed
+            float4 _CloudOffset;        // Valheim's wind drift (EnvMan)
+
+            // how opaque the cloud over world xz is. 2500 and 1731: the two layers' drift speeds in Valheim's shader
+            float WireCloudAlpha(float2 xz)
+            {
+                float4 n = tex2Dlod(_WireCloudRefractTex, float4(xz * _WireCloudRefract.x + float2(0, _Time.x * _WireCloudRefract.z), 0, 0));
+                float2 wobble = (float2(n.r * n.a, n.g) * 2 - 1) * _WireCloudRefract.y;
+                float2 a = (xz - _CloudOffset.xz * 2500) * _WireCloudClear.x + wobble;
+                float2 b = (xz - _CloudOffset.xz * 1731) * _WireCloudClear.x + wobble;
+                float alpha = saturate(tex2Dlod(_WireCloudTex, float4(a, 0, 0)).a * tex2Dlod(_WireCloudTex, float4(b, 0, 0)).a * _WireCloudClear.y);
+                [branch] if (_WireCloudRain.y > 0)
+                {
+                    a = (xz - _CloudOffset.xz * 2500) * _WireCloudRain.x + wobble;
+                    b = (xz - _CloudOffset.xz * 1731) * _WireCloudRain.x + wobble;
+                    float rain = saturate(tex2Dlod(_WireCloudRainTex, float4(a, 0, 0)).a * tex2Dlod(_WireCloudRainTex, float4(b, 0, 0)).a * _WireCloudRain.y);
+                    alpha = lerp(alpha, 1, rain);
+                }
+                return alpha;
+            }
+
+            // the share of the sun's light that reaches wpos past the clouds
+            float WireCloudLight(float3 wpos, float3 toSun)
+            {
+                if (_WireCloudCentre.w == 0) return 1;
+                float3 radii = _WireCloudRadii.xyx;
+                float3 o = (wpos - _WireCloudCentre.xyz) / radii, d = toSun / radii;
+                float c = dot(o, o) - 1;
+                if (c >= 0 || toSun.y <= 0) return 1;          // above the clouds (dungeons), or no light from above
+                float a = dot(d, d), h = dot(o, d);
+                float t = (sqrt(h * h - a * c) - h) / a;
+                float2 at = wpos.xz + toSun.xz * t;
+                // the dome's rim fades out, as its mesh coordinates do (0.4 to 0.5 from their middle)
+                float rim = 0.5 * length((at - _WireCloudCentre.xz) / _WireCloudRadii.x);
+                return 1 - WireCloudAlpha(at) * (1 - smoothstep(0.4, 0.5, rim));
+            }
+
             // the falloff copy (frag), while the mod is taking it
             #ifdef WIRE_CAPTURE
             RWStructuredBuffer<float> _WireAttenCapture : register(u1);
@@ -170,6 +216,10 @@ Shader "Hidden/WireToonDeferredShading"
                     float realtime = WireUnityCube(WireLightRelative(cameraRelative, _LightPos.xyz), normal, faceNormal);
                     atten *= UnityMixRealtimeAndBakedShadows(realtime, UnityDeferredSampleShadowMask(uv), UnityComputeShadowFade(fadeDist));
                 }
+                #endif
+                // after the shadow distance fade, so the clouds reach as far as the land does
+                #if defined(DIRECTIONAL) || defined(DIRECTIONAL_COOKIE)
+                atten *= WireCloudLight(wpos, lightDir);
                 #endif
                 return half4(WireShade(gbuffer0, gbuffer1, normal, faceNormal, cameraRelative, lightDir, atten, _LightColor.rgb, slot, _LightPos.xyz), 1);
             }

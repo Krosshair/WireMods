@@ -14,11 +14,13 @@ namespace WiresShadows
 
         private void WakeRenders()
         {
+            if (!_active) return;
             // Unity calls Piece.OnDestroy before finishing object destruction.
             // Rendering right here captures the food that is being destroyed;
             // redraw next frame after Unity removed its renderers instead.
             // (a frame later than that: the frame after a break already has the game taking the piece apart)
             if (s_removing) { WakeAt(Time.frameCount + 2); return; }
+            if (PlacedThisFrame) { WakeAt(Time.frameCount + 1); return; }
             if (!_rendering)
                 StartCoroutine(RenderDirty());
         }
@@ -27,13 +29,44 @@ namespace WiresShadows
         // whole and the rest several faces a frame.
         private System.Collections.IEnumerator RenderDirty()
         {
+            // Share only inside one synchronous coroutine step. No state
+            // survives a yield, and ordinary one-face frames use the old path.
+            var core = RenderDirtyCore();
+            try
+            {
+                while (true)
+                {
+                    bool outer = s_sharedGeometry;
+                    bool more;
+                    try { more = core.MoveNext(); }
+                    finally
+                    {
+                        bool hadScope = s_sharedGeometry;
+                        s_sharedGeometry = outer;
+                        if (hadScope && !outer) ClearRootGeometry();
+                    }
+                    if (!more) break;
+                    yield return core.Current;
+                }
+            }
+            finally
+            {
+                (core as System.IDisposable)?.Dispose();
+                _rendering = false;
+            }
+        }
+
+        private System.Collections.IEnumerator RenderDirtyCore()
+        {
             _rendering = true;
             int burst = 0;
-            while (true)
+            while (_active)
             {
                 // one face a frame outside loading, and not in a frame that already had one or is about
                 // to (the immediate redraw for a change runs in LateUpdate, after this)
-                if (!Loading() && (FaceDrawnThisFrame || s_strongestThisFrame)) { burst = 0; yield return null; continue; }
+                bool bulk = BulkCaptureAllowed();
+                if (bulk) s_sharedGeometry = true;
+                if (!bulk && (FaceDrawnThisFrame || s_strongestThisFrame || PlacedThisFrame)) { burst = 0; yield return null; continue; }
                 Tracked job = null;
                 // Right after a world load or teleport: lights without a map yet that
                 // are in view go first (checked live, the 1 s priorities may be stale),
@@ -79,14 +112,10 @@ namespace WiresShadows
                     if (!((t.DoorFaces != 0 && t.Ready && !t.Dirty) ||
                           (t.Dirty && (Time.time >= t.DirtyAt || Loading()) && Time.time >= t.WaitUntil)))
                         continue;
-                    if (fillCam == null)
-                    {
-                        if (job == null || t.Priority < job.Priority) job = t;
-                        continue;
-                    }
-                    bool inView = !t.Ready && InView(t);
-                    float rank = (t.Ready ? 2e6f : inView ? 0f : 1e6f) +
-                        Vector3.Distance(t.Light.transform.position, fillCam.transform.position);
+                    // A missing visible map is more urgent than improving an already
+                    // visible map. Keep in-flight cubemaps and interaction priority intact.
+                    bool inView = !t.Ready && viewCam != null && InView(t);
+                    float rank = (inView ? 0f : filling && t.Ready ? 2e6f : 1e6f) + t.Priority;
                     if (rank < jobRank) { job = t; jobRank = rank; jobInView = inView; }
                 }
                 if (job == null)
@@ -127,7 +156,7 @@ namespace WiresShadows
                 // show until it exists). Re-renders go face by face into the
                 // spare cube and swap in when done; far new maps face by face.
                 Camera cam = Utils.GetMainCamera();
-                if (Loading() && job.Face < 0 && !job.Ready && cam != null &&
+                if (BulkCaptureAllowed() && job.Face < 0 && !job.Ready && cam != null &&
                     Vector3.Distance(job.Light.transform.position, cam.transform.position) < Range(job) + UrgentMargin)
                 {
                     RenderNow(job);
@@ -135,22 +164,19 @@ namespace WiresShadows
                 }
                 else
                 {
-                    Timing.Count(job.Ready ? Timing.Part.Redraw : Timing.Part.NewMap);
                     RenderFace(job);
+                    PrimeNextSearch(job);
                 }
                 // Behind a loading screen nobody sees the frame time: render
                 // a lot per frame, so none pop in afterwards. Still capped, so
                 // one frame never holds the whole cache's work.
-                if (Loading() && ++burst < LoadingFacesPerFrame)
+                if (BulkCaptureAllowed() && ++burst < LoadingFacesPerFrame)
                     continue;
                 // While filling in after a load/teleport, missing maps in view get a few
                 // faces per frame (bounded, so no single long frame).
                 if (filling && jobInView && ++burst < FillFacesPerFrame)
                     continue;
-                // An upgrade to a full-size map (the low-res one stays on screen meanwhile): two
-                // faces a frame, so it's there in three frames instead of six.
-                if (job.PromotionFrom != null && ++burst < 2)
-                    continue;
+                // The old map remains visible during a promotion. Use the usual face budget.
                 burst = 0;
                 yield return null;
             }
@@ -159,15 +185,14 @@ namespace WiresShadows
 
         // Reuse the same caster collection for all faces in this door event.
         // The normal static renderer still owns its six-face map refreshes.
-        private void RenderDoorFace(Tracked t)
+        private void RenderDoorFace(Tracked t, int preferred = 0)
         {
-            Timing.Count(Timing.Part.SingleFace);
-            Timing.Count(Timing.Part.DoorFaceDrawn);
+            if (!_active) return;
             // All six faces must share the same projection origin.
             // A moved light needs a full map, not a patch of the old one.
             if (!RestingPosition(t.Light).Equals(t.CacheCenter))
             {
-                t.DoorFaces = 0;
+                ClearDirtyFaces(t);
                 t.DoorPrepared = false;
                 t.SizeOnly = false;
                 t.Dirty = true;
@@ -179,6 +204,7 @@ namespace WiresShadows
             {
                 t.RootPos = t.Light.transform.root.position;
                 t.RootRot = t.Light.transform.root.rotation;
+                t.BoundedFaces = 0;
                 FindCasters(t);
             }
             else if (t.AddedRoots.Count > 0 || t.ProxiesStale)
@@ -187,22 +213,31 @@ namespace WiresShadows
                 foreach (Transform root in t.AddedRoots)
                     if (root != null && root != t.Light.transform.root) SortRoot(t, root);
                 t.AddedRoots.Clear();
-                t.ProxiesStale = false;
-                FindProxies(t);
+                if (t.ProxiesStale)
+                {
+                    t.ProxiesStale = false;
+                    t.BoundedFaces = 0;
+                    FindProxies(t);
+                }
             }
             int face = 0;
-            while ((t.DoorFaces & (1 << face)) == 0) face++;
+            int candidates = preferred & t.DoorFaces;
+            if (candidates == 0) candidates = t.DoorFaces;
+            if (candidates == 0) return;
+            while ((candidates & (1 << face)) == 0) face++;
             t.Face = face;
             bool success = DrawFace(t);
             t.Face = -1;
-            if (success) t.DoorFaces &= ~(1 << face);
+            if (success) { t.DoorFaces &= ~(1 << face); t.BoundedFaces &= ~(1 << face); }
         }
 
         // A map needed this frame (the loading screen, arriving): searched at once, not a frame ahead.
         private static bool _renderingNow;
         private void RenderNow(Tracked t)
         {
+            if (!_active) return;
             t.Dirty = true;
+            s_nearReusable = false;
             _renderingNow = true;
             try
             {
@@ -213,7 +248,7 @@ namespace WiresShadows
                     if (oldFace == t.Face) break;
                 } while (t.Face >= 0 && t.Light != null);
             }
-            finally { _renderingNow = false; }
+            finally { s_nearReusable = false; _renderingNow = false; }
         }
 
         private static float _arrivalStreamUntil = -10f;
@@ -240,6 +275,16 @@ namespace WiresShadows
             return (player != null && player.IsTeleporting()) ||
                    Time.time < _arrivalStreamUntil;
         }
+
+        private static bool ScreenOpaque()
+        {
+            Hud hud = Hud.instance;
+            return hud != null && hud.m_loadingScreen != null &&
+                hud.m_loadingScreen.gameObject.activeSelf && hud.m_loadingScreen.alpha >= 1f;
+        }
+
+        private static bool BulkCaptureAllowed() => ScreenOpaque() &&
+            (Loading() || _finishWhileScreen || _finishNow);
 
         private static bool Loading()
         {
@@ -275,21 +320,33 @@ namespace WiresShadows
         private static bool _finishNow;
         private void FinishAllNow()
         {
-            if (Player.m_localPlayer == null || !_active) return;
+            if (Player.m_localPlayer == null || !_active || !ScreenOpaque()) return;
             // every map with a slot, near or far: what's left now would otherwise build over
             // the next seconds of play
             bool any = false;
-            foreach (Tracked t in _slots)
+            // All these captures run synchronously, with no simulation step between lights.
+            // Share their root geometry; retain the per-light batch ownership and proxy tests.
+            bool outer = s_sharedGeometry;
+            s_sharedGeometry = true;
+            try
             {
-                if (t == null || t.Light == null || (t.Ready && !t.Dirty && t.Face < 0)) continue;
-                t.SnapOnFirstMap = true;
-                RenderNow(t);
-                any = true;
+                foreach (Tracked t in _slots)
+                {
+                    if (t == null || t.Light == null || (t.Ready && !t.Dirty && t.Face < 0)) continue;
+
+                    RenderNow(t);
+                    any = true;
+                }
+            }
+            finally
+            {
+                s_sharedGeometry = outer;
+                if (!outer) ClearRootGeometry();
             }
             if (any) UpdateGlobals();
         }
 
-        // While the loading screen is still on screen at all (it fades out over the first second
+        // While the loading screen is still fully opaque (before Hud starts to fade it out
         // after arriving, Hud.UpdateBlackScreen), lights the game is still streaming in get their
         // slots and maps that same frame too, rather than over the next seconds of play.
         private static bool _finishWhileScreen;
@@ -297,7 +354,7 @@ namespace WiresShadows
         {
             Hud hud = Hud.instance;
             if (hud == null || hud.m_loadingScreen == null || !hud.m_loadingScreen.gameObject.activeSelf ||
-                hud.m_loadingScreen.alpha <= 0f)
+                hud.m_loadingScreen.alpha < 1f)
             {
                 _finishWhileScreen = false;
                 return;
@@ -317,7 +374,7 @@ namespace WiresShadows
         private static bool _teleporting;
         // Lights loaded in while loading get slotted on the next frame, not
         // the next 1 s Reassign: by the time you see them they're done.
-        private static bool _reassignSoon;
+        private static bool _reassignSoon, _activationReassign;
 
         // The Shadows setting changed: the lights are sorted again now, not at the next 1 s Reassign.
         internal static void ShadowsSettingChanged() { if (Instance != null) Instance.Reassign(); }
@@ -346,6 +403,7 @@ namespace WiresShadows
 
         private void RenderFace(Tracked t)
         {
+            if (!_active) return;
             if (t.Face < 0)
             {
                 // A redraw only to change the map's size (Tiers), with its lists still good (nothing
@@ -358,7 +416,7 @@ namespace WiresShadows
                 // retries: otherwise a deferred resize gets downgraded to a
                 // full collider search, even though the caster lists are valid.
                 // A full refresh supersedes any partial door-face updates.
-                t.DoorFaces = 0;
+                ClearDirtyFaces(t);
                 // (its lists stay marked current while the new ones are gathered over frames: a change
                 // meanwhile patches the map on screen with them, instead of gathering everything at once)
                 // Its surroundings still loading in (after a portal): not yet (AreaWait).
@@ -366,12 +424,15 @@ namespace WiresShadows
                     return;
                 // its surroundings searched on the worker threads, then sorted a little each frame
                 // (ShadowCache.Jobs): the render starts once both are done
-                if (sameCasters) Timing.Count(Timing.Part.ResizeSearchReuse);
                 bool gathered = false;
-                if (!sameCasters && !_renderingNow)
+                if (!sameCasters)
                 {
-                    if (!SearchReady(t) || !Prepared(t)) { t.DirtyAt = Time.time; return; }
-                    gathered = true;
+                    if (_renderingNow) gathered = PreparedNow(t);
+                    else
+                    {
+                        if (!Prepared(t)) { t.DirtyAt = Time.time; return; }
+                        gathered = true;
+                    }
                 }
                 // Every render goes into a new cube of its own (Tiers): the old map stays on screen
                 // until the new one is done, so none waits for another.
@@ -380,19 +441,20 @@ namespace WiresShadows
                     t.DirtyAt = Time.time + 0.25f; // no room yet: tried again (oversized maps are shrinking)
                     return;
                 }
+                t.RenderReason=t.PromotionFrom!=null?1:!t.Ready?0:t.SizeOnly?2:3;
                 t.SizeOnly = false;
                 t.Dirty = false;
                 t.Face = 0;
                 t.Staged = t.Ready;
-                t.StagedNativeReady = false;
                 // Still sample the original/resting source. Flame wobble is
                 // permanently disabled, and vanilla brightness still flickers.
                 t.Center = RestingPosition(t.Light);
                 t.RootPos = t.Light.transform.root.position;
                 t.RootRot = t.Light.transform.root.rotation;
-                if (!sameCasters && !gathered) { t.DoorPrepared = false; FindCasters(t); }
+                if (gathered) CommitPrepared(t);
+                else if (!sameCasters) { t.DoorPrepared = false; FindCasters(t); }
+                else { CancelPrep(t); CancelSearch(t); }
             }
-            Timing.Count(Timing.Part.FullMapFaceDrawn);
             if (!DrawFace(t)) return;
             if (++t.Face >= 6)
                 FinishMap(t);
@@ -409,17 +471,16 @@ namespace WiresShadows
         private static bool FaceDrawnThisFrame => s_faceFrame == Time.frameCount && s_facesThisFrame > 0;
         private bool DrawFace(Tracked t)
         {
+            WearVisualCycle.Interrupt();
+            if (!_active) return false;
             if (s_faceFrame != Time.frameCount) { s_faceFrame = Time.frameCount; s_facesThisFrame = 0; }
             s_facesThisFrame++;
-            long start = Timing.Start();
-            try { return DrawFaceCore(t); }
-            finally { Timing.Stop(Timing.Part.Face, start); }
+            return DrawFaceCore(t);
         }
         private bool DrawFaceCore(Tracked t)
         {
             // sized maps: nothing to draw into (no render cube and none on screen)
             if (_tiered && t.RenderCube < 0 && (t.Slot < 0 || _mapTier[t.Slot] < 0f)) return false;
-            long setupAt = Timing.Start();
             Shader.SetGlobalFloat(NearCutId, NearPlane(t));
             Shader.SetGlobalVector(CenterId, t.Center);
             // The scratch face of this map's size (the render's, or the one on screen for a door's
@@ -431,31 +492,33 @@ namespace WiresShadows
                 // No camera: the light's own casters (FindCasters) drawn straight into the face. A camera
                 // render culled the whole scene and set up a camera for every face, six times a map.
                 if (_faceCb == null) _faceCb = new CommandBuffer { name = "Wire's Shadows cached face" };
+                Instancing.BeginFaceTileSubmission();
                 _faceCb.Clear();
-                _faceCb.SetRenderTarget(new RenderTargetIdentifier(_tierRG[tierNow], 0, (CubemapFace)t.Face));
-                _faceCb.ClearRenderTarget(false, true, new Color(60000f, 60000f, 0f, 0f));
-                // as the moving maps draw a face (DrawMovingDirect), the same orientation
                 float range = Mathf.Max(1f, Range(t));
                 Matrix4x4 proj = GL.GetGPUProjectionMatrix(Matrix4x4.Scale(new Vector3(-1f, -1f, 1f)) * Matrix4x4.Perspective(90f, 1f, .05f, range), true);
+                Rect? region = rendering ? null : CachedDamageRegion(t, tierNow, t.Face, range);
+                ClearDistanceFace(_faceCb, CacheScratch(tierNow), region);
+                BeginCacheDepth(_faceCb,tierNow,proj,range);
                 _faceCb.SetViewProjectionMatrices(FaceViewBasis[t.Face], proj);
-                s_rippled.Clear();
+                if (region.HasValue) _faceCb.EnableScissorRect(region.Value);
+                s_rippled.Clear(); ClearFaceBatches();
                 DrawDirect(_faceCb, t, range);
                 DrawUntaggedOnePass(_faceCb, t);
-                DrawRippled(_faceCb, t, tierNow, range);
-                Timing.Stop(Timing.Part.FaceSetup, setupAt);
-                long renderAt = Timing.Start();
+                FlushShadowDraws(_faceCb);
+                DrawFlatBatches(_faceCb, t, range);
+                ResetCacheDepthPasses();
+                if (region.HasValue) _faceCb.DisableScissorRect();
+                int publishPass=DrawRippled(_faceCb,t,tierNow,range,region);
+                TierFaceOnePass(_faceCb,t,t.Face,rendering,region,publishPass);
+                GpuBench.End(_faceCb,GpuBench.Scope.CachedFace);
                 Graphics.ExecuteCommandBuffer(_faceCb);
-                Timing.Stop(Timing.Part.FaceCubemap, renderAt);
-                long copyAt = Timing.Start();
-                Graphics.CopyTexture(_tierRG[tierNow], t.Face, 0, _tierFlatRG[tierNow], 0, 0);
-                Timing.Stop(Timing.Part.FaceCopy, copyAt);
-                long conversionAt = Timing.Start();
-                TierFaceOnePass(t, t.Face, rendering);
-                Timing.Stop(Timing.Part.FaceConvert, conversionAt);
+                Instancing.CommitFaceTileSubmission();
+
                 return true;
             }
             finally
             {
+                ResetCacheDepthPasses();
                 Shader.SetGlobalFloat(NearCutId, 0f);
             }
         }
@@ -472,10 +535,13 @@ namespace WiresShadows
                 // a new map fades in (over a second, Update), also the ones built after a portal or a
                 // world load (behind the loading screen they fade there, unseen); a light just lit
                 // (Instant) shows at once, in step with its own light fading in
-                if (!t.Ready || t.Instant)
-                    t.Fade = t.Instant || t.SnapOnFirstMap || Loading() || Time.time < _fillUntil ? 1f : 0f;
+                if (!t.Ready)
+                {
+                    bool hidden = !t.Light.enabled;
+                    t.Fade = hidden || ScreenOpaque() ? 1f : 0f;
+                }
                 t.Instant = false;
-                t.SnapOnFirstMap = false;
+
                 t.Ready = true;
                 if (t.PromotionFrom != null)
                     CompleteNearPromotion(t);
@@ -506,8 +572,6 @@ namespace WiresShadows
                     return n;
                 }
                 System.Array.Resize(ref Hits, Hits.Length * 2);
-                if (OverflowReports++ < 8)
-                    Plugin.Note("[static-casters] expanded collider buffer to " + Hits.Length);
             }
         }
 
@@ -516,23 +580,64 @@ namespace WiresShadows
         // shadows in vanilla isn't blocked by its own piece either (a
         // jack-o-turnip's shell, a sconce). Found once per re-render, through
         // colliders in the light's range.
-        private static void FindCasters(Tracked t) { long t0 = Timing.Start(); FindCastersCore(t); Timing.Stop(Timing.Part.Find, t0); }
+        private static void FindCasters(Tracked t) { FindCastersCore(t); }
         private static void FindCastersCore(Tracked t)
         {
-            Prep pr = Begin(t, t);
-            Step(pr, long.MaxValue);
-            End(pr, t);
+            Prep pr=RentPrep(t,false);
+            try
+            {
+                Begin(t,pr);
+                Step(pr,long.MaxValue);
+                End(pr,t);
+            }
+            finally { ReturnPrep(pr); }
         }
 
         // The gather in three parts, so a full map's can be spread over frames (Prepare): what's
         // known at once (doors, machines, stands, placed food, what's in reach), then each object in
         // reach sorted into the lists, then the light's own part taken out and the near-plane
         // stand-ins. "into" gets the lists: the light itself, or a copy while its map stays in use.
-        private sealed class Prep { internal Tracked P; internal readonly List<Transform> Roots = new List<Transform>(256); internal int Next; internal Component Own; internal Vector3 Center; }
-        private static Prep Begin(Tracked t, Tracked into)
+        private sealed class Prep
         {
+            internal Tracked P, Scratch;
+            internal readonly List<Transform> Roots=new List<Transform>(256);
+            internal int Next;
+            internal Component Own;
+            internal Vector3 Center;
+            internal float Range;
+        }
+        private static readonly Stack<Prep> s_prepFree=new Stack<Prep>();
+        private static Prep RentPrep(Tracked t,bool copy)
+        {
+            Prep pr=s_prepFree.Count>0?s_prepFree.Pop():new Prep();
+            if(copy)
+            {
+                Tracked into=pr.Scratch??(pr.Scratch=new Tracked());
+                into.Light=t.Light;into.Lod=t.Lod;into.Item=t.Item;into.Tiny=t.Tiny;into.Stand=t.Stand;
+                into.OriginalShadows=t.OriginalShadows;into.OriginalShadowLod=t.OriginalShadowLod;
+                into.Center=RestingPosition(t.Light);
+                pr.P=into;
+            }
+            else pr.P=t;
+            return pr;
+        }
+        private static void ReturnPrep(Prep pr)
+        {
+            if(pr.P==pr.Scratch && pr.Scratch!=null)
+            {
+                Tracked into=pr.Scratch;
+                into.Explicit.Clear();into.ExplicitSub.Clear();into.Direct.Clear();into.DirectSub.Clear();
+                into.Sheets.Clear();into.ProxyMeshes.Clear();into.ProxyMatrices.Clear();into.AddedRoots.Clear();
+                into.Light=null;into.Lod=null;into.Stand=null;into.NearProxies=0;
+            }
+            pr.P=null;pr.Own=null;pr.Roots.Clear();pr.Next=0;pr.Center=default;pr.Range=0f;
+            s_prepFree.Push(pr);
+        }
+        private static void Begin(Tracked t, Prep pr)
+        {
+            WearVisualCycle.Interrupt();
             Tracked keep = t;
-            t = into;
+            t = pr.P;
             t.Explicit.Clear();
             t.ExplicitSub.Clear();
             t.Direct.Clear();
@@ -543,14 +648,16 @@ namespace WiresShadows
             // (AddStaticItemRenderer) rather than sampled every moving-shadow frame.
             // Dropped objects, including settled ones, never enter static
             // cubemaps. Their persistent moving-map faces cache them instead.
+            float range = Range(t);
+            ItemStand ownStand = Stands.Count != 0 ? t.Light.GetComponentInParent<ItemStand>() : null;
             foreach (StandCaster stand in Stands)
             {
                 if (stand.Stand == null || !stand.Stand.gameObject.activeInHierarchy ||
                     stand.Geometry == null) continue;
-                float reach = Range(t) + stand.Radius;
+                float reach = range + stand.Radius;
                 if ((stand.Center - t.Center).sqrMagnitude > reach * reach) continue;
                 // an item never shades its own light (a trophy's flame, a weapon's glow)
-                if (t.Light.GetComponentInParent<ItemStand>() == stand.Stand) continue;
+                if (ownStand == stand.Stand) continue;
                 foreach (Renderer r in stand.Renderers)
                     AddStaticItemRenderer(t, r);
             }
@@ -559,34 +666,52 @@ namespace WiresShadows
             foreach (DropCaster d in PlacedDrops)
             {
                 if (d.Item == null || !d.Item.isActiveAndEnabled || d.Item == ownItem) continue;
-                float reach = Range(t) + d.PlacedRadius;
+                float reach = range + d.PlacedRadius;
                 if ((d.PlacedCenter - t.Center).sqrMagnitude > reach * reach) continue;
                 foreach (Renderer r in d.Renderers)
                     if (r != null) AddStaticItemRenderer(t, r);
             }
-            int n = TakeSearch(keep, t.Center, Range(t)); // found on the workers (ShadowCache.Jobs), else now
-            if (n < 0) n = CollectStaticHits(t.Center, Range(t));
-            for (int i = 0; i < n; i++)
-                if (Hits[i] != null)
-                    Roots.Add(Hits[i].transform.root);
+            int n = TakeSearch(keep, t.Center, range, out Collider[] found); // worker results, else now
+            bool borrowed = n >= 0;
+            if (n < 0) { n = CollectStaticHits(t.Center, range); found = Hits; }
+            if (s_sharedGeometry)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    Collider c = found[i];
+                    if (c == null) continue;
+                    if (!s_captureRoots.TryGetValue(c, out Transform root))
+                    {
+                        root = c.transform.root;
+                        s_captureRoots.Add(c, root);
+                    }
+                    Roots.Add(root);
+                }
+            }
+            else
+                for (int i = 0; i < n; i++)
+                    if (found[i] != null)
+                        Roots.Add(found[i].transform.root);
+            if (borrowed) ReturnSearchBuffer(found);
             Roots.Add(t.Light.transform.root);
-            AddColliderless(t.Center, Range(t)); // what the search can't find (Scenery)
+            AddColliderless(t.Center, range); // what the search can't find (Scenery)
             // A light doesn't shade its own model (an item's glow its item or
             // the stand holding it), except fires meant to.
             Component own = OwnShades(t) ? null : OwnPart(t); // taken out of the lists in End
-            var pr = new Prep { P = t, Own = own, Center = t.Center };
+            pr.Own=own;pr.Center=t.Center;pr.Range=range;
             pr.Roots.AddRange(Roots);
-            return pr;
+
         }
 
         // Sorts objects in reach into the lists until the time given; true when all are done.
         private static bool Step(Prep pr, long until)
         {
+            WearVisualCycle.Interrupt();
             while (pr.Next < pr.Roots.Count)
             {
                 Transform root = pr.Roots[pr.Next++];
                 if (root != null) SortRoot(pr.P, root);
-                if (System.Diagnostics.Stopwatch.GetTimestamp() > until) return pr.Next >= pr.Roots.Count;
+                if (until != long.MaxValue && System.Diagnostics.Stopwatch.GetTimestamp() > until) return pr.Next >= pr.Roots.Count;
             }
             return true;
         }
@@ -603,32 +728,20 @@ namespace WiresShadows
             {
                 Transform ownTransform = own.transform;
                 into.Sheets.RemoveAll(r => r != null && r.transform.IsChildOf(ownTransform));
-                for (int i = into.Explicit.Count - 1; i >= 0; --i)
-                {
-                    Renderer r = into.Explicit[i];
-                    if (r == null || !r.transform.IsChildOf(ownTransform)) continue;
-                    into.Explicit.RemoveAt(i);
-                    into.ExplicitSub.RemoveAt(i);
-                }
-                for (int i = into.Direct.Count - 1; i >= 0; --i)
-                {
-                    Renderer r = into.Direct[i];
-                    if (r == null || !r.transform.IsChildOf(ownTransform)) continue;
-                    into.Direct.RemoveAt(i);
-                    into.DirectSub.RemoveAt(i);
-                }
+                RemoveOwnPairs(into.Explicit, into.ExplicitSub, ownTransform);
+                RemoveOwnPairs(into.Direct, into.DirectSub, ownTransform);
             }
             FindProxies(into);
             if (into != t)
             {
                 // spread over frames into a copy: its lists replace the light's now
-                t.Explicit.Clear(); t.Explicit.AddRange(into.Explicit);
-                t.ExplicitSub.Clear(); t.ExplicitSub.AddRange(into.ExplicitSub);
-                t.Direct.Clear(); t.Direct.AddRange(into.Direct);
-                t.DirectSub.Clear(); t.DirectSub.AddRange(into.DirectSub);
-                t.Sheets.Clear(); t.Sheets.AddRange(into.Sheets);
-                t.ProxyMeshes.Clear(); t.ProxyMeshes.AddRange(into.ProxyMeshes);
-                t.ProxyMatrices.Clear(); t.ProxyMatrices.AddRange(into.ProxyMatrices);
+                SwapList(ref t.Explicit, ref into.Explicit);
+                SwapList(ref t.ExplicitSub, ref into.ExplicitSub);
+                SwapList(ref t.Direct, ref into.Direct);
+                SwapList(ref t.DirectSub, ref into.DirectSub);
+                SwapList(ref t.Sheets, ref into.Sheets);
+                SwapList(ref t.ProxyMeshes, ref into.ProxyMeshes);
+                SwapList(ref t.ProxyMatrices, ref into.ProxyMatrices);
                 t.NearProxies = into.NearProxies;
             }
             t.DoorPrepared = true;
@@ -637,13 +750,113 @@ namespace WiresShadows
             t.ProxiesStale = false;
         }
 
+        // Stable in-place compaction: preserve draw order and renderer/submesh pairing.
+        private static void RemoveOwnPairs<T>(List<Renderer> renderers, List<T> submeshes, Transform own)
+        {
+            int write = 0, count = renderers.Count;
+            Renderer previous = null;
+            bool remove = false;
+            for (int read = 0; read < count; read++)
+            {
+                Renderer r = renderers[read];
+                if (!ReferenceEquals(r, previous))
+                {
+                    previous = r;
+                    remove = r != null && r.transform.IsChildOf(own);
+                }
+                if (remove) continue;
+                if (write != read) { renderers[write] = r; submeshes[write] = submeshes[read]; }
+                write++;
+            }
+            if (write == count) return;
+            renderers.RemoveRange(write, count - write);
+            submeshes.RemoveRange(write, count - write);
+        }
+
+        private static void SwapList<T>(ref List<T> a, ref List<T> b)
+        {
+            List<T> old = a; a = b; b = old;
+            b.Clear();
+        }
+
+        private static readonly List<Material> s_sortMaterials = new List<Material>(4);
+        private struct RootPart
+        {
+            internal Renderer R;
+            internal int Sub;
+            internal byte Kind; // 0 sheet, 1 tagged/direct, 2 explicit
+        }
+        private static bool s_sharedGeometry;
+        private static readonly Dictionary<Transform, List<RootPart>> s_rootGeometry = new Dictionary<Transform, List<RootPart>>();
+        private static readonly Stack<List<RootPart>> s_rootGeometryFree = new Stack<List<RootPart>>();
+        private static readonly List<RootPart> s_rootScratch = new List<RootPart>(16);
+        private static readonly Dictionary<Collider, Transform> s_captureRoots =
+            new Dictionary<Collider, Transform>();
+        private struct CaptureItemRange { internal int Start, Count; }
+        private static readonly Dictionary<Renderer, CaptureItemRange> s_captureItems =
+            new Dictionary<Renderer, CaptureItemRange>();
+        private static readonly List<int> s_captureItemSubs = new List<int>(64);
+
+        private static void ClearRootGeometry()
+        {
+            foreach (var list in s_rootGeometry.Values)
+            {
+                list.Clear();
+                s_rootGeometryFree.Push(list);
+            }
+            s_rootGeometry.Clear();
+            s_captureRoots.Clear();
+            s_captureItems.Clear();
+            s_captureItemSubs.Clear();
+        }
         // One object's renderers into a light's lists: hidden, shown, drawn both-sided or drawn
         // directly (FindCasters, and a piece placed since on its own).
         private static void SortRoot(Tracked t, Transform root)
         {
             // the building preview you're holding is never part of a stored map
             if (Ghosts.Count > 0 && root.GetComponent<Piece>() is Piece ghost && Ghosts.Contains(ghost)) return;
-            root.GetComponentsInChildren(false, Renderers);
+            // every part in batches, as a light already found: nothing to go through (Instancing.NothingToSort)
+            if (Instancing.NothingToSort(root)) return;
+            int listed = t.Direct.Count + t.Explicit.Count + t.Sheets.Count;
+            List<RootPart> parts;
+            if (s_sharedGeometry)
+            {
+                if (!s_rootGeometry.TryGetValue(root, out parts))
+                {
+                    parts = s_rootGeometryFree.Count != 0 ? s_rootGeometryFree.Pop() : new List<RootPart>(16);
+                    ReadRootGeometry(root, parts);
+                    s_rootGeometry.Add(root, parts);
+                }
+            }
+            else
+            {
+                parts = s_rootScratch;
+                parts.Clear();
+                ReadRootGeometry(root, parts);
+            }
+            foreach (RootPart p in parts)
+            {
+                Renderer r = p.R;
+                if (r == null) continue;
+                if (p.Kind == 0) t.Sheets.Add(r);
+                else if (p.Kind == 1)
+                {
+                    if (Instancing.FacesByReach && (Instancing.FaceBatch(r, p.Sub, out _) >= 0 || Instancing.TakeStill(r, p.Sub))) continue;
+                    t.Direct.Add(r); t.DirectSub.Add(p.Sub);
+                }
+                else { t.Explicit.Add(r); t.ExplicitSub.Add(p.Sub); }
+            }
+            if (!s_sharedGeometry) parts.Clear();
+            if (t.Direct.Count + t.Explicit.Count + t.Sheets.Count == listed) Instancing.SortedNothing(root);
+        }
+
+        private static void ReadRootGeometry(Transform root, List<RootPart> parts)
+        {
+            ReadRootGeometryCore(root, parts);
+        }
+
+        private static void ReadRootGeometryCore(Transform root, List<RootPart> parts)
+        {
             // Rugs and carpets lie flat on the floor: their shadow is only
             // jagged edges on the boards beneath. Characters are drawn
             // into the moving map, never baked into this one.
@@ -651,36 +864,63 @@ namespace WiresShadows
             // Even before GatherCasters discovers a newly dropped item,
             // its item root must never sneak into a static shadow map.
             bool looseItem = root.GetComponent<ItemDrop>() != null;
+            if (flat || looseItem) { Renderers.Clear(); return; }
+            root.GetComponentsInChildren(false, Renderers);
             foreach (Renderer r in Renderers)
             {
-                if (r.forceRenderingOff)
+                if (r.forceRenderingOff && (!Instancing.Owns(r) || FarLandsLink.Hides(r))) // batched pieces are still drawn here directly, unless FarLands hides them
                     continue;
                 // Left out: a machine's moving parts, a swinging door's and felled logs (the moving maps
                 // draw them), items (drawn on their own), rugs, see-through ones, ones set not to cast,
                 // and lower-detail models (always the full-detail one: the spice rack's herbs and frame).
                 if (MachineHidden.Contains(r) || SwingHidden.Contains(r) || LogHidden.Contains(r) ||
-                    StandVisuals.Contains(r) || DropVisuals.Contains(r) || flat || looseItem || SeeThrough(r) || Liquid(r) ||
-                    r.shadowCastingMode == ShadowCastingMode.Off || FarLod(r))
+                    StandVisuals.Contains(r) || DropVisuals.Contains(r) ||
+                    r.shadowCastingMode == ShadowCastingMode.Off || r is ParticleSystemRenderer ||
+                    r is TrailRenderer || r is LineRenderer)
                     continue;
-                // two-sided sheets drawn from both sides (DrawUntaggedOnePass)
-                if (Sheet(r) && (StaticLayerMask & (1 << r.gameObject.layer)) != 0)
-                    t.Sheets.Add(r);
+                r.GetSharedMaterials(s_sortMaterials);
+                if (SeeThrough(r, s_sortMaterials) || Liquid(r, s_sortMaterials) || FarLod(r)) continue;
+                // Use this renderer's material snapshot for all classification.
+                if (Sheet(r, s_sortMaterials) && (StaticLayerMask & (1 << r.gameObject.layer)) != 0)
+                    parts.Add(new RootPart { R = r, Kind = 0 });
                 else
-                    AddUntagged(t, r);
+                    AddUntagged(parts, r, s_sortMaterials);
             }
         }
 
         // Direct static item draw handles colliderless mounted weapons and
         // dropped items on Unity's item layer without expanding the camera
         // mask to include moving items or duplicating their casts.
+        private static bool StaticItemEligible(Tracked t, Renderer r)
+        {
+            if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) return false;
+            return OwnShades(t) || r.transform.root != t.Light.transform.root;
+        }
+
         private static void AddStaticItemRenderer(Tracked t, Renderer r)
         {
-            if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) return;
-            // The original moving path supported item visuals whose prefab
-            // did not explicitly request Unity shadow casting. Preserve that
-            // behavior when those visuals join the static cache.
-            if (!OwnShades(t) && r.transform.root == t.Light.transform.root)
+            WearVisualCycle.Interrupt();
+            // Keep the original item eligibility, including materials that
+            // do not explicitly request Unity shadow casting.
+            if (!StaticItemEligible(t, r)) return;
+            if (s_sharedGeometry)
+            {
+                if (!s_captureItems.TryGetValue(r, out CaptureItemRange range))
+                {
+                    int start = s_captureItemSubs.Count;
+                    r.GetSharedMaterials(Materials);
+                    for (int sub = 0; sub < Materials.Count; sub++)
+                    {
+                        Material m = Materials[sub];
+                        if (m != null && CastsShadow(m)) s_captureItemSubs.Add(sub);
+                    }
+                    range = new CaptureItemRange { Start = start, Count = s_captureItemSubs.Count - start };
+                    s_captureItems.Add(r, range);
+                }
+                for (int i = range.Start; i < range.Start + range.Count; i++)
+                { t.Explicit.Add(r); t.ExplicitSub.Add(s_captureItemSubs[i]); }
                 return;
+            }
             r.GetSharedMaterials(Materials);
             for (int sub = 0; sub < Materials.Count; sub++)
             {
@@ -691,22 +931,77 @@ namespace WiresShadows
             }
         }
 
+        // Only retained for a single synchronous change notification.
+        // Eligibility and own-root exclusion remain live per target light.
+        private sealed class PlacedPatchParts
+        {
+            private struct Range { internal Renderer R; internal int Start, Count; }
+            private Range[] _ranges = new Range[8];
+            private readonly List<int> _subs = new List<int>(8);
+            private Renderer[] _renderers;
+
+            internal void Add(Tracked t, Renderer[] renderers)
+            {
+                if (!ReferenceEquals(_renderers, renderers))
+                {
+                    Reset();
+                    _renderers = renderers;
+                    if (_ranges.Length < renderers.Length)
+                        System.Array.Resize(ref _ranges, Mathf.NextPowerOfTwo(renderers.Length));
+                }
+                for (int i = 0; i < renderers.Length; i++)
+                {
+                    Renderer r = renderers[i];
+                    if (!StaticItemEligible(t, r)) continue;
+                    Range range = _ranges[i];
+                    if (range.Start == 0 || !ReferenceEquals(range.R, r))
+                    {
+                        range.R = r;
+                        range.Start = _subs.Count + 1;
+                        r.GetSharedMaterials(Materials);
+                        for (int sub = 0; sub < Materials.Count; sub++)
+                        {
+                            Material m = Materials[sub];
+                            if (m != null && CastsShadow(m)) _subs.Add(sub);
+                        }
+                        range.Count = _subs.Count - range.Start + 1;
+                        _ranges[i] = range;
+                    }
+                    int at = range.Start - 1;
+                    for (int j = 0; j < range.Count; j++)
+                    {
+                        t.Explicit.Add(r);
+                        t.ExplicitSub.Add(_subs[at + j]);
+                    }
+                }
+            }
+
+            internal void Reset()
+            {
+                if (_renderers != null) System.Array.Clear(_ranges, 0, _renderers.Length);
+                _renderers = null; _subs.Clear();
+            }
+        }
+        private static readonly Stack<PlacedPatchParts> s_placedPatchFree = new Stack<PlacedPatchParts>();
+
         // The replacement camera only draws shaders tagged Opaque or
         // TransparentCutout (as Unity's shadows only draw shaders with a
         // shadow pass). Submeshes with other shaders (some modded pieces) are
         // drawn directly instead, as solid.
-        private static void AddUntagged(Tracked t, Renderer r)
+        private static void AddUntagged(List<RootPart> parts, Renderer r, List<Material> mats)
         {
             if ((StaticLayerMask & (1 << r.gameObject.layer)) == 0)
                 return;
-            r.GetSharedMaterials(Materials);
-            for (int i = 0; i < Materials.Count; i++)
+            for (int i = 0; i < mats.Count; i++)
             {
-                Material m = Materials[i];
+                Material m = mats[i];
                 if (m == null) continue;
                 // what a camera with the replacement shader drew (Opaque, TransparentCutout): all of it
-                if (Tagged(m)) { t.Direct.Add(r); t.DirectSub.Add(i); }
-                else if (CastsShadow(m)) { t.Explicit.Add(r); t.ExplicitSub.Add(i); }
+                if (Tagged(m))
+                {
+                    parts.Add(new RootPart { R = r, Sub = i, Kind = 1 });
+                }
+                else if (CastsShadow(m)) parts.Add(new RootPart { R = r, Sub = i, Kind = 2 });
             }
         }
 
@@ -726,27 +1021,27 @@ namespace WiresShadows
 
         // Effects and glass (a portal's swirl, particles) don't cast in
         // Unity's shadows either, even when their shader claims to be opaque.
-        internal static bool SeeThrough(Renderer r)
+        internal static bool SeeThrough(Renderer r, List<Material> mats = null)
         {
             if (r is ParticleSystemRenderer || r is TrailRenderer || r is LineRenderer)
                 return true;
             // As Unity's shadows: only materials with a shadow pass cast,
             // whatever their queue (a banner, hanging herbs). Only when none
             // has one: a window's frame still casts.
-            r.GetSharedMaterials(Materials);
-            if (Materials.Count == 0)
+            if (mats == null) { r.GetSharedMaterials(Materials); mats = Materials; }
+            if (mats.Count == 0)
                 return false;
-            foreach (Material m in Materials)
+            foreach (Material m in mats)
                 if (m == null || CastsShadow(m))
                     return false;
             return true;
         }
 
         // Tar (Custom/Tar, the tar pits' pools): a black liquid, left out of the maps like water.
-        private static bool Liquid(Renderer r)
+        private static bool Liquid(Renderer r, List<Material> mats = null)
         {
-            r.GetSharedMaterials(Materials);
-            foreach (Material m in Materials)
+            if (mats == null) { r.GetSharedMaterials(Materials); mats = Materials; }
+            foreach (Material m in mats)
                 if (m != null && m.shader.name == "Custom/Tar")
                     return true;
             return false;
@@ -758,10 +1053,10 @@ namespace WiresShadows
         private static readonly Dictionary<Mesh, bool> SheetCache = new Dictionary<Mesh, bool>();
 
         // Flat ground is no sheet: it casts through its own shadow pass (RippleWay).
-        private static bool Sheet(Renderer r)
+        private static bool Sheet(Renderer r, List<Material> mats = null)
         {
-            r.GetSharedMaterials(Materials);
-            foreach (Material m in Materials)
+            if (mats == null) { r.GetSharedMaterials(Materials); mats = Materials; }
+            foreach (Material m in mats)
                 if (m != null && Tessellated(m))
                     return false;
             Mesh mesh = r is SkinnedMeshRenderer smr ? smr.sharedMesh : r.GetComponent<MeshFilter>() is MeshFilter mf ? mf.sharedMesh : null;
@@ -882,8 +1177,6 @@ namespace WiresShadows
                     return n;
                 }
                 System.Array.Resize(ref ProxyHits, ProxyHits.Length * 2);
-                if (OverflowReports++ < 8)
-                    Plugin.Note("[near-proxies] expanded collider buffer to " + ProxyHits.Length);
             }
         }
         private static Mesh _cube;
@@ -910,18 +1203,15 @@ namespace WiresShadows
 
         private static void FindProxies(Tracked t)
         {
+            WearVisualCycle.Interrupt();
             t.ProxyMeshes.Clear();
             t.ProxyMatrices.Clear();
-            Component own = OwnPart(t);
             float near = NearPlane(t);
-            if (_cube == null)
-            {
-                GameObject g = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                _cube = g.GetComponent<MeshFilter>().sharedMesh;
-                Object.Destroy(g);
-            }
+            if (near <= 0.06f) { t.NearProxies = 0; return; }
+            int n = CollectProxyHits(t.Center, near);
+            if (n == 0) { t.NearProxies = 0; return; }
+            Component own = OwnPart(t);
             Transform ownT = own != null ? own.transform : t.Light.transform.root;
-            int n = near <= 0.06f ? 0 : CollectProxyHits(t.Center, near);
             for (int i = 0; i < n; i++)
             {
                 Collider c = ProxyHits[i];

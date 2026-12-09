@@ -1,0 +1,20 @@
+# The EnemyHUD layout: blurred shot behind, rounded crops, captions underneath (Comp.cs from there).
+$d = $PSScriptRoot
+if (-not ('Comp' -as [type])) { Add-Type -Path "$d\Comp.cs" -ReferencedAssemblies System.Drawing }
+$W = [System.Drawing.Color]::White
+$Soft = [System.Drawing.Color]::FromArgb(255, 222, 214, 196)
+function Get-Rect($x,$y,$w,$h) { New-Object System.Drawing.Rectangle $x,$y,$w,$h }
+function Get-RectF($x,$y,$w,$h) { New-Object System.Drawing.RectangleF $x,$y,$w,$h }
+# Crops start below the benchmark text in the top left of both shots.
+$c = New-Object Comp 2560, 1072, '20261204215928', (Get-Rect 400 130 2640 1310), 120
+$y = 150; $h = 620; $pw = $h * 2400 / 1310; $gap = 80; $x = (2560 - 2 * $pw - $gap) / 2
+$panels = @(
+  @('20261204215928', (Get-Rect 520 130 2400 1310), 'Inside a base', '75 fps, Valheim 62 fps'),
+  @('20261204215803', (Get-Rect 1040 130 2400 1310), 'Outside, base in view', '82 fps, Valheim 80 fps'))
+foreach ($p in $panels) {
+  $c.Panel($p[0], $p[1], (Get-RectF $x $y $pw $h))
+  $c.Text($p[2], $x + $pw / 2, $y + $h + 36, 56, 1, $W, $true) | Out-Null
+  $c.Text($p[3], $x + $pw / 2, $y + $h + 108, 40, 1, $Soft, $false) | Out-Null
+  $x += $pw + $gap
+}
+$c.Save("$d\performance.jpg", 90)

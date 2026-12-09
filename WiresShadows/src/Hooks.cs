@@ -6,6 +6,42 @@ using UnityEngine.Rendering;
 namespace WiresShadows
 {
 
+    // The streaming path resets ZDOs just as actual destruction does.
+    [HarmonyPatch(typeof(ZNetScene), "RemoveObjects")]
+    internal static class StreamingRemoval
+    {
+        private sealed class Marker { }
+        private static readonly Marker Token = new Marker();
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Component, Marker>
+            Unloaded = new System.Runtime.CompilerServices.ConditionalWeakTable<Component, Marker>();
+        internal static bool IsUnloading(Component c) =>
+            !ReferenceEquals(c, null) && Unloaded.TryGetValue(c, out _);
+
+        private static void ResetForStreaming(ZNetView view)
+        {
+            if (view.TryGetComponent<Piece>(out var piece)) Unloaded.GetValue(piece, _ => Token);
+            if (view.TryGetComponent<ItemDrop>(out var item)) Unloaded.GetValue(item, _ => Token);
+            view.ResetZDO();
+        }
+
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            var code = new List<CodeInstruction>(instructions);
+            var reset = AccessTools.Method(typeof(ZNetView), nameof(ZNetView.ResetZDO));
+            int found = -1;
+            for (int i = 0; i < code.Count; i++)
+            {
+                if (!code[i].Calls(reset)) continue;
+                if (found >= 0) return code;
+                found = i;
+            }
+            if (found < 0) return code;
+            code[found].opcode = System.Reflection.Emit.OpCodes.Call;
+            code[found].operand = AccessTools.Method(typeof(StreamingRemoval), nameof(ResetForStreaming));
+            return code;
+        }
+    }
+
     // On lights without a LightLod: tells the cache when they switch on.
     internal sealed class LightWatch : MonoBehaviour
     {
@@ -29,7 +65,12 @@ namespace WiresShadows
     [HarmonyPatch(typeof(ItemDrop), nameof(ItemDrop.MakePiece))]
     internal static class FoodBecomesPiece
     {
-        private static void Postfix(ItemDrop __instance) => ShadowCache.FoodMadePiece(__instance);
+        private static void Postfix(ItemDrop __instance)
+        {
+            Instancing.RigidRemoveItem(__instance);
+            ShadowCache.FoodMadePiece(__instance);
+            if (!ZNetView.m_forceDisableInit) Instancing.Changed(__instance);
+        }
     }
 
     [HarmonyPatch(typeof(ItemDrop), "Awake")]
@@ -57,11 +98,15 @@ namespace WiresShadows
         internal ItemDrop Item;
         // Unity calls this before OnDestroy when destroying it, so the removal is told here: taken
         // or eaten (ZNetScene.Destroy clears the ZDO first) is an interaction, not unloading.
+        private void OnEnable()
+        {
+            if (Item != null) Instancing.RigidRegisterItem(Item);
+        }
         private void OnDisable()
         {
             if (System.Object.ReferenceEquals(Item, null)) return;
             ZNetView nview = Item != null ? Item.GetComponent<ZNetView>() : null;
-            if (nview != null && nview.GetZDO() == null) ShadowCache.RemovedByPlayer(Item);
+            if (!StreamingRemoval.IsUnloading(Item) && nview != null && nview.GetZDO() == null) ShadowCache.RemovedByPlayer(Item);
             else ShadowCache.DropRemoved(Item);
         }
         private void OnDestroy()
@@ -69,7 +114,7 @@ namespace WiresShadows
             if (System.Object.ReferenceEquals(Item, null)) return;
             // taken or eaten (ZNetScene.Destroy clears the ZDO first), not unloaded with its zone
             ZNetView nview = Item != null ? Item.GetComponent<ZNetView>() : null;
-            if (nview != null && nview.GetZDO() == null) ShadowCache.RemovedByPlayer(Item);
+            if (!StreamingRemoval.IsUnloading(Item) && nview != null && nview.GetZDO() == null) ShadowCache.RemovedByPlayer(Item);
             else ShadowCache.DropRemoved(Item);
         }
     }

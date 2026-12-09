@@ -1,6 +1,6 @@
 // Wire's Shadows: which point lights reach which part of the screen, for the tiled lighting pass
 // (WireTiledLights.shader). The screen in 16 x 16 pixel tiles; for each tile, every light whose box
-// on screen (worked out on the CPU) overlaps it. Up to 63 lights a tile; a tile's list is its
+// on screen (worked out on the CPU) overlaps it. 63 indices per tile; an overflowing tile falls back to the full light list. A tile's list is its
 // count, then the lights' indices. By the box alone: the camera's depth can't be had here (bound by
 // name or as Unity's camera depth, a compute shader got a 1 x 1 placeholder), and the lighting
 // pass reads each pixel's real depth and skips a light whose reach that pixel is outside of.
@@ -36,6 +36,6 @@ void Cull(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
 
     uint tile = (gid.y * (uint)_WireScreen.z + gid.x) * PER_TILE;
     uint n = min(g_count, PER_TILE - 1);
-    if (gi == 0) _WireTileLights[tile] = n;
+    if (gi == 0) _WireTileLights[tile] = g_count;
     if (gi < n) _WireTileLights[tile + 1 + gi] = g_list[gi];
 }

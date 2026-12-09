@@ -128,8 +128,19 @@ float WireFiltered(int map, float cube, float res, float invRange, float3 v, flo
     #endif
     u /= res;
     w /= res; // half a texel
+    #if defined(WIRE_TILED_TIER_BRANCH)
+#define WIRE_FOUR_TAPS(T) (0.25 * (T.SampleCmpLevelZero(sampler_linear_clamp_compare, float4(onFace + u + w, cube), compare) + T.SampleCmpLevelZero(sampler_linear_clamp_compare, float4(onFace - u + w, cube), compare) + T.SampleCmpLevelZero(sampler_linear_clamp_compare, float4(onFace + u - w, cube), compare) + T.SampleCmpLevelZero(sampler_linear_clamp_compare, float4(onFace - u - w, cube), compare)))
+    [branch] if (map == 0) return WIRE_FOUR_TAPS(_WireTier0);
+    else if (map == 1) return WIRE_FOUR_TAPS(_WireTier1);
+    else if (map == 2) return WIRE_FOUR_TAPS(_WireTier2);
+    else if (map == 3) return WIRE_FOUR_TAPS(_WireTier3);
+    else if (map == 4) return WIRE_FOUR_TAPS(_WireNativeMovingNearMaps);
+    else return WIRE_FOUR_TAPS(_WireNativeMovingFarMaps);
+#undef WIRE_FOUR_TAPS
+#else
     return 0.25 * (WireTierTap(map, onFace + u + w, cube, compare) + WireTierTap(map, onFace - u + w, cube, compare) +
                    WireTierTap(map, onFace + u - w, cube, compare) + WireTierTap(map, onFace - u - w, cube, compare));
+#endif
 }
 
 #if defined(SHADOWS_CUBE)
@@ -240,6 +251,24 @@ float WireCachedShadow(int slot, float3 cameraRelative, float3 normal, float3 fa
     // Fire maps always use their stable center. Actual moving
     // NON-fire sources (where supported) continue to use
     // their live position for dynamically rendered casters.
+#if defined(WIRE_TILED_PIXEL_PREP)
+    float dynamicLit = 1.0;
+    // Comparison taps are bounded [0,1]. A fully blocked static map
+    // makes the moving-map product exactly zero. The smooth modes retain
+    // their previous path: the extra branch was mixed in those tests.
+#if !defined(WIRE_SMOOTH_POINT) && !defined(WIRE_SMOOTH_ALL)
+    [branch] if (staticLit != 0.0 && dyn >= 0 && _WireNativeMovingActive[slot] > 0.5)
+#else
+    [branch] if (dyn >= 0 && _WireNativeMovingActive[slot] > 0.5)
+#endif
+    {
+        float useLiveMovingOrigin = 1.0 - _WireLightNow[slot].w;
+        float3 vd = WireLightRelative(cameraRelative, lerp(center, lightPos, useLiveMovingOrigin));
+        float rd = length(vd);
+        if ((WireFacesNear(vd, 5.0 * rd / _WireDynRes) & (uint)_WireDynFaceMask[slot]) != 0)
+            dynamicLit = WireFiltered(isNear ? 4 : 5, dyn, _WireDynRes, _WireNativeMovingInvRanges[slot], vd, normal, faceNormal);
+    }
+#else
     float useLiveMovingOrigin = 1.0 - _WireLightNow[slot].w;
     float3 vd = WireLightRelative(cameraRelative, lerp(center, lightPos, useLiveMovingOrigin));
     float rd = length(vd);
@@ -248,6 +277,7 @@ float WireCachedShadow(int slot, float3 cameraRelative, float3 normal, float3 fa
     // The offset and the filter reach up to two and a half texels to a side (5 rd / res covers it).
     if (dyn >= 0 && _WireNativeMovingActive[slot] > 0.5 && (WireFacesNear(vd, 5.0 * rd / _WireDynRes) & (uint)_WireDynFaceMask[slot]) != 0)
         dynamicLit = WireFiltered(isNear ? 4 : 5, dyn, _WireDynRes, _WireNativeMovingInvRanges[slot], vd, normal, faceNormal);
+#endif
     return lerp(1, staticLit * dynamicLit, _WireShadowLights[slot].w);
 }
 
@@ -266,6 +296,18 @@ float ToonRamp(float nl)
 #ifdef WIRE_SMOOTH
     return 1.1 * (saturate(nl) + max(0, nl - 0.8));
 #else
+#if defined(WIRE_TILED_PIXEL_PREP)
+    // The earlier transitions are fully saturated and later transitions
+    // have not started. Evaluate only the active one.
+    float v;
+    [branch] if (nl < 0.2) v = 0.1 * smoothstep(0, 1, min(1, 20 * nl));
+    else if (nl < 0.4) v = lerp(0.1, 0.3, smoothstep(0, 1, saturate(20 * (nl - 0.2))));
+    else if (nl < 0.6) v = lerp(0.3, 0.5, smoothstep(0, 1, saturate(20 * (nl - 0.4))));
+    else if (nl < 0.8) v = lerp(0.5, 0.7, smoothstep(0, 1, saturate(20 * (nl - 0.6))));
+    else if (nl < 0.9) v = lerp(0.7, 0.9, smoothstep(0, 1, saturate(20 * (nl - 0.8))));
+    else v = lerp(0.9, 1.1, smoothstep(0, 1, saturate(20 * (nl - 0.9))));
+    return 1.1 * v;
+#else
     float v = lerp(0.1 * smoothstep(0, 1, min(1, 20 * nl)), 0.3, smoothstep(0, 1, saturate(20 * (nl - 0.2))));
     v = lerp(v, 0.5, smoothstep(0, 1, saturate(20 * (nl - 0.4))));
     v = lerp(v, 0.7, smoothstep(0, 1, saturate(20 * (nl - 0.6))));
@@ -273,12 +315,52 @@ float ToonRamp(float nl)
     v = lerp(v, 1.1, smoothstep(0, 1, saturate(20 * (nl - 0.9))));
     return 1.1 * v;
 #endif
+#endif
 }
 
 // One point light on one pixel: Valheim's specular and toon ramp, with the cached shadow where the
 // light faces the surface. g0, g1 and the normal from the G-buffer (read once by the caller),
 // faceNormal from WireFaceNormal; atten
 // is the light's falloff here, lightColor what Unity calls _LightColor.
+#if defined(WIRE_TILED_PIXEL_PREP)
+float3 WireShadePrepared(half4 g0, half4 g1, float3 normal, float3 faceNormal, float3 cameraRelative, float3 lightDir, float atten, float3 lightColor, int slot, float3 lightPos, float3 eyeVec, float perceptualRoughness, float roughness, float a2, float nv, float v5)
+{
+
+    float3 h = -eyeVec + lightDir;
+    h = h * rsqrt(max(0.001, dot(h, h)));
+
+    float lh = saturate(dot(lightDir, h));
+    float nh = saturate(dot(normal, h));
+    float nl = saturate(dot(normal, lightDir));
+
+    // Shadow only where the light actually reaches: in range, facing it.
+    if (slot >= 0 && atten > 0.0001 && nl > 0)
+        atten *= WireCachedShadow(slot, cameraRelative, normal, faceNormal, lightPos);
+
+
+    float d = nh * nh * (a2 - 1) + 1.00001;
+    float spec = a2 / (4 * d * d * max(0.1, lh * lh) * (roughness + 0.5));
+
+    // Burley's diffuse (Disney 2012, as Unity's own Standard shader has it: DisneyDiffuse in
+    // UnityStandardBRDF.cginc). Rough surfaces light up a little when lit from behind you
+    // (retro-reflection), smooth ones darken a little at the edges (diffuse Fresnel). Lit straight
+    // on it's 1, the same as Lambert. Off (_WireBurley 0): the game's Lambert.
+    float diffuse = 1;
+    if (_WireBurley > 0.5)
+    {
+
+        float fd90 = 0.5 + 2 * lh * lh * perceptualRoughness;
+        float l5 = 1 - nl;
+        l5 = l5 * l5 * l5 * l5 * l5;
+
+        diffuse = (1 + (fd90 - 1) * l5) * (1 + (fd90 - 1) * v5);
+    }
+
+    float3 color = (spec * g1.rgb + g0.rgb * diffuse) * (lightColor * atten);
+    return color * ToonRamp(nl);
+}
+
+#else
 float3 WireShade(half4 g0, half4 g1, float3 normal, float3 faceNormal, float3 cameraRelative, float3 lightDir, float atten, float3 lightColor, int slot, float3 lightPos)
 {
     float3 eyeVec = normalize(cameraRelative);
@@ -318,6 +400,7 @@ float3 WireShade(half4 g0, half4 g1, float3 normal, float3 faceNormal, float3 ca
     return color * ToonRamp(nl);
 }
 
+#endif
 // The lights the tiled pass draws (WireTiledLights): where each one is (xyz) and 1 / range² (w).
 // Unity still draws its own pass for each of them, collapsed to nothing in the vertex shader.
 StructuredBuffer<float4> _WireTiledPos;

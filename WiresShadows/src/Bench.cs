@@ -3,184 +3,228 @@ using UnityEngine;
 
 namespace WiresShadows
 {
-    // Opt-in frame-time test, about 60 s, aimed at what is being worked on:
-    //  0 the full mod;
-    //  2 the mod without its moving shadows (drawn, not sent to the GPU): 0 - 2 is what they cost;
-    //  4 vanilla;
-    //  5 the mod with every point light off, 6 vanilla with every point light off.
-    // The moving-shadow pair runs four times each (it's the one being worked on), the rest twice.
-    // Each phase counts its median frame, so a stutter or a spike doesn't move the result.
-    // A switch that has to redraw or fade shadows gets the full settle; the rest a short one.
-    internal sealed class Bench : MonoBehaviour
+    // The benchmark (Testing -> Benchmark): frame time where you stand, with each part of the mod left
+    // out for a moment and the whole mod against Valheim's lighting. The world keeps running, so stand
+    // still and keep the same view. Each part is left out three times, always between two runs of the
+    // full mod, so a frame time that drifts cancels out and the three differences show how far the
+    // result can be trusted. Every run records the frame, the main thread by Unity stage (BenchStages)
+    // and the GPU by pass (GpuBench); Bench.Report sets them out.
+    internal sealed partial class Bench : MonoBehaviour
     {
-        private float Window = 3.2f;
-        private float Settle = 2f;
-        private const float Quick = .5f;
-        private const float MaxWait = 30f; // s a phase waits for shadow maps at most (picked)
-        private float _drawingAt; // when a shadow map was last waiting to be drawn
-        private const int Modes = 8;
-        //  7 the mod with every point light off and the game's own lighting shader: 5 - 7 is what
-        //    our shader costs, 7 - 6 everything else the mod runs.
-        private int[] PhaseModes = { 0, 2, 2, 0, 4, 6, 6, 4, 5, 7, 7, 5 };
-        // The quick run (about 10 s): the mod and vanilla only, ABBA.
-        private static readonly int[] QuickPhases = { 0, 4, 4, 0 };
-        private bool _quick;
-        private static bool LightsOff(int mode) => mode >= 5;
-        private static bool Vanilla(int mode) => mode == 4 || mode == 6;
-        // Point lights switched off for the last phases, switched back on after.
-        private readonly List<Light> _off = new List<Light>();
-        private readonly List<LightLod> _lods = new List<LightLod>();
-        private void SetLights(bool off)
+        private enum Step { Full, Moving, Batching, Hidden, Tiled, Lit, Flicker, Cached, Vanilla, Sun, AO, Contact, Shading, Clouds }
+        private static readonly string[] Names = {
+            "Shadows ON", "moving shadows left out", "batching off", "Occlusion culling off",
+            "Lights in one pass off", "Weather lit in one pass off", "Flicker culling off",
+            "light shadows on Valheim's", "Shadows OFF", "Sun cascade selection flipped",
+            "AO left out", "contact shadows left out", "enhanced shading left out", "cloud shadows flipped" };
+        private static readonly string[] Labels = {
+            "", "Moving shadows", "Batching (on screen and in the sun's shadows)", "Occlusion culling",
+            "Lights in one pass", "Weather lit in one pass", "Flicker culling", "Light shadows, against Valheim's", "",
+            "Sun cascade selection", "Ambient occlusion", "Contact shadows", "Enhanced shading (Burley diffuse, weather facing)", "Cloud shadows" };
+
+        private sealed class Part
         {
-            if (off && _off.Count == 0)
-            {
-                foreach (Light l in Object.FindObjectsByType<Light>(FindObjectsSortMode.None))
-                    // point and spot: every light but the sun goes through the lighting shader
-                    if ((l.type == LightType.Point || l.type == LightType.Spot) && l.enabled)
-                    {
-                        // its LightLod switches it back on every frame while off: paused with it
-                        LightLod lod = l.GetComponent<LightLod>();
-                        if (lod != null && lod.enabled) { lod.enabled = false; _lods.Add(lod); }
-                        l.enabled = false; _off.Add(l);
-                    }
-            }
-            else if (!off)
-            {
-                foreach (Light l in _off) if (l != null) l.enabled = true;
-                foreach (LightLod lod in _lods) if (lod != null) lod.enabled = true;
-                _lods.Clear();
-                _off.Clear();
-            }
+            internal Step Step; internal string Label; internal bool Saves, OnInFull, Vanilla;
+            internal readonly List<int> Idx = new List<int>();
         }
-        private float _start;
-        private float _settle;
+        private const int Pairs = 3;
+        private const float Window = 1.2f, Settle = .4f;
+        private const float CachedSettle = 1.5f; // lights take a change of shadows at the next 1 s ranking (Reassign), then a little
+        private const float MaxWait = 30f; // s a phase waits for batching or shadow maps at most
+        private const float Quiet = 1.25f; // no map drawn for longer than one 1 s ranking: all drawn
+
+        private bool _wasClouds, _full;
+        private bool _wasShader, _wasCached, _wasAO, _wasContact, _wasBurley, _wasFacing, _wasHidden, _wasTiled, _wasLit, _wasFlicker, _wasSun;
+        private float _start, _settleNow, _drawingAt, _doneAt, _runStart, _collectAt;
         private int _phase;
+        private Step[] _steps;
+        private bool[] _warmUp;
+        private List<Part> _parts;
+        private double[] _ms;
+        private double[][] _stage;
+        private string[] _blockName;
         private readonly List<float> _frameMs = new List<float>(512);
-        private readonly double[] _ms = new double[Modes];
-        private readonly double[] _cpu = new double[Modes]; // the mod's own CPU time per frame, per mode
-        private readonly int[] _runs = new int[Modes];
-        private bool _wasShader, _wasCached;
-        private static readonly string[] ModeNames = {
-            "full mod", "", "moving shadows not sent to the GPU", "", "vanilla",
-            "mod, point and spot lights off", "vanilla, point and spot lights off", "mod, point and spot lights off, game's lighting shader"
-        };
         private string _result;
-        private float _doneAt;
         private GUIStyle _style;
-        private bool _restored;
-        private bool _sampling;
+        private bool _restored, _waitMaps, _waitBatches, _collecting, _sampling;
+        private float _sampleStart;
+        private Step Now => _steps[_phase];
+        private string PhaseName => "[" + _phase + "] " + Names[(int)Now];
 
         private void Start()
         {
             Plugin.BenchRunning = true;
-            _wasShader = Plugin.UseShader.Value;
-            _wasCached = Plugin.CachedShadows;
-            if (Plugin.QuickBenchmark != null && Plugin.QuickBenchmark.Value)
+            _wasShader = Plugin.UseShader.Value; _wasCached = Plugin.CachedShadows;
+            _wasAO = Plugin.ModAO.Value; _wasContact = Plugin.ContactShadowsOn.Value; _wasBurley = Plugin.BurleyDiffuse.Value;
+            _wasFacing = Plugin.WeatherFacing.Value; _wasHidden = Plugin.OcclusionCulling.Value; _wasTiled = Plugin.TiledLights.Value;
+            _wasLit = Plugin.LitParticles.Value; _wasFlicker = Plugin.FlickerCulling.Value;
+            _wasSun = Plugin.SunCascadeSelection.Value;
+            _wasClouds = Plugin.CloudShadowsOn.Value;
+            _full = Plugin.FullBenchmark.Value;
+            if (_full)
             {
-                _quick = true;
-                PhaseModes = QuickPhases;
-                Window = 1.6f;
-                Settle = .8f;
+                Plan();
+                GpuBench.Totals.Clear(); GpuBench.Work.Clear();
+                BenchStages.Start();
+                GpuBench.Start();
             }
+            else PlanQuick();
+            _ms = new double[_steps.Length];
+            _runStart = Time.realtimeSinceStartup;
             Begin(0);
+        }
+
+        // The quick one: the mod on, off, off, on. The same view, so the two halves show how far to trust it.
+        private void PlanQuick()
+        {
+            _steps = new[] { Step.Full, Step.Vanilla, Step.Vanilla, Step.Full };
+            _warmUp = new bool[_steps.Length];
+        }
+
+        // what is left out, in order, each between two full runs
+        private void Plan()
+        {
+            _parts = new List<Part>();
+            void Add(Step s, bool saves, bool on, bool include = true)
+            { if (include) _parts.Add(new Part { Step = s, Label = Labels[(int)s], Saves = saves, OnInFull = on }); }
+            Add(Step.AO, false, true, _wasAO);
+            Add(Step.Contact, false, true, _wasContact);
+            Add(Step.Shading, false, true, _wasBurley || _wasFacing);
+            Add(Step.Clouds, false, _wasClouds);
+            Add(Step.Batching, true, true);
+            Add(Step.Hidden, true, true, _wasHidden);
+            Add(Step.Sun, true, _wasSun);
+            Add(Step.Moving, false, true);
+            Add(Step.Tiled, true, true, _wasTiled);
+            Add(Step.Lit, true, true, _wasLit);
+            Add(Step.Flicker, true, true, _wasFlicker);
+            Add(Step.Cached, true, true);
+            _parts.Add(new Part { Step = Step.Vanilla, Label = "The whole mod, against Valheim's lighting", Saves = true, OnInFull = true, Vanilla = true });
+
+            var steps = new List<Step>(); var warm = new List<bool>();
+            void Block(Step s, bool w) { steps.Add(s); warm.Add(w); }
+            Block(Step.Full, true); // settles the first batches and maps; not counted
+            Block(Step.Full, false);
+            foreach (Part part in _parts)
+                for (int k = 0; k < Pairs; k++)
+                {
+                    part.Idx.Add(steps.Count);
+                    Block(part.Step, false);
+                    Block(Step.Full, false);
+                }
+            _steps = steps.ToArray(); _warmUp = warm.ToArray();
+            _stage = new double[_steps.Length][]; _blockName = new string[_steps.Length];
+        }
+
+        private static void Set(BepInEx.Configuration.ConfigEntry<bool> e, bool v) { if (e != null && e.Value != v) e.Value = v; }
+
+        // Everything back as the player has it.
+        private void Normal()
+        {
+            Set(Plugin.ModAO, _wasAO); Set(Plugin.ContactShadowsOn, _wasContact); Set(Plugin.BurleyDiffuse, _wasBurley); Set(Plugin.WeatherFacing, _wasFacing);
+            Set(Plugin.SunCascadeSelection, _wasSun); Set(Plugin.OcclusionCulling, _wasHidden); Set(Plugin.TiledLights, _wasTiled); Set(Plugin.LitParticles, _wasLit);
+            Set(Plugin.FlickerCulling, _wasFlicker); Set(Plugin.CloudShadowsOn, _wasClouds);
+            if (Plugin.BenchNoMoving) { Plugin.BenchNoMoving = false; ShadowCache.BenchmarkMovingBack(); }
+            Instancing.BenchVanilla = false; Instancing.Pause(false);
+            Plugin.CachedShadows = _wasCached; Plugin.BenchKeepMaps = false;
+            if (Plugin.UseShader.Value != _wasShader) Plugin.UseShader.Value = _wasShader;
         }
 
         private void Begin(int phase)
         {
-            if (_sampling)
-            {
-                ShadowCache.EndBenchmarkSampling();
-                _sampling = false;
-            }
-            int before = phase > 0 ? PhaseModes[phase - 1] : -1;
+            Step was = phase > 0 ? _steps[phase - 1] : Step.Full;
             _phase = phase;
-            int mode = PhaseModes[phase];
-            // Changing skipped-GPU -> full invalidates stale faces once;
-            // consecutive identical phases must NOT toggle the skip flag.
-            ShadowCache.BenchmarkSkipMovingGpu(mode == 2);
-            Plugin.UseShader.Value = !Vanilla(mode);
-            Plugin.CachedShadows = !Vanilla(mode);
-            SetLights(LightsOff(mode));
-            Plugin.BenchGameLighting = mode == 7;
-            Plugin.ReApply();
-            // same mode, or full -> moving shadows not sent (nothing to redraw): a short settle
-            bool quick = mode == before || (mode == 2 && before == 0);
-            _settle = quick ? Quick : Settle;
-            _start = Time.realtimeSinceStartup;
+            _sampling = false;
+            _sampleStart = 0f;
+            bool same = phase > 0 && Now == was;
+            _waitMaps = !same && Now == Step.Full && (was == Step.Cached || was == Step.Vanilla);
+            _waitBatches = !same && Now == Step.Full && (phase == 0 || was == Step.Vanilla || was == Step.Batching);
+            if (!same)
+            {
+                Normal();
+                switch (Now)
+                {
+                    case Step.AO: Set(Plugin.ModAO, false); break;
+                    case Step.Contact: Set(Plugin.ContactShadowsOn, false); break;
+                    case Step.Shading: Set(Plugin.BurleyDiffuse, false); Set(Plugin.WeatherFacing, false); break;
+                    case Step.Clouds: Set(Plugin.CloudShadowsOn, !_wasClouds); break;
+                    case Step.Moving: Plugin.BenchNoMoving = true; break;
+                    case Step.Batching: Instancing.Pause(true); break; // Valheim draws them, the lights still take them from the batches
+                    case Step.Hidden: Set(Plugin.OcclusionCulling, false); break;
+                    case Step.Sun: Set(Plugin.SunCascadeSelection, !_wasSun); break;
+                    case Step.Tiled: Set(Plugin.TiledLights, false); break;
+                    case Step.Lit: Set(Plugin.LitParticles, false); break;
+                    case Step.Flicker: Set(Plugin.FlickerCulling, false); break;
+                    case Step.Cached: Plugin.BenchKeepMaps = true; Plugin.CachedShadows = false; break;
+                    case Step.Vanilla:
+                        Instancing.BenchVanilla = true; Instancing.Pause(true);
+                        Plugin.BenchKeepMaps = true; Plugin.CachedShadows = false; Plugin.UseShader.Value = false; break;
+                }
+            }
+            bool maps = !same && (Now == Step.Cached || Now == Step.Vanilla || was == Step.Cached || was == Step.Vanilla);
+            if (!same && (maps || Now == Step.Moving || was == Step.Moving || Now == Step.Flicker || was == Step.Flicker)) ShadowCache.ReassignNow();
+            _settleNow = maps ? CachedSettle : Settle;
+            _start = Time.realtimeSinceStartup; _drawingAt = _start;
             _frameMs.Clear();
         }
 
         private void Update()
         {
-            float t = Time.realtimeSinceStartup - _start;
+            GpuBench.Tick();
+            if (_collecting) { Collect(); return; }
             if (_result != null)
             {
                 if (Time.realtimeSinceStartup - _doneAt > 15f) Destroy(this);
                 return;
             }
-            // the game's light LOD can switch one back on: kept off (benchmark only)
-            if (_off.Count > 0)
-                foreach (Light l in _off) if (l != null && l.enabled) l.enabled = false;
+            float t = Time.realtimeSinceStartup - _start;
             if (ShadowCache.Drawing) _drawingAt = Time.realtimeSinceStartup;
-            if (t < _settle)
-                return;
-            // A mod phase after a vanilla one starts with every shadow map thrown away: measured only once
-            // they're all drawn again, or it measures the refill (a face a frame). Lights get their slots
-            // at each 1 s ranking, so nothing drawing for a moment isn't done yet: quiet for longer than
-            // one ranking. At most MaxWait.
-            if (!_sampling && !Vanilla(PhaseModes[_phase]) && Time.realtimeSinceStartup - _drawingAt < 1.25f && t < MaxWait)
+            if (t < _settleNow) return;
+            if (!_sampling && t < MaxWait)
             {
-                _settle = t;
-                return;
+                // every piece taken over before the batches are measured, and every map drawn again
+                bool batches = _waitBatches && Instancing.Busy;
+                bool maps = _waitMaps && (Time.realtimeSinceStartup - _drawingAt < Quiet);
+                if (batches || maps) { _settleNow = t; return; }
             }
             if (!_sampling)
             {
-                // Include only the measured window, never the warm-up.
-                ShadowCache.BeginBenchmarkSampling();
                 _sampling = true;
+                _sampleStart = t;
+                if (_full) { BenchStages.Begin(); GpuBench.BeginWindow(PhaseName + " measured"); }
             }
             _frameMs.Add(Time.unscaledDeltaTime * 1000f);
-            if (t < _settle + Window)
-                return;
-            int mode = PhaseModes[_phase];
+            if (t < _sampleStart + Window) return;
+            if (_full)
+            {
+                _stage[_phase] = BenchStages.End();
+                _blockName[_phase] = PhaseName + " measured";
+                GpuBench.EndWindow();
+            }
             _frameMs.Sort();
-            _ms[mode] += _frameMs.Count > 0 ? _frameMs[_frameMs.Count / 2] : 0f;
-            _runs[mode]++;
-            if (_sampling)
-            {
-                Plugin.Note("[benchmark-work] " + ModeNames[mode] +
-                    ", phase " + (_phase + 1) + "/" + PhaseModes.Length + ": " + ShadowCache.EndBenchmarkSampling());
-                _cpu[mode] += ShadowCache.LastCpuMs;
-                _sampling = false;
-            }
-            if (_phase < PhaseModes.Length - 1) { Begin(_phase + 1); return; }
+            _ms[_phase] = _frameMs[_frameMs.Count / 2];
+            if (_phase < _steps.Length - 1) { Begin(_phase + 1); return; }
+            if (!_full) { _result = QuickResult(); _doneAt = Time.realtimeSinceStartup; Restore(); return; }
+            _collecting = true; _collectAt = Time.realtimeSinceStartup; // the GPU numbers of the last window arrive a little later
+        }
 
-            for (int m = 0; m < Modes; m++)
-                if (_runs[m] > 0) { _ms[m] /= _runs[m]; _cpu[m] /= _runs[m]; }
-            if (_quick)
-            {
-                double m = _ms[0], v = _ms[4];
-                _result = string.Format("quick run: mod {0:0.00} ms ({1:0} fps), vanilla {2:0.00} ms ({3:0} fps), mod vs vanilla {4:+0.00;-0.00} ms.",
-                    m, 1000 / m, v, 1000 / v, m - v);
-                Plugin.Log.LogInfo("Benchmark: " + _result);
-                _doneAt = Time.realtimeSinceStartup;
-                Restore();
-                return;
-            }
-            double full = _ms[0], noMoving = _ms[2], van = _ms[4], modDark = _ms[5], vanDark = _ms[6], gameShader = _ms[7];
-            double movingCpu = _cpu[0] - _cpu[2];
-            _result = string.Format(
-                "mod {0:0.00} ms ({1:0} fps), vanilla {2:0.00} ms ({3:0} fps), mod vs vanilla {4:+0.00;-0.00} ms; " +
-                "our moving shadows {5:+0.00;-0.00} ms: CPU {6:+0.00;-0.00} ms, GPU and the rest {7:+0.00;-0.00} ms; " +
-                "point and spot lights off: mod {8:0.00} ms, vanilla {9:0.00} ms, mod vs vanilla {10:+0.00;-0.00} ms; " +
-                "point lights cost: mod {11:+0.00;-0.00} ms, vanilla {12:+0.00;-0.00} ms; " +
-                "with no point or spot lights: our lighting shader {13:+0.00;-0.00} ms, the rest of the mod {14:+0.00;-0.00} ms (median frames).",
-                full, 1000 / full, van, 1000 / van, full - van,
-                full - noMoving, movingCpu, (full - noMoving) - movingCpu,
-                modDark, vanDark, modDark - vanDark,
-                full - modDark, van - vanDark,
-                modDark - gameShader, gameShader - vanDark);
-            Plugin.Log.LogInfo("Benchmark: " + _result);
+        private static string Ms(double ms) => ms.ToString("0.00") + " ms (" + (1000 / ms).ToString("0") + " fps)";
+
+        // the mod on (first and last run) against off (the two in the middle)
+        private string QuickResult()
+        {
+            double on = (_ms[0] + _ms[3]) / 2, off = (_ms[1] + _ms[2]) / 2, saved = off - on;
+            string verdict = System.Math.Abs(saved) < 0.05 ? "no difference" : saved > 0 ? "the mod saves " + saved.ToString("0.00") + " ms" : "the mod costs " + (-saved).ToString("0.00") + " ms";
+            return "Shadows ON " + Ms(on) + ", Shadows OFF " + Ms(off) + ": " + verdict +
+                "\nRuns: " + _ms[0].ToString("0.00") + ", " + _ms[1].ToString("0.00") + ", " + _ms[2].ToString("0.00") + ", " + _ms[3].ToString("0.00") + " ms (on, off, off, on)";
+        }
+
+        private void Collect()
+        {
+            bool got = GpuBench.Totals.ContainsKey(_blockName[_steps.Length - 1]) || !GpuBench.Active;
+            if (!got && Time.realtimeSinceStartup - _collectAt <= 4f) return;
+            _collecting = false;
+            _result = Finish();
             _doneAt = Time.realtimeSinceStartup;
             Restore();
         }
@@ -190,23 +234,13 @@ namespace WiresShadows
 
         private void Restore()
         {
-            if (_restored)
-                return;
+            if (_restored) return;
             _restored = true;
+            if (_full) { GpuBench.Stop(); BenchStages.Stop(); }
             Plugin.BenchRunning = false;
-            if (_sampling)
-            {
-                ShadowCache.EndBenchmarkSampling();
-                _sampling = false;
-            }
-            ShadowCache.BenchmarkSkipMovingGpu(false);
-            SetLights(false);
-            Plugin.BenchGameLighting = false;
-            Plugin.ReApply();
-            Plugin.UseShader.Value = _wasShader;
-            Plugin.CachedShadows = _wasCached;
+            Normal();
             Plugin.Benchmark.Value = false;
-            if (Plugin.QuickBenchmark != null) Plugin.QuickBenchmark.Value = false;
+            Plugin.FullBenchmark.Value = false;
         }
 
         private void OnGUI()
@@ -214,21 +248,16 @@ namespace WiresShadows
             if (_style == null)
                 _style = new GUIStyle(GUI.skin.box) { fontSize = 18, alignment = TextAnchor.MiddleLeft, wordWrap = true, padding = new RectOffset(12, 12, 8, 8) };
             string text;
-            if (_result != null)
-                text = "Wire's Shadows benchmark done\n" + _result.Replace(", ", "\n").Replace("; ", "\n");
+            if (_result != null) text = "Wire's Shadows benchmark done\n" + _result;
             else
             {
                 float t = Time.realtimeSinceStartup - _start;
-                string stage = t < _settle ? "settling" : "measuring " + Mathf.CeilToInt(_settle + Window - t) + " s";
-                int left = PhaseModes.Length - _phase - 1;
-                float remaining = Mathf.Max(0f, _settle + Window - t) + left * (1.3f + Window);
-                text = "Wire's Shadows benchmark: " + ModeNames[PhaseModes[_phase]] + " (phase " + (_phase + 1) + "/" + PhaseModes.Length + "), " + stage +
+                string stage = !_sampling ? "settling" : "measuring";
+                float remaining = Mathf.Max(0f, _settleNow + Window - t) + (_steps.Length - _phase - 1) * (Settle + Window + .3f);
+                text = "Wire's Shadows benchmark: " + PhaseName + " (run " + (_phase + 1) + "/" + _steps.Length + "), " + stage +
                        "\nAbout " + Mathf.CeilToInt(remaining) + " s left. Keep the same view and position.";
             }
-            GUI.Box(new Rect(20, 20, 700, _result != null ? 460 : 95), text, _style);
+            GUI.Box(new Rect(20, 20, 760, _result != null ? (_full ? 640 : 170) : 95), text, _style);
         }
     }
 }
-
-
-

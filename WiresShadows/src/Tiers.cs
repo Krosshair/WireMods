@@ -28,6 +28,7 @@ namespace WiresShadows
         private readonly float[] _mapTier = new float[MaxSlots];
         private readonly float[] _mapCube = new float[MaxSlots];
         private long _poolBudget;
+        private bool _compactRequested;
         private static readonly int[] TierIds =
         {
             Shader.PropertyToID("_WireTier0"), Shader.PropertyToID("_WireTier1"),
@@ -59,7 +60,7 @@ namespace WiresShadows
             for (int s = 0; s < MaxSlots; s++) { _mapTier[s] = -1f; _mapCube[s] = -1f; }
             Shader.SetGlobalVector(TierResId, new Vector4(TierRes(0), TierRes(1), TierRes(2), TierRes(3)));
             Shader.SetGlobalFloat(TieredId, 1f);
-            MakeOnePassFaces();
+            if (!MakeOnePassFaces()) return false;
             Plugin.Log.LogInfo("Shadow maps sized by screen: " + TierRes(0) + "/" + TierRes(1) + "/" + TierRes(2) + "/" + TierRes(3) +
                 " px, up to " + (_poolBudget >> 20) + " MB for them.");
             return true;
@@ -92,7 +93,11 @@ namespace WiresShadows
             if (cubes <= old) return true;
             // The budget as it is now: the game's own use of memory moves (a new area's textures).
             if (!force) _poolBudget = System.Math.Max(0L, MapBudget(_heldFixed + PoolBytes()) - _heldFixed);
-            if (!force &&PoolBytes() + (cubes - old) * CubeBytes(tier) > _poolBudget) return false;
+            if (!force && PoolBytes() + (cubes - old) * CubeBytes(tier) > _poolBudget)
+            {
+                _compactRequested = true;
+                return false;
+            }
             // Room to spare, not one cube at a time: every growth is a new texture and a copy of every
             // map in it, a hitch on the frame it happens (walking about grew a pool by one cube a
             // dozen times in a row). A quarter more, at least 4, as far as the budget allows.
@@ -117,7 +122,6 @@ namespace WiresShadows
             _pool[tier] = next;
             while (_poolUsed[tier].Count < cubes) _poolUsed[tier].Add(false);
             Shader.SetGlobalTexture(TierIds[tier], next);
-            Plugin.Note("[tiers] " + r + " px pool: " + cubes + " cubes, all pools " + (PoolBytes() >> 20) + " MB");
             return true;
         }
 
@@ -125,12 +129,21 @@ namespace WiresShadows
         // into it, not doubled again and again as they come (each growth is a new texture and a
         // copy of every map in it; arriving at a base that was several in a few seconds).
         private readonly int[] _waiting = new int[TierCount];
+        private readonly bool[] _refresh = new bool[TierCount];
         private void SizePoolsForWaiting()
         {
             System.Array.Clear(_waiting, 0, TierCount);
+            System.Array.Clear(_refresh, 0, TierCount);
             foreach (Tracked t in _slots)
                 if (t != null && t.Light != null && t.Dirty && t.RenderCube < 0)
-                    _waiting[Mathf.Clamp(t.WantTier, 0, TierCount - 1)]++;
+                {
+                    int tier = Mathf.Clamp(t.WantTier, 0, TierCount - 1);
+                    // Serial same-tier refreshes can reuse the cube returned by the last map.
+                    if (t.Ready && t.Slot >= 0 && _mapTier[t.Slot] == tier)
+                        _refresh[tier] = true;
+                    else _waiting[tier]++;
+                }
+            for (int k = 0; k < TierCount; k++) if (_refresh[k]) _waiting[k]++;
             for (int k = 0; k < TierCount; k++)
             {
                 if (_waiting[k] == 0) continue;
@@ -149,8 +162,24 @@ namespace WiresShadows
         private void CompactPools()
         {
             foreach (Tracked t in _slots)
-                if (t != null && (t.Face >= 0 || t.RenderCube >= 0 || t.Dirty || t.PromotionFrom != null || t.PromotionTo != null))
+                if (t != null && (t.Face >= 0 || t.RenderCube >= 0))
                     return;
+            // Keep allocated capacity until actual memory pressure requires packing.
+            if (!_compactRequested)
+            {
+                bool reclaimable = false;
+                for (int k = 0; k < TierCount; k++)
+                {
+                    int n = _poolUsed[k].Count, u = 0;
+                    foreach (bool used in _poolUsed[k]) if (used) u++;
+                    if (n - Mathf.Max(1, u + Mathf.Max(2, u / 8)) >= Mathf.Max(1, n / 4))
+                    { reclaimable = true; break; }
+                }
+                if (!reclaimable) return;
+                _poolBudget = System.Math.Max(0L, MapBudget(_heldFixed + PoolBytes()) - _heldFixed);
+                if (PoolBytes() <= _poolBudget) return;
+            }
+            _compactRequested = false;
             bool packed = false;
             for (int k = 0; k < TierCount; k++)
             {
@@ -190,7 +219,6 @@ namespace WiresShadows
                 foreach (Tracked t in _kept)
                     if (t.KeptTier == k && t.KeptCube >= 0) t.KeptCube = moved[t.KeptCube];
                 packed = true;
-                Plugin.Note("[tiers] " + r + " px pool: packed to " + size + " cubes, all pools " + (PoolBytes() >> 20) + " MB");
             }
             if (packed) UploadTierMaps();
         }

@@ -84,16 +84,32 @@ namespace WiresShadows
 
         // ---- Logs ----
 
-        private sealed class Log { internal TreeLog Of; internal Renderer[] Renderers; }
+        private sealed class Log
+        {
+            internal TreeLog Of;
+            internal Renderer[] Renderers;
+            internal ZNetView View;
+            internal Rigidbody Body;
+            internal bool InBatch;
+            internal Vector3 Position;
+            internal Quaternion Rotation;
+        }
         private static readonly List<Log> Logs = new List<Log>(16);
         private static readonly HashSet<Renderer> LogHidden = new HashSet<Renderer>();
 
         internal static void LogMade(TreeLog log)
         {
             if (ZNetView.m_forceDisableInit) return;
-            var made = new Log { Of = log, Renderers = log.GetComponentsInChildren<Renderer>(true) };
+            var made = new Log
+            {
+                Of = log, Renderers = log.GetComponentsInChildren<Renderer>(true),
+                View = log.GetComponent<ZNetView>(), Body = log.GetComponent<Rigidbody>()
+            };
             foreach (Renderer r in made.Renderers) LogHidden.Add(r);
             Logs.Add(made);
+            if (!SettledLog(made.Of, made.View, made.Body))
+                foreach (Renderer r in made.Renderers)
+                    if (r is MeshRenderer mr) Instancing.RigidRegisterRenderer(mr);
             // a light near it finds its casters anew before its next face, so the log stays out of it
             ShadowCache c = Instance;
             if (c == null || !c._active) return;
@@ -107,18 +123,63 @@ namespace WiresShadows
         }
 
         // Lying still they're drawn once: the pose is the hash, as for a dropped item.
+        internal static bool SettledLog(TreeLog log, ZNetView view, Rigidbody body) =>
+            log != null && log.isActiveAndEnabled && body != null && body.IsSleeping() &&
+            view != null && view.IsValid() && view.IsOwner() && log.transform.parent == null;
+
+        internal static void RegisterRigidLogs()
+        {
+            foreach (Log log in Logs)
+                if (log.Of != null && !SettledLog(log.Of, log.View, log.Body))
+                    foreach (Renderer r in log.Renderers)
+                        if (r is MeshRenderer mr) Instancing.RigidRegisterRenderer(mr);
+        }
+
+        internal static void ResetLogBatches()
+        {
+            foreach (Log log in Logs) log.InBatch = false;
+        }
+
+        // Unity physics can wake a log through a collision without a Valheim event.
+        internal static void SyncLogBatches()
+        {
+            for (int i = Logs.Count - 1; i >= 0; i--)
+            {
+                Log log = Logs[i];
+                if (log.Of == null) { RemoveLog(i, log); continue; }
+                bool settled = SettledLog(log.Of, log.View, log.Body);
+                if (!settled && !log.InBatch) continue;
+                if (settled)
+                {
+                    Transform tr = log.Of.transform;
+                    Vector3 pos = tr.position;
+                    Quaternion rot = tr.rotation;
+                    if (log.InBatch && log.Position.Equals(pos) && log.Rotation.Equals(rot)) continue;
+                    log.Position = pos;
+                    log.Rotation = rot;
+                }
+                log.InBatch = settled;
+                Instancing.Changed(log.View);
+            }
+        }
+
+        private static void RemoveLog(int index, Log log)
+        {
+            foreach (Renderer renderer in log.Renderers)
+            {
+                Instancing.RigidRemoveRenderer(renderer);
+                LogHidden.Remove(renderer);
+            }
+            Logs[index] = Logs[Logs.Count - 1];
+            Logs.RemoveAt(Logs.Count - 1);
+        }
+
         private void AddLogGroups(Vector3 cam, float far2)
         {
             for (int i = Logs.Count - 1; i >= 0; i--)
             {
                 Log l = Logs[i];
-                if (l.Of == null)
-                {
-                    foreach (Renderer r in l.Renderers) LogHidden.Remove(r);
-                    Logs[i] = Logs[Logs.Count - 1];
-                    Logs.RemoveAt(Logs.Count - 1);
-                    continue;
-                }
+                if (l.Of == null) { RemoveLog(i, l); continue; }
                 Transform tr = l.Of.transform;
                 Vector3 pos = tr.position;
                 if ((pos - cam).sqrMagnitude > far2) continue;
@@ -142,7 +203,14 @@ namespace WiresShadows
     {
         private static void Prefix(GameObject go)
         {
-            if (go != null) ShadowCache.SceneryGone(go.GetComponent<ZNetView>());
+            if (go == null) return;
+            ZNetView nv = go.GetComponent<ZNetView>();
+            ShadowCache.RecordPieceRemoval(go.GetComponent<Piece>());
+            // Retire the batch when the network object is removed, not at
+            // Unity's deferred OnDestroy. This includes harvested wild plants.
+            Instancing.StillGone(nv);
+            if (nv != null) Instancing.Gone(nv.GetComponent<Piece>());
+            ShadowCache.SceneryGone(nv);
         }
     }
 
@@ -150,7 +218,14 @@ namespace WiresShadows
     [HarmonyPatch(typeof(ZNetScene), "OnZDODestroyed")]
     internal static class SceneryDestroyedElsewhere
     {
-        private static void Prefix(ZNetScene __instance, ZDO zdo) => ShadowCache.SceneryGone(__instance.FindInstance(zdo));
+        private static void Prefix(ZNetScene __instance, ZDO zdo)
+        {
+            ZNetView nv = __instance.FindInstance(zdo);
+            if (nv != null) ShadowCache.RecordPieceRemoval(nv.GetComponent<Piece>());
+            Instancing.StillGone(nv);
+            if (nv != null) Instancing.Gone(nv.GetComponent<Piece>());
+            ShadowCache.SceneryGone(nv);
+        }
     }
 
     [HarmonyPatch(typeof(MineRock5), "RPC_SetAreaHealth")]

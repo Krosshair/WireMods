@@ -33,14 +33,11 @@ namespace WiresShadows
 
         private void LateUpdate()
         {
-            long t0 = Timing.Start(), b0 = _benchSampling ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
             SearchRead(); // last frame's worker-thread search (ShadowCache.Jobs)
             if (s_newLights.Count > 0) LightsTogether();
-            if (s_strongestThisFrame) { s_strongestThisFrame = false; FinishStrongest(); }
+            if (s_strongestThisFrame && !PlacedThisFrame) { s_strongestThisFrame = false; FinishStrongest(); }
             LateUpdateWork();
-            SearchSchedule();
-            Timing.Stop(Timing.Part.Late, t0);
-            if (b0 != 0L) _benchCpuTicks += System.Diagnostics.Stopwatch.GetTimestamp() - b0;
+            if (_active) SearchSchedule();
         }
 
         private void LateUpdateWork()
@@ -64,11 +61,17 @@ namespace WiresShadows
             }
             // Also catches the end of a teleport the frame it happens.
             bool loading = Loading();
-            if (_reassignSoon)
+            if (_reassignSoon || _activationReassign)
             {
-                _reassignSoon = false;
-                if (!reassignedForTurn && _active && (loading || TeleportStreaming()))
+                bool activation = _activationReassign;
+                _activationReassign = false;
+                if (reassignedForTurn) _reassignSoon = false;
+                else if (_active && (activation || loading || TeleportStreaming() || Time.time >= _nextTurnReassign))
+                {
+                    _reassignSoon = false;
+                    _nextTurnReassign = Time.time + 0.25f;
                     Reassign();
+                }
             }
             SeenRead(); // machines behind walls (Machines.cs)
             if (_finishNow) { _finishNow = false; FinishAllNow(); _finishWhileScreen = true; } // arrived from a teleport
@@ -78,8 +81,8 @@ namespace WiresShadows
             if (Placements.Count > 0)
                 UpdatePlacements();
             UpdateStandHandoffs(); // Dropped items no longer need a static-map handoff.
-            if (!_active || !Plugin.UseShader.Value || !Plugin.CachedShadows ||
-                _dynMaps == null || _movScratch == null ||
+            if (!_active || !Plugin.UseShader.Value || !Plugin.CachedShadows || Plugin.BenchNoMoving ||
+                _dynMaps == null || !Batching ||
                 _slots.Length == 0)
                 return;
             List<Character> characters = Character.GetAllCharacters();
@@ -163,12 +166,11 @@ namespace WiresShadows
             GeometryUtility.CalculateFrustumPlanes(main, Frustum);
             float farMovingCut = FarMovingCutoff(cameraPosition);
             CollectGatherLights(cameraPosition, farMovingCut);
-            long benchGatherAt = _benchSampling ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
             // No eligible shadowed light can see moving geometry: there is
             // nothing to gather or spatially bucket. Keep normal item discovery
             // when any ItemDrop exists, since it also owns DropVisuals exclusion
             // for subsequent STATIC cubemap recaches.
-            if (GatherLights.Count == 0 && Items.Count == 0)
+            if (s_gatherLightCount == 0 && Items.Count == 0)
             {
                 Casters.Clear();
                 _groupCount = 0;
@@ -176,19 +178,9 @@ namespace WiresShadows
             else
             {
                 GatherCasters(cameraPosition, characters);
-                if (_groupCount > 64) BuildMovingGroupGrid(cameraPosition);
+                ResetMovingGroupGrid();
             }
-            if (_benchSampling)
-            {
-                _benchGatherTicks += System.Diagnostics.Stopwatch.GetTimestamp() - benchGatherAt;
-                _benchGroups += _groupCount;
-            }
-            long benchHashAt = _benchSampling ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
             DynCandidates.Clear();
-            // Count newly requested physical cubes as candidates are already
-            // gathered. On streaming into a dense base, reserve capacity
-            // ONCE instead of 4->8->16->32 allocations/copies this frame.
-            int newNearCubes = 0, newFarCubes = 0;
             bool releasedAnyMovingMaps = false;
             // Nothing moving in any light's reach: nothing to check light by light this frame; a
             // moving shadow still up from before is taken down (out of view too: it would show
@@ -219,12 +211,14 @@ namespace WiresShadows
                 float nearestMoving = float.PositiveInfinity; // the nearest thing moving every frame, as a share of the range
                 int charFaces = 0;
                 for (int f = 0; f < 6; f++) { FaceHashNow[f] = 17; StableHashNow[f] = 17; }
-                if (_benchSampling) System.Array.Clear(FaceKindsNow, 0, 6);
-                List<int> groupsForLight = _groupsBySlot[sl];
+                List<MovingGroupFaces> groupsForLight = _groupsBySlot[sl];
+                List<byte> masks = _masksBySlot[sl];
                 if (groupsForLight == null)
-                    _groupsBySlot[sl] = groupsForLight = new List<int>(16);
-                else
-                    groupsForLight.Clear();
+                {
+                    _groupsBySlot[sl] = groupsForLight = new List<MovingGroupFaces>(16);
+                    _masksBySlot[sl] = masks = new List<byte>(64);
+                }
+                else { groupsForLight.Clear(); masks.Clear(); }
                 // Most lights do not overlap most moving casters. A small,
                 // pre-bucketed broadphase gives only potential groups. Groups
                 // remain in their original order for identical face hashes.
@@ -233,13 +227,11 @@ namespace WiresShadows
                 // Distant lights: only the nearest few get moving shadows (pool ceiling).
                 bool noMoving = t.Tiny || sl >= UltraStart ||
                     sl >= _near && (t.Center - cameraPosition).sqrMagnitude > farMovingCut;
-                List<int> possibleGroups = !noMoving && _groupCount > 64
-                    ? MovingGroupCandidates(lp, range) : null;
-                int possibleCount = noMoving ? 0 : possibleGroups == null
-                    ? _groupCount : possibleGroups.Count;
+                List<int> possibleGroups = noMoving ? null : MovingGroupCandidates(lp, range);
+                int possibleCount = noMoving ? 0 : possibleGroups.Count;
                 for (int n = 0; n < possibleCount; n++)
                 {
-                    int g = possibleGroups == null ? n : possibleGroups[n];
+                    int g = possibleGroups[n];
                     Group grp = Groups[g];
                     if (!Within(grp, lp, range) || t.Stand != null && ReferenceEquals(grp.Owner, t.Stand))
                         continue;
@@ -255,21 +247,17 @@ namespace WiresShadows
                     // DrawMovingDirect uses this same Caster.Faces test. This
                     // cannot exclude a genuine caster: each AABB fits inside
                     // the sphere defined by its extents magnitude.
-                    int gf = 0;
+                    int gf = 0, start = masks.Count;
                     for (int k = grp.Start, end = grp.Start + grp.Count; k < end; k++)
                     {
-                        gf |= Casters[k].Faces(lp);
+                        int mask = Casters[k].Faces(lp);
+                        masks.Add((byte)mask);
+                        gf |= mask;
                         if (gf == 63) break; // all cube faces proven covered
                     }
-                    if (_benchSampling)
-                    {
-                        int oldMask = FacesFor(grp.Center - lp, grp.Radius);
-                        int removed = oldMask & ~gf, added = gf & ~oldMask;
-                        while (removed != 0) { removed &= removed - 1; _benchCoarseExtraFaceLinks++; }
-                        while (added != 0) { added &= added - 1; _benchPreciseAddedFaceLinks++; }
-                    }
-                    if (gf == 0) continue;
-                    groupsForLight.Add(g);
+                    int tested = masks.Count - start;
+                    if (gf == 0) { masks.RemoveRange(start, tested); continue; }
+                    groupsForLight.Add(new MovingGroupFaces { Group = g, Start = start, Tested = tested });
                     if (grp.Volatile) nearestMoving = Mathf.Min(nearestMoving, (grp.Center - lp).magnitude / Mathf.Max(.01f, range));
                     float cameraDistanceSq = (grp.Center - focus).sqrMagnitude;
                     if (cameraDistanceSq < closestCasterDistanceSq)
@@ -283,7 +271,6 @@ namespace WiresShadows
                         {
                             FaceHashNow[f] = FaceHashNow[f] * 31 + grp.Hash;
                             if (!grp.Volatile) StableHashNow[f] = StableHashNow[f] * 31 + grp.Hash;
-                            if (_benchSampling) FaceKindsNow[f] |= grp.Kind;
                         }
                 }
                 if (faces == 0)
@@ -326,15 +313,6 @@ namespace WiresShadows
                         if ((_dynFacesLast[sl] & (1 << f)) != 0 && StableHashNow[f] == _faceStable[i] &&
                             (_pickupInvalidFaces[sl] & (1 << f)) == 0 && lpHash == _faceLp[i])
                             partial |= 1 << f;
-                        if (_benchSampling)
-                        {
-                            DynFaceKinds[i] = FaceKindsNow[f];
-                            DynFaceReasons[i] =
-                                (((_dynFacesLast[sl] & (1 << f)) == 0) ? 1 : 0) |
-                                (h != _faceHash[i] ? 2 : 0) |
-                                (lpHash != _faceLp[i] ? 4 : 0) |
-                                (((_pickupInvalidFaces[sl] & (1 << f)) != 0) ? 8 : 0);
-                        }
                     }
                 }
                 // Nothing in range moved since this light's moving map was drawn: keep it.
@@ -363,43 +341,9 @@ namespace WiresShadows
                 DynFaces[sl] = faces;
                 DynOrigin[sl] = lp;
                 DynCandidates.Add(sl);
-                if (_dynPhysical[sl] < 0 && faces != 0)
-                {
-                    if (sl < _near) newNearCubes++;
-                    else newFarCubes++;
-                }
             }
 
-            if (_benchSampling)
-            {
-                _benchHashTicks += System.Diagnostics.Stopwatch.GetTimestamp() - benchHashAt;
-                _benchSamples++;
-                _benchCandidates += DynCandidates.Count;
-                foreach (int candidate in DynCandidates)
-                {
-                    int facesDrawn = DynDraw[candidate];
-                    while (facesDrawn != 0)
-                    {
-                        int bit = facesDrawn & -facesDrawn;
-                        int f = 0;
-                        while ((1 << f) != bit) f++;
-                        int index = candidate * 6 + f;
-                        int kind = DynFaceKinds[index], reason = DynFaceReasons[index];
-                        if ((kind & KindCharacter) != 0) _benchCharacterFaces++;
-                        if ((kind & KindSwing) != 0) _benchSwingFaces++;
-                        if ((kind & KindMachine) != 0) _benchMachineFaces++;
-                        if ((kind & KindDrop) != 0) _benchDropFaces++;
-                        if ((kind & KindGhost) != 0) _benchGhostFaces++;
-                        if ((kind & KindStand) != 0) _benchStandFaces++;
-                        if ((reason & 1) != 0) _benchNewFaces++;
-                        if ((reason & 2) != 0) _benchChangedHashFaces++;
-                        if ((reason & 4) != 0) _benchMovingLightFaces++;
-                        if ((reason & 8) != 0) _benchPickupFaces++;
-                        facesDrawn &= facesDrawn - 1;
-                        _benchFaces++;
-                    }
-                }
-            }
+
             // No changed casters: skip building and submitting an empty
             // command buffer. Static map contents remain untouched.
             if (DynCandidates.Count == 0)
@@ -450,17 +394,15 @@ namespace WiresShadows
             if (_frameCb == null)
                 _frameCb = new CommandBuffer { name = "WireMovingShadows" };
             _frameCb.Clear();
-            s_entryCount = 0; _slotUsed = 0;
+            s_entryCount = 0; _slotUsed = 0; s_movingClears.Clear();
             for (int k = 0; k < DynCandidates.Count; k++)
             {
                 int sl = DynCandidates[k];
                 Tracked t = _slots[sl];
                 int faces = DynFaces[sl];
-                DynTarget(sl, out RenderTexture dynMaps, out int pl);
+                int pl = _dynPhysical[sl];
                 // Drawn into the scratch cube and converted into the depth array right
                 // after, in the same command buffer, before the next light draws there.
-                RenderTexture drawMaps = _movScratch;
-                const int drawBase = 0;
                 int draw = DynDraw[sl];
                 bool nativeMoving = EnsureNativeMovingTier(sl < _near);
                 if (nativeMoving && _dynFacesLast[sl] == 0)
@@ -477,24 +419,21 @@ namespace WiresShadows
                 int toClear = (faces != 0 && _dynFacesLast[sl] == 0 ? 63 : _dynFacesLast[sl]) & ~faces;
                 // The batch: each face this light touches gets its own scratch slot; drawn together
                 // with the other lights' (FlushBatch) once the slots run out or the frame's lights are done.
-                if (Batching)
-                {
-                    int need = 0;
-                    for (int f = 0; f < 6; f++) if (((draw | toClear) & (1 << f)) != 0) need++;
-                    if (_slotUsed + need > _movScratch.volumeDepth) FlushBatch();
-                    for (int f = 0; f < 6; f++) _faceSlot[sl * 6 + f] = ((draw | toClear) & (1 << f)) != 0 ? _slotUsed++ : f;
-                }
+                int need = 0;
+                for (int f = 0; f < 6; f++) if (((draw | toClear) & (1 << f)) != 0) need++;
+                // Candidates are in ascending slot order. Finish an eligible
+                // near-tier batch before the first far-tier light; otherwise
+                // keep the original scratch batching and its draw count.
+                if (_slotUsed + need > ScratchCubes * 6 ||
+                    (_slotUsed > 0 && s_jobs.Count > 0 && (s_jobs[0].T.Slot < _near) != (sl < _near) &&
+                     TryDirectMovingBatch(out _))) FlushBatch();
+                for (int f = 0; f < 6; f++) _faceSlot[sl * 6 + f] = ((draw | toClear) & (1 << f)) != 0 ? _slotUsed++ : f;
                 if (draw != 0)
                     DrawMovingDirect(t, draw, DynOrigin[sl], sl * 6, _dynFacesLast[sl] == 0, _dynFacesLast[sl] == 0 ? 0 : DynPartial[sl]);
                 for (int f = 0; f < 6; f++)
                     if ((toClear & (1 << f)) != 0)
                     {
-                        // RGHalf requires BOTH front and back channels to equal
-                        // the empty-distance sentinel, not (60000, 0).
-                        if (_combine == null)
-                            _combine = new Material(CombineShader) { hideFlags = HideFlags.HideAndDontSave };
-                        _frameCb.SetRenderTarget(new RenderTargetIdentifier(drawMaps, 0, CubemapFace.Unknown, FaceSlice(sl * 6, f)));
-                        _frameCb.DrawProcedural(Matrix4x4.identity, _combine, 2, MeshTopology.Triangles, 3);
+                        QueueMovingClear(FaceSlice(sl * 6, f), default);
                         _dynRect[sl * 6 + f] = default;
                     }
                 if (nativeMoving)
@@ -514,8 +453,7 @@ namespace WiresShadows
                             if (drawn && (touched.width <= 0 || touched.height <= 0))
                                 continue;
                             // batched: after the batch's draws (FlushBatch)
-                            if (Batching) s_jobs.Add(new Job { T = t, Slice = FaceSlice(sl * 6, f), Cube = pl, Face = f, Touched = touched });
-                            else QueueNativeMovingFace(t, drawMaps, drawBase + f, pl, f, touched);
+                            s_jobs.Add(new Job { T = t, Slice = FaceSlice(sl * 6, f), Cube = pl, Face = f, Touched = touched });
                         }
                 }
                 _nativeMovingActive[sl] = nativeMoving && !_nativeMovingFailed && faces != 0 ? 1f : 0f;
@@ -525,7 +463,7 @@ namespace WiresShadows
                 // The cached moving map now contains the result of this pickup.
                 _pickupInvalidFaces[sl] = 0;
             }
-            if (Batching) { FlushBatch(); UploadEntries(); }
+            FlushBatch(); UploadEntries();
             _framePending = true;
             UploadDynActive();
             UploadNativeMovingActive();
@@ -573,32 +511,19 @@ namespace WiresShadows
         }
         private CommandBuffer _frameCb;
         private bool _framePending;
-        // One-shot benchmark diagnostic. Does not change regular rendering,
-        // caster discovery, cached/static shadow passes or shader sampling.
-        // Only skips executing the already-recorded moving GPU buffer during
-        // the named diagnostic test window. No new per-frame work.
-        private bool _benchmarkSkipMovingGpu;
-        internal static void BenchmarkSkipMovingGpu(bool skip)
-        {
-            ShadowCache c = Instance;
-            if (c == null || c._benchmarkSkipMovingGpu == skip) return;
-            c._benchmarkSkipMovingGpu = skip;
-            if (!skip)
-                c.InvalidateMovingFaces(); // refresh all stale faces on return
-        }
+        // After the benchmark left them out (Plugin.BenchNoMoving): every moving face drawn again.
+        internal static void BenchmarkMovingBack() => Instance?.InvalidateMovingFaces();
 
         private void OnEnable() => Camera.onPreCull += RunFrame;
-        private void OnDisable() => Camera.onPreCull -= RunFrame;
+        private void OnDisable() { Camera.onPreCull -= RunFrame; }
 
         private void RunFrame(Camera cam)
         {
-            long t0 = Timing.Start(), b0 = _benchSampling ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
             RunFrameCore(cam);
-            Timing.Stop(Timing.Part.Frame, t0);
-            if (b0 != 0L) _benchCpuTicks += System.Diagnostics.Stopwatch.GetTimestamp() - b0;
         }
         private void RunFrameCore(Camera cam)
         {
+            WearVisualCycle.Interrupt();
             // Any camera using the deferred shader (including a modded
             // secondary camera) must never read stale cube indices. Flushing
             // before the main-camera check costs nothing when unchanged.
@@ -609,18 +534,15 @@ namespace WiresShadows
             // Right before rendering, after anything (other mods too) has
             // moved the lights this frame.
             UploadLightPositions();
-            long tt = Timing.Start(); TiledFrame(cam); LitFrame(cam); Occlusion.Frame(cam); Timing.Stop(Timing.Part.Tiled, tt); // every known point light in one pass (ShadowCache.Tiled; weather particles: ShadowCache.Particles)
+            TiledFrame(cam); LitFrame(cam); Occlusion.Frame(cam); Instancing.Frame(cam); // every known point light in one pass (ShadowCache.Tiled; weather particles: ShadowCache.Particles)
             if (!_framePending)
                 return;
             _framePending = false;
-            // Diagnostic only: the rest of WLO and the shader still run.
-            // No shadow-map draw/copy/convert commands reach the GPU.
-            if (!_benchmarkSkipMovingGpu)
-            {
-                Graphics.ExecuteCommandBuffer(_frameCb);
-            }
+            GpuBench.Begin(GpuBench.Scope.Moving);
+            Graphics.ExecuteCommandBuffer(_frameCb);
+            GpuBench.End(GpuBench.Scope.Moving);
         }
-        private Material _distMaterial;
+        private Material _casterMaterial;
 
 
         private static readonly Dictionary<Character, Renderer[]> CharacterRenderers = new Dictionary<Character, Renderer[]>();
@@ -651,32 +573,35 @@ namespace WiresShadows
         // included, so nothing is cut). The rest of the face keeps what it had. A whole face otherwise.
         private bool DrawMovingDirect(Tracked t, int faces, Vector3 lp, int rectBase, bool firstUse, int partialFaces)
         {
-            if (_distMaterial == null)
-                _distMaterial = new Material(DistanceShader) { hideFlags = HideFlags.HideAndDontSave };
+            if (_casterMaterial == null)
+                _casterMaterial = new Material(CasterShader) { hideFlags = HideFlags.HideAndDontSave };
             if (_combine == null)
                 _combine = new Material(CombineShader) { hideFlags = HideFlags.HideAndDontSave };
             RenderTexture maps = _movScratch;
             // One min-blended pass per moving cubemap face.
 
-            LightCasters.Clear();
-            LightCasterFaces.Clear();
+            s_lightCasters.Clear();
             // Membership and distance checks were already performed during
             // hash construction above (same frame, same light and radius).
             // Reusing that list avoids _groupCount repeated tests per light,
             // including the worst dense-base / post-teleport scenes.
-            List<int> groupsForLight = _groupsBySlot[t.Slot];
+            List<MovingGroupFaces> groupsForLight = _groupsBySlot[t.Slot];
+            List<byte> masks = _masksBySlot[t.Slot];
             for (int n = 0; n < groupsForLight.Count; n++)
             {
-                Group grp = Groups[groupsForLight[n]];
+                MovingGroupFaces saved = groupsForLight[n];
+                Group grp = Groups[saved.Group];
+                int counter = -1;
                 for (int k = grp.Start; k < grp.Start + grp.Count; k++)
                 {
                     // Skip casters with no overlap with the faces actually
                     // requested for this light. This preserves every draw
                     // and avoids carrying irrelevant geometry into 6 passes.
-                    int mask = Casters[k].Faces(lp) & faces;
+                    int offset = k - grp.Start;
+                    int mask = (offset < saved.Tested ? masks[saved.Start + offset] : Casters[k].Faces(lp)) & faces;
                     if (mask == 0) continue;
-                    LightCasters.Add(k);
-                    LightCasterFaces.Add(grp.Volatile ? mask | VolatileBit : mask);
+                    if (counter < 0) counter = CountIndex(grp.Machine, t);
+                    s_lightCasters.Add(new LightCaster(k, grp.Volatile ? mask | VolatileBit : mask, counter));
                 }
             }
 
@@ -684,9 +609,10 @@ namespace WiresShadows
             // Cube faces are stored turned 180 degrees from a camera image
             // (RenderToCubemap does this itself). The distance shader draws
             // both sides, so the flipped winding doesn't matter.
-            Matrix4x4 proj = GL.GetGPUProjectionMatrix(Matrix4x4.Scale(new Vector3(-1f, -1f, 1f)) * Matrix4x4.Perspective(90f, 1f, near, Mathf.Max(1f, Range(t))), true);
+            float range = Mathf.Max(1f, Range(t));
+            Matrix4x4 cpuProj = Matrix4x4.Scale(new Vector3(-1f, -1f, 1f)) * Matrix4x4.Perspective(90f, 1f, near, range);
+            Matrix4x4 proj = GL.GetGPUProjectionMatrix(GL.GetGPUProjectionMatrix(cpuProj, true), true);
             _frameCb.SetGlobalVector(CenterId, lp);
-            Matrix4x4 cpuProj = Matrix4x4.Scale(new Vector3(-1f, -1f, 1f)) * Matrix4x4.Perspective(90f, 1f, near, Mathf.Max(1f, Range(t)));
             int size = maps.width;
             Matrix4x4 lightTranslation = Matrix4x4.Translate(-lp);
             for (int f = 0; f < 6; f++)
@@ -707,12 +633,13 @@ namespace WiresShadows
                 // A face with a character in it is redrawn whole: each caster's outline on it would
                 // only skip the few that land on no pixels, which the graphics card clips anyway.
                 bool wholeFace = (DynCharFaces[rectBase / 6] & (1 << f)) != 0;
-                for (int ci = 0; ci < LightCasters.Count; ci++)
+                int faceBit = 1 << f;
+                foreach (LightCaster entry in s_lightCasters)
                 {
-                    if ((LightCasterFaces[ci] & (1 << f)) == 0)
+                    if ((entry.Mask & faceBit) == 0)
                         continue;
-                    int k = LightCasters[ci];
-                    if (wholeFace) { FaceRenderers.Add(k); continue; }
+                    int k = entry.Index;
+                    if (wholeFace) { FaceRenderers.Add(entry); continue; }
                     Caster c = Casters[k];
                     // FacesFor is an intentionally conservative sphere test.
                     // AABB projection may prove a renderer covers NO pixels
@@ -720,10 +647,10 @@ namespace WiresShadows
                     RectInt casterRect = ScreenRect(vp, projectionX, projectionY, projectionZ, c.B, size);
                     if (casterRect.width <= 0 || casterRect.height <= 0)
                         continue;
-                    FaceRenderers.Add(k);
+                    FaceRenderers.Add(entry);
                     FaceRects.Add(casterRect);
                     rect = Union(rect, casterRect);
-                    if ((LightCasterFaces[ci] & VolatileBit) != 0) vol = Union(vol, casterRect);
+                    if ((entry.Mask & VolatileBit) != 0) vol = Union(vol, casterRect);
                 }
                 bool partial = !firstUse && (partialFaces & (1 << f)) != 0;
                 // the moving part counts as the whole face too: a later partial redraw clears all of it
@@ -740,7 +667,7 @@ namespace WiresShadows
                         _nativeMovingTouched[rectBase + f] = default;
                         continue;
                     }
-                    dirty = Union(dirty, new RectInt(dirty.x, size - dirty.yMax, dirty.width, dirty.height));
+                    dirty = MirrorFaceRegion(dirty, size);
                     int keep = 0;
                     for (int n = 0; n < FaceRenderers.Count; n++)
                         if (FaceRects[n].Overlaps(dirty)) // dirty already holds its mirror
@@ -761,47 +688,24 @@ namespace WiresShadows
                     continue;
                 // Unity may flip render textures vertically; covering the
                 // mirrored rect too keeps it right either way.
-                rect = Union(rect, new RectInt(rect.x, size - rect.yMax, rect.width, rect.height));
+                rect = MirrorFaceRegion(rect, size);
                 _nativeMovingTouched[rectBase + f] = rect;
-                var sc = new Rect(rect.x, rect.y, rect.width, rect.height);
+
                 // Direct nearest-depth map, no RGHalf intermediate and
                 // no midpoint-combine pass. Existing face caching unchanged.
-                _frameCb.SetRenderTarget(new RenderTargetIdentifier(maps, 0, CubemapFace.Unknown, FaceSlice(rectBase, f)));
-                _frameCb.EnableScissorRect(sc);
-                _frameCb.DrawProcedural(Matrix4x4.identity, _combine, 2, MeshTopology.Triangles, 3);
-                if (_benchSampling) { if (partial) _benchPartialFaces++; else _benchFullFaces++; }
-                if (Batching)
+                QueueMovingClear(FaceSlice(rectBase, f), rect);
+                // The GPU casters subtract the light from the model translation before adding vertices.
+                Matrix4x4 faceVp = proj * FaceViewBasis[f];
+                var center = new Vector4(lp.x, lp.y, lp.z, FaceSlice(rectBase, f));
+                BeginMovingFace(faceVp,center,t.Slot);
+                foreach (LightCaster entry in FaceRenderers)
                 {
-                    // recorded, drawn with every other light's in FlushBatch
-                    _frameCb.DisableScissorRect();
-                    Matrix4x4 faceVp = GL.GetGPUProjectionMatrix(proj, true) * view;
-                    var center = new Vector4(lp.x, lp.y, lp.z, FaceSlice(rectBase, f));
-                    foreach (int k in FaceRenderers)
-                    {
-                        Caster c = Casters[k];
-                        if (c.Sheet != null) { SheetFace(c, maps, FaceSlice(rectBase, f), view, proj); continue; }
-                        if (c.Rippled != (1 << c.Subs) - 1)
-                            AddEntry(k, faceVp, center, new Vector4(CountIndex(k, t), t.Slot, 0f, 0f));
-                    }
-                    QueueRippledFace(FaceSlice(rectBase, f), f, lp, near, Mathf.Max(1f, Range(t)), rect);
-                    continue;
-                }
-                _frameCb.SetViewProjectionMatrices(view, proj);
-                if (_benchSampling) _benchDraws += FaceRenderers.Count;
-                int counted = CountBegin(t);
-                foreach (int k in FaceRenderers)
-                {
+                    int k = entry.Index;
                     Caster c = Casters[k];
-                    if (c.Sheet != null) { _frameCb.DrawRenderer(c.R, c.Sheet, 0, s_sheetPass); continue; }
-                    if (counted >= 0) counted = CountFor(k, t, counted);
-                    for (int sub = 0; sub < c.Subs; sub++)
-                        if ((c.Rippled & (1 << sub)) == 0)
-                            _frameCb.DrawRenderer(c.R, c.Item ? ItemDraw(c.R, sub, _distMaterial) : _distMaterial, sub, 0);
+                    if (c.Rippled != (1 << c.Subs) - 1)
+                        AddEntry(k,entry.Counter);
                 }
-                CountEnd(counted);
-                _frameCb.DisableScissorRect();
-                QueueRippledFace(FaceSlice(rectBase, f), f, lp, near, Mathf.Max(1f, Range(t)), rect);
-                DrawRippledMoving();
+                QueueRippledFace(FaceSlice(rectBase, f), f, lp, near, range, rect);
             }
             return true;
         }

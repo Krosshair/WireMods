@@ -23,7 +23,6 @@ namespace WiresShadows
             // Its last map, kept when it lost its slot (KeepMap), for a slot it gets back.
             internal int KeptTier = -1, KeptCube = -1, KeptChange;
             internal float NativeCacheRange = 1f; // normalized range of the actually rendered native-depth map
-            internal bool StagedNativeReady;
             internal Vector3 CacheCenter; // exact origin of the published depth map
             internal int Slot = -1;
             // During a non-destructive distant->near promotion both maps exist.
@@ -31,6 +30,11 @@ namespace WiresShadows
             internal Tracked PromotionTo;
             internal Tracked PromotionFrom;
             internal float Reach, Priority;
+            internal ulong TiledProjectionVersion;
+            internal Vector3 TiledPosition;
+            internal float TiledRange;
+            internal Vector4 TiledRect;
+            internal int TiledReason;
             internal bool Tiny;          // an item's glow: only a spare slot
             internal bool Item;          // on an item (dropped, placed or on a stand): never shaded by it
             internal ItemStand Stand;    // the stand holding it, if any
@@ -45,19 +49,21 @@ namespace WiresShadows
             internal sbyte CanMove = -1; // 1: on something with a body (item, ship, cart, character); 0: a fixed piece's; -1: not looked yet
             internal bool Rolling;       // using the game's own shadows while it moves
             internal bool Staged;        // re-rendering into the staging cube, swapped in when done
-            internal readonly List<Renderer> Explicit = new List<Renderer>();  // untagged shaders, drawn directly
-            internal readonly List<Renderer> Sheets = new List<Renderer>();     // two-sided flat ones, both passes
-            internal readonly List<Mesh> ProxyMeshes = new List<Mesh>();       // colliders inside the near plane
-            internal readonly List<Matrix4x4> ProxyMatrices = new List<Matrix4x4>();
+            internal List<Renderer> Explicit = new List<Renderer>();  // untagged shaders, drawn directly
+            internal List<Renderer> Sheets = new List<Renderer>();     // two-sided flat ones, both passes
+            internal List<Mesh> ProxyMeshes = new List<Mesh>();       // colliders inside the near plane
+            internal List<Matrix4x4> ProxyMatrices = new List<Matrix4x4>();
             internal int NearProxies;
-            internal readonly List<int> ExplicitSub = new List<int>();
-            internal readonly List<Renderer> Direct = new List<Renderer>();     // everything else in reach, drawn straight into the map (DrawDirect)
-            internal readonly List<int> DirectSub = new List<int>();
+            internal List<int> ExplicitSub = new List<int>();
+            internal List<Renderer> Direct = new List<Renderer>();     // everything else in reach, drawn straight into the map (DrawDirect)
+            internal List<int> DirectSub = new List<int>();
             internal Vector3 Center;
             internal bool Dirty;         // waiting for a full re-render
             internal float DirtyAt;      // not before this time (bursts of changes coalesce)
             internal int Face = -1;      // face being rendered, -1 when idle
-            internal int DoorFaces;      // affected static faces queued on a gate/shutter change
+            internal int DoorFaces;      // dirty persistent faces
+            internal int BoundedFaces;
+            internal Bounds[] FaceDamage; // world bounds accumulated until the face is published
             internal bool DoorPrepared;  // the caster lists are current (gathered, plus pieces placed since)
             // Pieces placed or broken in reach since the lists were gathered: a placed one is sorted
             // into them on its own; a broken one needs nothing (gone, the camera can't draw it) but
@@ -69,7 +75,7 @@ namespace WiresShadows
             internal bool Ready;         // has a complete map
             internal bool SizeOnly;      // waiting for a redraw only to change its map's size
             internal float Fade;         // shadow strength fading in, as LightLod does (1 s)
-            internal bool SnapOnFirstMap; // registered during world load; no post-load fade
+    
             internal LightShadows OriginalShadows;
             internal bool OriginalShadowLod;
             internal bool Suppressed;    // Unity's own shadows off for this light
@@ -81,6 +87,7 @@ namespace WiresShadows
             internal Vector3 RootPos;    // where the light's object stood when its map was made
             internal Quaternion RootRot;
             internal int WantTier;       // map size it needs on screen (Tiers)
+            internal int RenderReason; // diagnostic classification of an in-progress map
             internal int RenderTier, RenderCube = -1; // where the render in progress goes (Tiers)
             internal float RenderRange;
             internal float WaitSince = -1f, WaitUntil; // waiting for its area to load in (AreaWait)
@@ -101,7 +108,7 @@ namespace WiresShadows
                 n.Contains("wall_lantern") || n.Contains("walllight") ||
                 n.Contains("wall_light");
         }
-        internal static Shader DistanceShader;
+        internal static Shader CasterShader;
 
         private static readonly List<Tracked> Lights = new List<Tracked>();
         private static readonly Dictionary<Light, Tracked> ByLight = new Dictionary<Light, Tracked>();
@@ -250,11 +257,6 @@ namespace WiresShadows
             _dynPhysicalDirty = true;
             return true;
         }
-        private void DynTarget(int sl, out RenderTexture maps, out int cube)
-        {
-            maps = sl < _near ? _dynMaps : _farDynMaps;
-            cube = _dynPhysical[sl];
-        }
         private readonly int[] _dynFacesLast = new int[MaxSlots];
         private readonly RectInt[] _dynRect = new RectInt[MaxSlots * 6]; // what each moving face drew last
         // Exactly the rect actually touched by the moving-face scissor.
@@ -301,7 +303,28 @@ namespace WiresShadows
 
         // The pass's shader with a material's texture and cutoff, so drawn
         // directly it keeps its holes (leaves, a banner's edge).
-        private static readonly Dictionary<(Material, Shader, bool), Material> ClipMaterials = new Dictionary<(Material, Shader, bool), Material>();
+        private static readonly Dictionary<(Material, bool, bool), Material> ClipMaterials = new Dictionary<(Material, bool, bool), Material>();
+        private static readonly Dictionary<ClipState, Material> SharedClipMaterials = new Dictionary<ClipState, Material>();
+        private struct ClipState : System.IEquatable<ClipState>
+        {
+            internal Texture Texture;
+            internal Vector2 Scale, Offset;
+            internal float Cutoff;
+            internal bool Clip;
+            public bool Equals(ClipState other) =>
+                ReferenceEquals(Texture, other.Texture) && Scale.Equals(other.Scale) &&
+                Offset.Equals(other.Offset) && Cutoff.Equals(other.Cutoff) && Clip == other.Clip;
+            public override bool Equals(object obj) => obj is ClipState other && Equals(other);
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int h = ReferenceEquals(Texture, null) ? 0 : Texture.GetInstanceID();
+                    h = h * 31 + Scale.GetHashCode(); h = h * 31 + Offset.GetHashCode();
+                    return (h * 31 + Cutoff.GetHashCode()) * 2 + (Clip ? 1 : 0);
+                }
+            }
+        }
 
         private static bool ItemCut(Material m)
         {
@@ -309,39 +332,48 @@ namespace WiresShadows
             return (shader == "Custom/Creature" || shader == "Custom/Piece") && m.GetFloat("_Cutoff") > 0f;
         }
 
-        private static Material ClipMaterial(Material orig, Shader shader, bool item = false)
+        private static Material ClipMaterial(Material orig, bool item = false, bool flatBatch = false)
         {
-            if (!ClipMaterials.TryGetValue((orig, shader, item), out Material m) || m == null)
+            var alias = (orig, item, flatBatch);
+            if (ClipMaterials.TryGetValue(alias, out Material m) && m != null) return m;
+            Texture tex = orig.HasProperty("_MainTex") ? orig.mainTexture : null;
+            bool clip = tex != null && orig.HasProperty("_Cutoff") && (!item || ItemCut(orig));
+            // The indirect flat pass has no renderer property block. If
+            // there is no alpha test, the texture and UVs cannot affect it.
+            // Direct draws retain all values for renderer property overrides.
+            if (flatBatch && !clip) tex = null;
+            var state = new ClipState
             {
-                m = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
-                Texture tex = orig.HasProperty("_MainTex") ? orig.mainTexture : null;
-                if (tex != null)
+                Texture = tex != null ? tex : null,
+                Scale = tex != null ? orig.mainTextureScale : Vector2.one,
+                Offset = tex != null ? orig.mainTextureOffset : Vector2.zero,
+                Cutoff = clip ? orig.GetFloat("_Cutoff") : 0f,
+                Clip = clip
+            };
+            if (!SharedClipMaterials.TryGetValue(state, out m) || m == null)
+            {
+                m = new Material(CasterShader) { hideFlags = HideFlags.HideAndDontSave };
+                if (state.Texture != null)
                 {
-                    m.mainTexture = tex;
-                    m.mainTextureScale = orig.mainTextureScale;
-                    m.mainTextureOffset = orig.mainTextureOffset;
+                    m.mainTexture = state.Texture;
+                    m.mainTextureScale = state.Scale;
+                    m.mainTextureOffset = state.Offset;
                 }
-                m.SetFloat("_Cutoff", orig.HasProperty("_Cutoff") ? orig.GetFloat("_Cutoff") : 0.5f);
-                // Holes only where the material has a cutoff: an opaque one's
-                // texture alpha is often something else (gloss).
-                // Items (on stands, placed food) are cut only where Valheim's shader visibly cuts them:
-                // Custom/Creature and Custom/Piece with a cutoff above 0 (a feast's flat leaf cast a
-                // solid patch). Others keep casting whole: their alpha is often gloss.
-                bool clip = tex != null && orig.HasProperty("_Cutoff") && (!item || ItemCut(orig));
-                m.SetFloat("_WireClip", clip ? 1f : 0f);
-                if (!clip) m.SetFloat("_Cutoff", 0f); // the shaders clip on any cutoff now
-                ClipMaterials[(orig, shader, item)] = m;
+                m.SetFloat("_Cutoff", state.Cutoff);
+                m.SetFloat("_WireClip", state.Clip ? 1f : 0f);
+                if (state.Clip) m.EnableKeyword("WIRE_CUT");
+                SharedClipMaterials[state] = m;
             }
+            ClipMaterials[alias] = m;
             return m;
         }
-        // The moving maps draw an item's cut-out parts with their holes too (the WIRE_CUT variant of
+                // The moving maps draw an item's cut-out parts with their holes too (the WIRE_CUT variant of
         // WireShadowDistance), where Valheim's shader cuts them (ItemCut): a dropped feast's leaf was a
         // solid patch there, as it was in the cached maps (ClipMaterial).
-        private static readonly Dictionary<Material, Material> ItemCuts = new Dictionary<Material, Material>();
         private static readonly Dictionary<Renderer, Material[]> ItemCutsOf = new Dictionary<Renderer, Material[]>();
         private static readonly List<Material> ItemMats = new List<Material>(4);
 
-        private static Material ItemDraw(Renderer r, int sub, Material plain)
+        private static Material[] ItemCuts(Renderer r)
         {
             if (!ItemCutsOf.TryGetValue(r, out Material[] cuts))
             {
@@ -357,50 +389,33 @@ namespace WiresShadows
                 ItemMats.Clear();
                 ItemCutsOf[r] = cuts;
             }
-            return cuts != null && sub < cuts.Length && cuts[sub] != null ? cuts[sub] : plain;
+            return cuts;
         }
 
-        private static Material ItemCutOf(Material orig)
-        {
-            if (orig == null || DistanceShader == null) return null;
-            if (ItemCuts.TryGetValue(orig, out Material m) && (ReferenceEquals(m, null) || m != null)) return m;
-            m = null;
-            Texture tex = orig.HasProperty("_MainTex") ? orig.mainTexture : null;
-            if (tex != null && orig.HasProperty("_Cutoff") && ItemCut(orig))
-            {
-                m = new Material(DistanceShader) { hideFlags = HideFlags.HideAndDontSave, mainTexture = tex,
-                    mainTextureScale = orig.mainTextureScale, mainTextureOffset = orig.mainTextureOffset };
-                m.EnableKeyword("WIRE_CUT");
-                m.SetFloat("_Cutoff", orig.GetFloat("_Cutoff"));
-            }
-            ItemCuts[orig] = m;
-            return m;
-        }
+        private static Material ItemCutOf(Material orig) =>
+            orig != null && CasterShader != null && orig.HasProperty("_MainTex") && orig.mainTexture != null &&
+            orig.HasProperty("_Cutoff") && ItemCut(orig) ? ClipMaterial(orig, true) : null;
         private static MaterialPropertyBlock _proxyProps, _structProps;
         private static readonly int NearCutId = Shader.PropertyToID("_WireNearCut");
         internal static Shader CombineShader;
-        internal static Shader NativeCopyShader;
+
         // Extra depth-only cube ARRAYS: same slots/resolutions as existing WLO
         // cached static maps. Conversion runs on face refresh, not per frame.
         // Each tier owns one temporary native-depth cube, just like the
         // existing RHalf stage. Never expose a partially refreshed PCF cube.
-        private CommandBuffer _nativeCopyCb;
+
         private readonly float[] _nativeActive = new float[MaxSlots];
         private readonly float[] _nativeInvRanges = new float[MaxSlots];
         // Native moving depth is a second representation of the same existing
         // RGHalf faces. No new caster traversal and no new face refreshes.
-        private RenderTexture _nativeMovingNear, _nativeMovingFar, _nativeMovingFlat;
-        private Material _nativeMovingCopyMat;
+        private RenderTexture _nativeMovingNear, _nativeMovingFar;
+
         private readonly float[] _nativeMovingActive = new float[MaxSlots];
         private readonly float[] _nativeMovingInvRanges = new float[MaxSlots];
         private bool _nativeMovingFailed;
         private static readonly int NativeMovingNearId = Shader.PropertyToID("_WireNativeMovingNearMaps");
         private static readonly int NativeMovingFarId = Shader.PropertyToID("_WireNativeMovingFarMaps");
-        private static readonly int NativeMovingSourceId = Shader.PropertyToID("_WireNativeMovingSource");
-        private static readonly int NativeMovingCubeId = Shader.PropertyToID("_WireNativeMovingCube"),
-            MovingFaceId = Shader.PropertyToID("_WireMovingFace"),
-            MovingCubeIndexId = Shader.PropertyToID("_WireMovingCubeIndex"),
-            MovingResId = Shader.PropertyToID("_WireMovingRes");
+
         private static readonly int NativeMovingActiveId = Shader.PropertyToID("_WireNativeMovingActive");
         private static readonly int NativeMovingRangesId = Shader.PropertyToID("_WireNativeMovingInvRanges");
 
@@ -465,16 +480,16 @@ namespace WiresShadows
         {
             if (_nativeMovingNear != null) _nativeMovingNear.Release();
             if (_nativeMovingFar != null) _nativeMovingFar.Release();
-            if (_nativeMovingFlat != null) _nativeMovingFlat.Release();
-            if (_nativeMovingCopyMat != null) Destroy(_nativeMovingCopyMat);
-            _nativeMovingNear = _nativeMovingFar = _nativeMovingFlat = null;
-            _nativeMovingCopyMat = null;
+
+
+            _nativeMovingNear = _nativeMovingFar = null;
+
             System.Array.Clear(_nativeMovingActive, 0, MaxSlots);
             UploadNativeMovingActive();
         }
         private bool EnsureNativeMovingTier(bool near)
         {
-            if (_nativeMovingFailed || NativeCopyShader == null) return false;
+            if (_nativeMovingFailed || CombineShader == null) return false;
             if (!SupportsShadowmap())
             {
                 _nativeMovingFailed = true;
@@ -522,8 +537,6 @@ namespace WiresShadows
             }
             if (near) _nativeMovingNear = target; else _nativeMovingFar = target;
             Shader.SetGlobalTexture(near ? NativeMovingNearId : NativeMovingFarId, target);
-            Plugin.Note("[native-moving] " + (near ? "NEAR" : "FAR") +
-                " comparison depth array ready: " + slices + " slots, " + width + "px faces.");
             return true;
         }
         // src/srcSlice: where the face was drawn (its slot's cube in the colour array, or the
@@ -537,23 +550,6 @@ namespace WiresShadows
             if (_nativeMovingFailed ||
                 (near ? _nativeMovingNear == null : _nativeMovingFar == null))
                 return false;
-            if (_nativeMovingFlat == null || _nativeMovingFlat.width != src.width)
-            {
-                if (_nativeMovingFlat != null) _nativeMovingFlat.Release();
-                _nativeMovingFlat = new RenderTexture(src.width, src.width, 0, RenderTextureFormat.RFloat)
-                {
-                    dimension = TextureDimension.Tex2D, useMipMap = false,
-                    filterMode = FilterMode.Point, name = "WireMovingDepthConversionScratch"
-                };
-                if (!_nativeMovingFlat.Create())
-                {
-                    _nativeMovingFailed = true;
-                    ReleaseNativeMovingResources();
-                    return false;
-                }
-            }
-            if (_nativeMovingCopyMat == null)
-                _nativeMovingCopyMat = new Material(NativeCopyShader) { hideFlags = HideFlags.HideAndDontSave };
             RenderTexture dst = near ? _nativeMovingNear : _nativeMovingFar;
             int slice = cube * 6 + face;
             // The source draw and both conversion steps run in-order in the
@@ -563,34 +559,8 @@ namespace WiresShadows
             // and face was far more than changed.
             // Copy and convert only pixels actually changed. Empty/full-face
             // and non-direct fallbacks stay exactly as before.
-            bool partial = touched.width > 0 && touched.height > 0 &&
-                touched.x >= 0 && touched.y >= 0 &&
-                touched.xMax <= src.width && touched.yMax <= src.height &&
-                (touched.width < src.width || touched.height < src.height);
-            // A bundle with the direct pass (2) reads the drawn face from its cube array itself;
-            // otherwise the face is copied to a flat texture first, as before.
-            bool direct = _nativeMovingCopyMat.passCount > 2 && src.dimension == TextureDimension.CubeArray;
-            if (direct)
-            {
-                _frameCb.SetGlobalTexture(NativeMovingCubeId, src);
-                _frameCb.SetGlobalFloat(MovingFaceId, srcSlice % 6);
-                _frameCb.SetGlobalFloat(MovingCubeIndexId, srcSlice / 6);
-                _frameCb.SetGlobalFloat(MovingResId, src.width);
-            }
-            else if (partial)
-                _frameCb.CopyTexture(src, srcSlice, 0,
-                    touched.x, touched.y, touched.width, touched.height,
-                    _nativeMovingFlat, 0, 0, touched.x, touched.y);
-            else
-                _frameCb.CopyTexture(src, srcSlice, 0, _nativeMovingFlat, 0, 0);
-            _frameCb.SetRenderTarget(new RenderTargetIdentifier(dst, 0, CubemapFace.Unknown, slice));
-            if (!direct) _frameCb.SetGlobalTexture(NativeMovingSourceId, _nativeMovingFlat);
-            _frameCb.SetGlobalFloat(NativeInvRangeId, 1f / Mathf.Max(1f, Range(t)));
-            if (partial)
-                _frameCb.EnableScissorRect(new Rect(touched.x, touched.y, touched.width, touched.height));
-            _frameCb.DrawProcedural(Matrix4x4.identity, _nativeMovingCopyMat, direct ? 2 : 1, MeshTopology.Triangles, 3);
-            if (partial)
-                _frameCb.DisableScissorRect();
+            PublishFaceDepth(_frameCb, dst, slice, 1f / Mathf.Max(1f, Range(t)), src, srcSlice,
+                PartialFaceRegion(touched, src.width));
             return true;
         }
         private void InitNativeMovingSlot(Tracked t, int cube)
@@ -624,7 +594,6 @@ namespace WiresShadows
         private void AbortStage(Tracked t)
         {
             DropTierRender(t);
-            t.StagedNativeReady = false;
             if (!t.Staged)
                 return;
             if (!t.Center.Equals(t.CacheCenter))
@@ -667,26 +636,34 @@ namespace WiresShadows
             _active = false;
             LitRelease();
             Occlusion.Disable();
+            Instancing.Disable();
             SeenRelease();
             s_entryBuf?.Release(); s_entryBuf = null;
             TiledRelease();
             JobsShutdown();
             DestroyDrawCopies();
+            if (_casterMaterial != null) Destroy(_casterMaterial);
+            if (_combine != null) Destroy(_combine);
+            s_shadowFilters.Clear();
+            SubCounts.Clear();
+            s_movingIndex.Clear(true);
+            s_removedBounds.Clear();
 
             ReleaseAll();
             foreach (Tracked t in Lights)
                 Unsuppress(t);
             ReleaseNativeResources();
-            _nativeCopyCb?.Release();
+
             ReleaseNativeMovingResources();
             ReleaseTiers();
-            if (_movScratch != null) _movScratch.Release();
-            if (_movRipple != null) _movRipple.Release();
+
+
             if (_dynMaps != null) _dynMaps.Release();
 
             if (_farDynMaps != null) _farDynMaps.Release();
 
             _frameCb?.Release();
+            _faceCb?.Release();
             Stands.Clear();
             PendingStands.Clear();
             StandVisuals.Clear();
@@ -750,8 +727,8 @@ namespace WiresShadows
         // shader's depth pass), the Shadowmap format and the direct moving-shadow draws. Anything
         // failing at runtime gives the lights Valheim's shadows at the next reassignment.
         private bool CanKeepDepthMaps() =>
-            !_nativeMovingFailed && NativeCopyShader != null &&
-            CombineShader != null && CombineShader.passCount >= 4 && SupportsShadowmap();
+            !_nativeMovingFailed && SystemInfo.supports2DArrayTextures &&
+            CombineShader != null && CombineShader.passCount >= 3 && SupportsShadowmap() && SharedFacePass();
         private RenderTexture _movScratch; // moving shadows are drawn here, then converted
         private int _movRes;
 
@@ -838,7 +815,7 @@ namespace WiresShadows
             // The cached maps' pools: what's left of the memory budget after the moving maps and scratch.
             long r2 = (long)res * res;
             long other = (long)(_fitNearMoving + _fitFarMoving) * 6 * r2 * 2 + r2 * 2 * 24
-                + (SystemInfo.supportsGeometryShaders ? r2 * 4 * 6 * (ScratchCubes - 1) : 0); // the batch's extra scratch cubes (RFloat)
+                + r2 * 4 * 6 * (ScratchCubes - 1); // the batch's extra scratch cubes (RFloat)
             _heldFixed = other;
             _tiered = SetUpTiers(System.Math.Max(_fitBudget - other, 0L));
             if (!_tiered)
@@ -854,11 +831,11 @@ namespace WiresShadows
             ReleaseNativeMovingResources();
             if (_dynMaps != null) _dynMaps.Release();
             if (_farDynMaps != null) _farDynMaps.Release();
-            if (_movScratch != null) { _movScratch.Release(); Destroy(_movScratch); _movScratch = null; }
-            if (_movRipple != null) { _movRipple.Release(); _movRipple = null; }
+
+
             _dynMaps = CubeArray(16, 1, RenderTextureFormat.RGHalf, "WireDynShadowMaps");
             _farDynMaps = CubeArray(16, 1, RenderTextureFormat.RGHalf, "WireFarDynShadowMaps");
-            _movScratch = CubeArray(res, SystemInfo.supportsGeometryShaders ? ScratchCubes : 1, RenderTextureFormat.RFloat, "WireMovingScratch"); // room for a batch (Batching); full floats for the 2 mm bias
+            _movScratch = _tierFlatRG[0]; // shared distance array, final slice reserved for cached faces
             if (!_dynMaps.IsCreated() || !_farDynMaps.IsCreated() || !_movScratch.IsCreated())
             {
                 Plugin.Log.LogError("Couldn't create moving-shadow maps at " + res + " px.");

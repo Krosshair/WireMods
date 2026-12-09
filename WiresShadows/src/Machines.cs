@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using HarmonyLib;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -118,16 +118,26 @@ namespace WiresShadows
                 Center = b.center, Radius = b.extents.magnitude + 0.5f,
                 StillHash = Quantize(b.center, 100f) * 13 + 7
             };
-            Timing.Count(Timing.Part.MachineRegistered);
             Machines.Add(m);
             MachineByOwner[owner] = m;
             if (smelter != null) MachineBySmelter[smelter] = m;
-            foreach (Renderer r in m.Renderers) MachineHidden.Add(r);
+            foreach (Renderer r in m.Renderers)
+            {
+                MachineHidden.Add(r);
+                if (r is MeshRenderer mr) Instancing.RigidRegisterRenderer(mr);
+            }
             // Its cached maps were made with the parts in; take them out (redrawn, not searched again).
             Notify(ChangeKind.Machine, null, m.Center, owner);
             return m;
         }
 
+        internal static void RegisterRigidMachines()
+        {
+            foreach (Machine m in Machines)
+                if (m.Owner != null)
+                    foreach (Renderer r in m.Renderers)
+                        if (r is MeshRenderer mr) Instancing.RigidRegisterRenderer(mr);
+        }
         private static void CacheRestMachineGeometry(Machine m)
         {
             // SetAnimation(active=false) has already completed its settle
@@ -138,15 +148,7 @@ namespace WiresShadows
             {
                 Renderer renderer = m.Renderers[i];
                 if (renderer == null) { m.RestGeometry = null; return; }
-                if (!SubCounts.TryGetValue(renderer, out int subs))
-                {
-                    if (SubCounts.Count > 8192) SubCounts.Clear();
-                    subs = renderer is SkinnedMeshRenderer smr && smr.sharedMesh != null
-                        ? smr.sharedMesh.subMeshCount
-                        : renderer.GetComponent<MeshFilter>() is MeshFilter mf && mf.sharedMesh != null
-                            ? mf.sharedMesh.subMeshCount : 1;
-                    SubCounts[renderer] = subs;
-                }
+                int subs = CachedSubCount(renderer, true);
                 Bounds b = renderer.bounds;
                 geometry[i] = new Caster { R = renderer, B = b,
                     Radius = b.extents.magnitude, Subs = subs };
@@ -236,12 +238,10 @@ namespace WiresShadows
         private static readonly List<Pair> s_counting = new List<Pair>();
         private static readonly Stack<int> s_pairFree = new Stack<int>();
         private static int s_pairNext;
-        private static Machine[] s_casterMachine = new Machine[256];
+        private static readonly List<Group> s_machineGroups = new List<Group>();
         private static ComputeBuffer s_seenBuf;
         private static bool s_seenPending;
         private static readonly uint[] s_zero = new uint[1];
-        private static readonly int CountIndexId = Shader.PropertyToID("_WireCountIndex"),
-            CountSlotId = Shader.PropertyToID("_WireCountSlot");
 
         // the casters of the group just added belong to this machine
         private static void TagMachine(Machine m, int groupBefore)
@@ -249,8 +249,8 @@ namespace WiresShadows
             if (_groupCount <= groupBefore) return;
             Group g = Groups[_groupCount - 1];
             g.Owner = m.Owner;
-            if (s_casterMachine.Length < Casters.Count) System.Array.Resize(ref s_casterMachine, Mathf.NextPowerOfTwo(Casters.Count));
-            for (int k = g.Start; k < g.Start + g.Count; k++) s_casterMachine[k] = m;
+            g.Machine = m;
+            s_machineGroups.Add(g);
         }
 
         private static bool MachineHiddenFrom(Object owner, Tracked t)
@@ -275,34 +275,11 @@ namespace WiresShadows
         }
 
         // The shader's count index for caster k drawn for light t: 0 when not counting.
-        private static int CountIndex(int k, Tracked t)
+        private static int CountIndex(Machine m, Tracked t)
         {
-            Machine m = k < s_casterMachine.Length ? s_casterMachine[k] : null;
+
             if (m == null || !Pairs.TryGetValue(m, out var byLight) || !byLight.TryGetValue(t, out Pair p) || p.State != 0) return 0;
             return p.Index + 1;
-        }
-
-        // Around a light's moving-map draws: -1 when nothing is being counted, else the index set last.
-        private int CountBegin(Tracked t)
-        {
-            if (s_counting.Count == 0 || s_seenBuf == null) return -1;
-            _frameCb.SetRandomWriteTarget(1, s_seenBuf);
-            _frameCb.SetGlobalFloat(CountSlotId, t.Slot);
-            return 0;
-        }
-
-        private int CountFor(int k, Tracked t, int counted)
-        {
-            int ci = CountIndex(k, t);
-            if (ci != counted) _frameCb.SetGlobalFloat(CountIndexId, ci);
-            return ci;
-        }
-
-        private void CountEnd(int counted)
-        {
-            if (counted < 0) return;
-            if (counted != 0) _frameCb.SetGlobalFloat(CountIndexId, 0f);
-            _frameCb.ClearRandomWriteTargets();
         }
 
         private static void EnsureSeenBuffer()
@@ -339,6 +316,8 @@ namespace WiresShadows
             s_seenBuf?.Release(); s_seenBuf = null;
             s_seenPending = false;
             s_counting.Clear(); Pairs.Clear(); s_pairFree.Clear(); s_pairNext = 0;
+            foreach (Group group in s_machineGroups) group.Machine = null;
+            s_machineGroups.Clear();
         }
     }
 
@@ -365,7 +344,7 @@ namespace WiresShadows
         {
             if (__instance.m_open != null && __instance.m_open.activeSelf != __state)
             {
-                Timing.Count(Timing.Part.ContainerToggled);
+                Instancing.Changed(__instance);
                 ShadowCache.PieceChanged(__instance.transform.position, 0f, __instance);
             }
         }

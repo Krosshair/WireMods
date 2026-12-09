@@ -1,0 +1,540 @@
+// Picks which batched pieces draw this frame, on the GPU: Unity's LOD rule, the main camera's
+// view and what hid behind others on the last screen (screen only). Shadows get every piece in LOD
+// range: the sun sees what the camera doesn't.
+// Cull marks each piece; Compact then writes each batch's lists in its own fixed member order, so
+// pieces overlapping at the same depth always draw in the same order (no flicker between them).
+#pragma kernel Cull
+#pragma kernel CompactTiles
+#pragma kernel CompactPack
+#pragma kernel FaceCull
+#pragma kernel FaceTileCull
+#pragma kernel FaceTilePack
+#pragma kernel SunInit
+#pragma kernel SunRestore
+#pragma kernel SunTiles
+#pragma kernel SunPack
+
+// One per piece part. flags: 1 drawn on screen, 2 casts, 8 has a LOD group, 16 drawn into point lights'
+// cached maps from here, 32 its LOD group crossfades. pad0: its piece, for a light to leave out its own;
+// pad1: changes when the slot gets a new part (its crossfade starts over)
+struct Item
+{
+	float3 center; uint batch; // batch 0xFFFFFFFF: free slot
+	float3 extents; uint flags;
+	float3 lodPoint; uint lod; // first distance in _WireLodDist (low 16 bits), how many (high 16)
+	uint mask; uint pad0; uint gen; uint pad2; // mask: which LOD levels this part belongs to
+};
+
+// Where a batch's lists start in _WireList (screen, shadows), which draw commands count them,
+// where its members sit in _WireMembers and how many there are
+struct Batch { uint shown; uint shadow; uint argShown; uint argShadow; uint members; uint count; uint pad0; uint pad1; };
+
+StructuredBuffer<Item> _WireItems;
+StructuredBuffer<Batch> _WireBatches;
+StructuredBuffer<float> _WireLodDist;
+StructuredBuffer<uint> _WireMembers;
+RWStructuredBuffer<uint> _WireVis; // per piece: 1 on screen, 2 in the shadow list
+RWByteAddressBuffer _WireArgs; // the draw commands, 20 bytes each; written raw, some drivers misread structured indirect args
+RWStructuredBuffer<uint> _WireListRW;
+uint _WireItemCount;
+uint _WireMaxLod;
+float4 _WireEye;
+float4 _WirePlanes[6];
+
+// Unity's animated LOD crossfade (measured in Unity 6000.0.75): a change of one level (the last
+// level to culled too) fades both over LODGroup.crossFadeAnimationDuration, by scaled frame time; the
+// nearer level of the two gets +f, the farther -f, f being the nearer one's share (UnityApplyDitherCrossFade).
+// The first frame shows where it starts. Going back to the other level mid-fade turns it round where it
+// is; any other change, or a jump of more than one level, switches at once. Something new never fades.
+// Per part: x the level now (count: culled), y the other level while fading (else 0xFFFFFFFF), z f, w pad1.
+RWStructuredBuffer<uint4> _WireFadeState;
+RWStructuredBuffer<float> _WireFadeRW; // what the piece shader dithers by: +-f, 0 not fading
+float _WireFadeStep; // scaled time since the last cull over the crossfade's length
+#define NOFADE 0xFFFFFFFF
+
+// Occlusion culling, here and now: the depth pyramid Occlusion built of the last screen it drew, and
+// the camera it was drawn with. The batches are drawn from here, so they take the answer the same
+// frame, the area widened by how far the camera actually is from where it was then.
+#include "WireHiZ.hlsl"
+float4x4 _WireHiZVP;
+float4 _WireHiZCam; // P[0][0], P[1][1], the camera's distance from where the pyramid was drawn (m), 1: use it
+
+
+[numthreads(64, 1, 1)]
+void Cull(uint id : SV_DispatchThreadID)
+{
+	if (id >= _WireItemCount) return;
+	Item it = _WireItems[id];
+	uint v = 0;
+	float fade = 0;
+	if (it.batch == 0xFFFFFFFF) { _WireVis[id] = 0; _WireFadeRW[id] = 0; return; }
+
+	if (it.flags & 8)
+	{
+		uint first = it.lod & 0xFFFF, count = it.lod >> 16;
+		float d = distance(_WireEye.xyz, it.lodPoint);
+		uint band = 0;
+		while (band < count && d >= _WireLodDist[first + band]) band++;
+		if (band < count) band = max(band, _WireMaxLod);
+		bool shows;
+		if (it.flags & 32)
+		{
+			uint4 s = _WireFadeState[id];
+			float f = asfloat(s.z);
+			bool moved = false;
+			if (s.w != it.gen) { s = uint4(band, NOFADE, 0, it.gen); f = 0; }
+			else if (band != s.x)
+			{
+				if (s.y != NOFADE && band == s.y) { s.y = s.x; s.x = band; moved = true; } // turned round, goes on from here
+				else if (s.y == NOFADE && (band == s.x + 1 || band + 1 == s.x)) { s.y = s.x; s.x = band; f = band < s.y ? 0 : 1; }
+				else { s.x = band; s.y = NOFADE; }
+			}
+			else moved = s.y != NOFADE;
+			if (moved)
+			{
+				bool nearer = s.x < s.y;
+				f += nearer ? _WireFadeStep : -_WireFadeStep;
+				if (nearer ? f >= 1 : f <= 0) s.y = NOFADE;
+			}
+			s.z = asuint(f);
+			_WireFadeState[id] = s;
+			bool inNow = s.x < count && (it.mask & (1u << s.x)) != 0;
+			bool inOther = s.y != NOFADE && s.y < count && (it.mask & (1u << s.y)) != 0;
+			shows = inNow || inOther;
+			if (s.y != NOFADE && inNow != inOther)
+			{
+				bool nearerPart = (inNow ? s.x : s.y) < (inNow ? s.y : s.x);
+				fade = clamp(f, 0.001, 0.999) * (nearerPart ? 1 : -1);
+			}
+		}
+		else shows = band < count && (it.mask & (1u << band)) != 0;
+		if (!shows) { _WireVis[id] = 0; _WireFadeRW[id] = 0; return; }
+	}
+	_WireFadeRW[id] = fade;
+
+	if (it.flags & 2) v |= 2;
+	if ((it.flags & 5) == 1)
+	{
+		bool inside = true;
+		[unroll] for (int p = 0; p < 6; p++)
+		{
+			float4 pl = _WirePlanes[p];
+			if (dot(pl.xyz, it.center) + pl.w < -dot(it.extents, abs(pl.xyz))) inside = false;
+		}
+		if (inside && (it.flags & 64) == 0 && _WireHiZCam.w > 0.5 &&
+			HiZAnswer(it.center - it.extents, it.center + it.extents, _WireHiZVP, _WireHiZCam.xy, _WireHiZCam.z) == 1)
+			inside = false;
+		if (inside) v |= 1;
+	}
+	_WireVis[id] = v;
+}
+
+groupshared uint gsPrefix[128];
+
+// Stable inclusive prefix. Alternate shared banks instead of synchronizing
+// once for the read and again for the write. Counts per 256-member tile
+// fit in 16 bits, so screen and shadow scans share one integer.
+uint WirePrefix64(uint t, uint value)
+{
+    gsPrefix[t] = value;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint o = 1, bank = 0; o < 64; o <<= 1, bank ^= 64)
+    {
+        uint next = gsPrefix[bank + t];
+        if (t >= o) next += gsPrefix[bank + t - o];
+        gsPrefix[(bank ^ 64) + t] = next;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    return gsPrefix[t]; // six stages end in bank zero
+}
+// One independent 256-member tile per workgroup, including the final
+// partial or empty tile. The two lists retain the original member order.
+StructuredBuffer<uint4> _WireCompactTiles; // batch id, tile, first job, number of jobs
+RWStructuredBuffer<uint> _WireCompactCounts;
+RWStructuredBuffer<uint> _WireCompactTemp;
+uint _WireCompactJobCount, _WireCompactJobWidth;
+groupshared uint gsPackShown, gsPackShadow, gsPackCount;
+
+[numthreads(64, 1, 1)]
+void CompactTiles(uint3 g : SV_GroupID, uint t : SV_GroupIndex)
+{
+    uint id = g.x + g.y * _WireCompactJobWidth;
+    if (id >= _WireCompactJobCount) return;
+    uint4 job = _WireCompactTiles[id];
+    Batch b = _WireBatches[job.x];
+    uint start = job.y * 256;
+    uint slots[4], vis[4], shown = 0, shadow = 0;
+    [unroll] for (uint j = 0; j < 4; j++)
+    {
+        uint at = start + t * 4 + j;
+        slots[j] = 0; vis[j] = 0;
+        if (at < b.count && b.argShown != 0xffffffff)
+        {
+            slots[j] = _WireMembers[b.members + at];
+            vis[j] = _WireVis[slots[j]];
+            shown += vis[j] & 1;
+            shadow += (vis[j] >> 1) & 1;
+        }
+    }
+    uint prefix = WirePrefix64(t, shown | (shadow << 16));
+    uint a = b.shown + start + (prefix & 65535) - shown;
+    uint c = b.shadow + start + (prefix >> 16) - shadow;
+    if (job.w == 1)
+    {
+        // With one tile the prefix is already the final offset. No
+        // scratch round trip, second dispatch, or second implementation.
+        [unroll] for (uint k = 0; k < 4; k++)
+        {
+            if (vis[k] & 1) _WireListRW[a++] = slots[k];
+            if (vis[k] & 2) _WireListRW[c++] = slots[k];
+        }
+        if (t == 0 && b.argShown != 0xffffffff)
+        {
+            uint total = gsPrefix[63];
+            _WireArgs.Store(b.argShown * 20 + 4, total & 65535);
+            if (b.argShadow != 0xffffffff)
+                _WireArgs.Store(b.argShadow * 20 + 4, total >> 16);
+        }
+    }
+    else
+    {
+        [unroll] for (uint k = 0; k < 4; k++)
+        {
+            if (vis[k] & 1) _WireCompactTemp[a++] = slots[k];
+            if (vis[k] & 2) _WireCompactTemp[c++] = slots[k];
+        }
+        if (t == 0) _WireCompactCounts[id] = gsPrefix[63];
+    }
+}
+[numthreads(64, 1, 1)]
+void CompactPack(uint3 g : SV_GroupID, uint t : SV_GroupIndex)
+{
+    uint id = g.x + g.y * _WireCompactJobWidth;
+    if (id >= _WireCompactJobCount) return;
+    uint4 job = _WireCompactTiles[id];
+    Batch b = _WireBatches[job.x];
+    if (b.argShown == 0xffffffff) return;
+    if (t == 0)
+    {
+        uint shown = 0, shadow = 0;
+        for (uint k = job.z; k < id; k++)
+        {
+            uint packed = _WireCompactCounts[k];
+            shown += packed & 65535;
+            shadow += packed >> 16;
+        }
+        gsPackShown = shown; gsPackShadow = shadow;
+        gsPackCount = _WireCompactCounts[id];
+        if (job.y + 1 == job.w)
+        {
+            _WireArgs.Store(b.argShown * 20 + 4, shown + (gsPackCount & 65535));
+            if (b.argShadow != 0xffffffff)
+                _WireArgs.Store(b.argShadow * 20 + 4, shadow + (gsPackCount >> 16));
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint start = job.y * 256;
+    for (uint k = t; k < (gsPackCount & 65535); k += 64)
+        _WireListRW[b.shown + gsPackShown + k] = _WireCompactTemp[b.shown + start + k];
+    for (uint k = t; k < (gsPackCount >> 16); k += 64)
+        _WireListRW[b.shadow + gsPackShadow + k] = _WireCompactTemp[b.shadow + start + k];
+}
+// ---- A point light's cube face (ShadowCache's cached maps) ----
+// The batches near the light, one group each: their pieces that reach this face, the same test
+// the face's other casters get (within range of the light, FacesFor), and not the light's own
+// piece. Each listed batch gets a draw command of its own in _WireFaceArgs.
+StructuredBuffer<uint> _WireFaceIds;
+ByteAddressBuffer _WireArgsIn;
+RWByteAddressBuffer _WireFaceArgs;
+RWStructuredBuffer<uint> _WireFaceListRW;
+float4 _WireLight; // centre, range
+uint _WireFaceBit;
+uint _WireSkip; // the light's own piece, or 0
+
+bool WireReaches(Item it)
+{
+	if ((it.flags & 16) == 0 || it.pad0 == _WireSkip) return false;
+	float3 d = it.center - _WireLight.xyz;
+	float3 out3 = max(abs(d) - it.extents, 0); // Bounds.SqrDistance
+	if (dot(out3, out3) > _WireLight.w * _WireLight.w) return false;
+	// ShadowCache.FacesFor
+	float radius = length(it.extents);
+	float3 a = abs(d);
+	float xo = max(a.y, a.z), yo = max(a.z, a.x), zo = max(a.x, a.y);
+	float margin = radius * 1.4143;
+	uint faces = 0;
+	if (d.x + radius > 0 && d.x + margin >= xo) faces |= 1;
+	if (d.x - radius < 0 && -d.x + margin >= xo) faces |= 2;
+	if (d.y + radius > 0 && d.y + margin >= yo) faces |= 4;
+	if (d.y - radius < 0 && -d.y + margin >= yo) faces |= 8;
+	if (d.z + radius > 0 && d.z + margin >= zo) faces |= 16;
+	if (d.z - radius < 0 && -d.z + margin >= zo) faces |= 32;
+	return (faces & _WireFaceBit) != 0;
+}
+
+[numthreads(64, 1, 1)]
+void FaceCull(uint3 g : SV_GroupID, uint t : SV_GroupIndex)
+{
+	uint id = _WireFaceIds[g.x];
+	Batch b = _WireBatches[id];
+	uint n = 0; uint stride = b.count > 64 ? 4 : 1;
+	if (b.argShown != 0xFFFFFFFF)
+	{
+		for (uint at = 0; at < b.count; at += stride * 64)
+		{
+			uint slots[4], vs[4]; uint count=0;
+            for(uint j=0;j<stride;j++){
+                uint i=at+t*stride+j;
+                slots[j]=i<b.count?_WireMembers[b.members+i]:0;
+                vs[j]=i<b.count && WireReaches(_WireItems[slots[j]])?1:0;
+                count+=vs[j];
+            }
+            uint prefix = WirePrefix64(t, count);
+            uint total = gsPrefix[63];
+            uint dst = n + prefix - count;
+            for(uint j=0;j<stride;j++)
+                if(vs[j]) _WireFaceListRW[b.shown+dst++]=slots[j];
+			n += total;
+			GroupMemoryBarrierWithGroupSync();
+		}
+	}
+	if (t == 0)
+	{
+		uint4 c = _WireArgsIn.Load4((b.argShown != 0xFFFFFFFF ? b.argShown : 0) * 20); // index count, instances, start index, base vertex
+		uint o = g.x * 20;
+		_WireFaceArgs.Store(o, b.argShown != 0xFFFFFFFF ? c.x : 0);
+		_WireFaceArgs.Store(o + 4, n);
+		_WireFaceArgs.Store(o + 8, c.z);
+		_WireFaceArgs.Store(o + 12, c.w);
+		_WireFaceArgs.Store(o + 16, b.shown);
+	}
+}
+
+// Large material batches previously assigned every member to one thread
+// group. Independent 256-member tiles now run concurrently. Two passes
+// preserve the old member order, exact selection and indirect arguments.
+StructuredBuffer<uint4> _WireFaceTiles; // draw index, tile index, first job, number of jobs
+RWStructuredBuffer<uint> _WireFaceTileCounts;
+RWStructuredBuffer<uint> _WireFaceTemp;
+groupshared uint gsFaceOffset;
+groupshared uint gsFaceCount;
+
+[numthreads(64, 1, 1)]
+void FaceTileCull(uint3 g : SV_GroupID, uint t : SV_GroupIndex)
+{
+    uint4 job = _WireFaceTiles[g.x];
+    Batch b = _WireBatches[_WireFaceIds[job.x]];
+    uint start = job.y * 256;
+    uint slots[4], keep[4], count = 0;
+    [unroll] for (uint j = 0; j < 4; j++)
+    {
+        uint at = start + t * 4 + j;
+        slots[j] = 0; keep[j] = 0;
+        if (b.argShown != 0xFFFFFFFF && at < b.count)
+        {
+            slots[j] = _WireMembers[b.members + at];
+            keep[j] = WireReaches(_WireItems[slots[j]]) ? 1 : 0;
+            count += keep[j];
+        }
+    }
+    uint prefix = WirePrefix64(t, count);
+    uint dst = b.shown + start + prefix - count;
+    if (job.w == 1)
+    {
+        [unroll] for (uint k = 0; k < 4; k++)
+            if (keep[k]) _WireFaceListRW[dst++] = slots[k];
+        if (t == 0)
+        {
+            uint4 c = _WireArgsIn.Load4((b.argShown != 0xFFFFFFFF ? b.argShown : 0) * 20);
+            uint o = job.x * 20;
+            _WireFaceArgs.Store(o, b.argShown != 0xFFFFFFFF ? c.x : 0);
+            _WireFaceArgs.Store(o + 4, gsPrefix[63]);
+            _WireFaceArgs.Store(o + 8, c.z);
+            _WireFaceArgs.Store(o + 12, c.w);
+            _WireFaceArgs.Store(o + 16, b.shown);
+        }
+    }
+    else
+    {
+        [unroll] for (uint k = 0; k < 4; k++)
+            if (keep[k]) _WireFaceTemp[dst++] = slots[k];
+        if (t == 0) _WireFaceTileCounts[g.x] = gsPrefix[63];
+    }
+}
+[numthreads(64, 1, 1)]
+void FaceTilePack(uint3 g : SV_GroupID, uint t : SV_GroupIndex)
+{
+    uint4 job = _WireFaceTiles[g.x];
+    Batch b = _WireBatches[_WireFaceIds[job.x]];
+    if (t == 0)
+    {
+        uint offset = 0;
+        for (uint i = job.z; i < g.x; i++) offset += _WireFaceTileCounts[i];
+        gsFaceOffset = offset;
+        gsFaceCount = _WireFaceTileCounts[g.x];
+        if (job.y + 1 == job.w)
+        {
+            uint4 c = _WireArgsIn.Load4((b.argShown != 0xFFFFFFFF ? b.argShown : 0) * 20);
+            uint o = job.x * 20;
+            _WireFaceArgs.Store(o, b.argShown != 0xFFFFFFFF ? c.x : 0);
+            _WireFaceArgs.Store(o + 4, offset + gsFaceCount);
+            _WireFaceArgs.Store(o + 8, c.z);
+            _WireFaceArgs.Store(o + 12, c.w);
+            _WireFaceArgs.Store(o + 16, b.shown);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    for (uint k = t; k < gsFaceCount; k += 64)
+        _WireFaceListRW[b.shown + gsFaceOffset + k] = _WireFaceTemp[b.shown + job.y * 256 + k];
+}
+// Preserve the original screen and all-shadow lists. A separate indirect
+// buffer is selected only for directional rendering; restore it afterwards
+// for any other light. Original batch geometry, order, LODs and fades remain.
+StructuredBuffer<uint> _WireSunSource;
+StructuredBuffer<uint> _WireSunCapture;
+RWByteAddressBuffer _WireSunArgs;
+RWStructuredBuffer<uint> _WireSunList;
+RWStructuredBuffer<uint> _WireSunTemp;
+RWStructuredBuffer<uint> _WireSunCounts;
+groupshared float4 SunRow0,SunRow1;
+groupshared uint SunValid,SunTotal,SunPrior;
+groupshared float SunMargin; // negative: no view cut
+// The main camera's view, stretched toward the sun (Instancing.Sun SunView): a box outside any of
+// these casts nothing onto anything on screen.
+float4 _WireSunPlanes[18];
+uint _WireSunPlaneCount;
+float _WireSunMarginTexels; // how far around a pixel the sun's shadow map is read, in its texels
+
+float4 SunRow(uint i)
+{
+    return asfloat(uint4(_WireSunCapture[i],_WireSunCapture[i+1],_WireSunCapture[i+2],_WireSunCapture[i+3]));
+}
+bool SunOff(Item it)
+{
+    // Same orthographic XY AABB test as WireOffCascade. A conservative
+    // floating-point allowance keeps borderline cases for the original VS
+    // to decide. It never removes any additional caster.
+    float2 c=float2(dot(SunRow0.xyz,it.center)+SunRow0.w,dot(SunRow1.xyz,it.center)+SunRow1.w);
+    float2 e=float2(dot(abs(SunRow0.xyz),it.extents),dot(abs(SunRow1.xyz),it.extents));
+    float3 mag=abs(it.center)+abs(it.extents);
+    float2 err=(float2(dot(abs(SunRow0.xyz),mag)+abs(SunRow0.w),
+                       dot(abs(SunRow1.xyz),mag)+abs(SunRow1.w))+1)*0.000003814697265625;
+    return all(isfinite(c))&&all(isfinite(e))&&all(isfinite(err))&&any(abs(c)-e>1+err);
+}
+bool SunUnseen(Item it)
+{
+    if(SunMargin<0)return false;
+    float3 mag=abs(it.center)+abs(it.extents);
+    for(uint p=0;p<_WireSunPlaneCount;p++)
+    {
+        float4 pl=_WireSunPlanes[p];
+        float err=(dot(abs(pl.xyz),mag)+abs(pl.w)+1)*0.000003814697265625;
+        if(dot(pl.xyz,it.center)+pl.w+dot(abs(pl.xyz),it.extents)+SunMargin+err<0)return true;
+    }
+    return false;
+}
+[numthreads(64,1,1)]
+void SunInit(uint3 g:SV_GroupID,uint t:SV_GroupIndex)
+{
+    uint id=g.x+g.y*_WireCompactJobWidth;
+    if(id>=_WireCompactJobCount)return;
+    uint4 job=_WireCompactTiles[id];
+    Batch b=_WireBatches[job.x];
+    if(b.argShadow==0xffffffff)return;
+    uint addr=b.argShadow*20;
+    uint4 a=_WireArgsIn.Load4(addr);
+    uint n=a.y;
+    uint start=job.y*256+t*4;
+    [unroll] for(uint j=0;j<4;j++)
+    {
+        uint at=start+j;
+        if(at<n)_WireSunList[b.shadow+at]=_WireSunSource[b.shadow+at];
+    }
+    if(t==0&&job.y==0)
+    {
+        _WireSunArgs.Store4(addr,a);
+        _WireSunArgs.Store(addr+16,_WireArgsIn.Load(addr+16));
+    }
+}
+// The unused screen span of this shadow-only duplicate holds filtered
+// entries. Its full shadow span is never overwritten by a cascade.
+// Only the two dynamic argument fields need restoring after a pass.
+uint _WireSunBatchCount;
+[numthreads(64,1,1)]
+void SunRestore(uint id:SV_DispatchThreadID)
+{
+    if(id>=_WireSunBatchCount)return;
+    Batch b=_WireBatches[id];
+    if(b.argShadow==0xffffffff)return;
+    uint addr=b.argShadow*20;
+    _WireSunArgs.Store(addr+4,_WireArgsIn.Load(addr+4));
+    _WireSunArgs.Store(addr+16,_WireArgsIn.Load(addr+16));
+}
+[numthreads(64,1,1)]
+void SunTiles(uint3 g:SV_GroupID,uint t:SV_GroupIndex)
+{
+    uint id=g.x+g.y*_WireCompactJobWidth;
+    if(id>=_WireCompactJobCount)return;
+    uint4 job=_WireCompactTiles[id];
+    Batch b=_WireBatches[job.x];
+    if(b.argShadow==0xffffffff)return;
+    if(t==0)
+    {
+        SunRow0=SunRow(1);SunRow1=SunRow(5);
+        float4 r3=SunRow(13);
+        SunValid=_WireSunCapture[0]==1 && all(r3==float4(0,0,0,1))
+            && all(isfinite(SunRow0))&&all(isfinite(SunRow1))
+            && dot(SunRow0.xyz,SunRow0.xyz)>0 && dot(SunRow1.xyz,SunRow1.xyz)>0;
+        SunTotal=_WireArgsIn.Load(b.argShadow*20+4);
+        // clip units per shadow texel over clip units per metre; twice that, in case the
+        // capture saw the whole atlas as its viewport
+        float2 clip=asfloat(uint2(_WireSunCapture[17],_WireSunCapture[18]));
+        SunMargin=-1;
+        if(SunValid!=0 && all(isfinite(clip)) && all(clip>0))
+            SunMargin=2*_WireSunMarginTexels*max(clip.x/length(SunRow0.xyz),clip.y/length(SunRow1.xyz));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint slots[4],keep[4],n=0;
+    uint start=job.y*256;
+    [unroll] for(uint j=0;j<4;j++)
+    {
+        uint at=start+t*4+j;
+        slots[j]=0;keep[j]=0;
+        if(at<SunTotal)
+        {
+            slots[j]=_WireSunSource[b.shadow+at];
+            keep[j]=SunValid==0||!(SunOff(_WireItems[slots[j]])||SunUnseen(_WireItems[slots[j]]))?1:0;
+            n+=keep[j];
+        }
+    }
+    uint prefix=WirePrefix64(t,n);
+    uint dst=b.shown+start+prefix-n;
+    if(job.w==1)
+    {
+        [unroll] for(uint k=0;k<4;k++)if(keep[k])_WireSunList[dst++]=slots[k];
+        if(t==0){_WireSunArgs.Store(b.argShadow*20+4,gsPrefix[63]);_WireSunArgs.Store(b.argShadow*20+16,b.shown);}
+    }
+    else
+    {
+        [unroll] for(uint k=0;k<4;k++)if(keep[k])_WireSunTemp[dst++]=slots[k];
+        if(t==0)_WireSunCounts[id]=gsPrefix[63];
+    }
+}
+[numthreads(64,1,1)]
+void SunPack(uint3 g:SV_GroupID,uint t:SV_GroupIndex)
+{
+    uint id=g.x+g.y*_WireCompactJobWidth;
+    if(id>=_WireCompactJobCount)return;
+    uint4 job=_WireCompactTiles[id];Batch b=_WireBatches[job.x];
+    if(b.argShadow==0xffffffff)return;
+    if(t==0)
+    {
+        uint before=0;
+        for(uint k=job.z;k<id;k++)before+=_WireSunCounts[k];
+        SunPrior=before;SunTotal=_WireSunCounts[id];
+        if(job.y+1==job.w){_WireSunArgs.Store(b.argShadow*20+4,before+SunTotal);_WireSunArgs.Store(b.argShadow*20+16,b.shown);}
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint start=job.y*256;
+    for(uint k=t;k<SunTotal;k+=64)_WireSunList[b.shown+SunPrior+k]=_WireSunTemp[b.shown+start+k];
+}

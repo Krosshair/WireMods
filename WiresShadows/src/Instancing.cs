@@ -1,0 +1,2603 @@
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using HarmonyLib;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace WiresShadows
+{
+    // Batched pieces: build pieces are drawn many at a time, picked on the GPU, instead of Unity
+    // culling, sorting and drawing every piece on its own.
+    // - The mod's own copy of Valheim's piece shader (Hidden/WirePiece) reads each piece's position
+    //   from a buffer. It's Valheim's compiled shader written out op for op, so every piece keeps its
+    //   exact look, its colour variation included (worked out from that piece's own position).
+    // - A compute pass picks the pieces each frame: Unity's LOD rule and crossfade, the camera's view
+    //   and occlusion culling. It runs only when the camera or a piece changed, a new depth pyramid came, or while a crossfade
+    //   lasts. Nothing is sent per piece.
+    // - Piece models are copied once (read back from the graphics card, most aren't readable on the
+    //   CPU) into one shared model per vertex layout. That lets one draw call cover every model that
+    //   uses a material: a command per model part, each command's startInstance is where its piece
+    //   list starts. A piece whose models are still being copied draws the usual way until then.
+    // - One group per material and renderer settings: a screen draw (the pieces in view) and a
+    //   shadow draw (every piece in LOD range: the sun sees what the camera doesn't).
+    // - The originals stay where they are and only stop being drawn on screen (forceRenderingOff).
+    //   The mod's own point-light maps still draw them directly.
+    // - Valheim's rain and snow mask camera and its reflection probe see the originals: they are
+    //   switched back on for those renders only.
+    // Left as they are: anything that moves or swaps parts we aren't told about, pieces with a
+    // property block (highlighted, snowy, Ashlands damage), two-sided shadow casters.
+    internal static partial class Instancing
+    {
+        internal static Shader PieceShader, RockShader, VegShader;
+        internal static ComputeShader CullCompute;
+
+        private static bool Wanted =>
+            Plugin.BatchPieces != null && (Plugin.UseShader.Value || BenchVanilla) &&
+            PieceShader != null && PieceShader.isSupported && CullCompute != null && SystemInfo.supportsComputeShaders;
+
+        private static bool s_active;
+        private static int s_gen; // bumped on Disable: copies still in flight from before are dropped
+        private static Camera s_cam;
+        private static float s_fov = -1f, s_bias = -1f;
+        private static int s_maxLod;
+
+        // ---- What the GPU gets ----
+        // One piece part: its matrices, read by the piece shader. Unity's mirrored-piece sign rides in
+        // the last element (world-to-object's unused corner), as the shader expects.
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GpuInst { public Matrix4x4 O2W, W2O; }
+
+        // What the cull pass needs to know about it. Flags: 1 on screen, 2 casts, 8 LOD, 16 cached maps, 32 crossfades (4 unused).
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GpuItem
+        {
+            public Vector3 Center; public uint Batch;
+            public Vector3 Extents; public uint Flags;
+            public Vector3 LodPoint; public uint Lod;
+            public uint Mask, Pad0, Gen, Pad2; // Gen: new for each part a slot gets (its crossfade starts over)
+        }
+
+        // Where a batch's two lists start and which draw commands count them.
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GpuBatch { public uint Shown, Shadow, ArgShown, ArgShadow, Members, Count, Pad0, Pad1; }
+
+        private const uint Free = 0xFFFFFFFF;
+        private const int InstStride = 128, ItemStride = 64, BatchStride = 32;
+
+        private static GpuInst[] s_inst = new GpuInst[256];
+        private static Vector4[] s_uvOffsets = new Vector4[256];
+        private static GraphicsBuffer s_uvBuf;
+        private static readonly DirtySlots s_uvDirty = new DirtySlots();
+        private static readonly int UvId = Shader.PropertyToID("_UVOffset"), UvBufId = Shader.PropertyToID("_WireUVOffsets");
+        private static GpuItem[] s_items = new GpuItem[256];
+        private static GraphicsBuffer.IndirectDrawIndexedArgs[] s_args = new GraphicsBuffer.IndirectDrawIndexedArgs[64];
+        private static int s_argCount;
+        private static GpuBatch[] s_batchData = new GpuBatch[32];
+        private static readonly List<float> s_lodDist = new List<float>();
+        private static int s_slots, s_liveEnd; // high water for storage; final live slot + 1 for culling
+        private static readonly Stack<int> s_freeSlots = new Stack<int>();
+        private sealed class DirtySlots
+        {
+            private readonly List<int> slots = new List<int>();
+            private bool[] marked = new bool[256];
+            private bool ordered = true;
+            internal int Count => slots.Count;
+            internal void Add(int slot)
+            {
+                if (slot >= marked.Length) System.Array.Resize(ref marked, Mathf.NextPowerOfTwo(slot + 1));
+                if (marked[slot]) return;
+                if (slots.Count != 0 && slot < slots[slots.Count - 1]) ordered = false;
+                marked[slot] = true;
+                slots.Add(slot);
+            }
+            internal void Clear()
+            {
+                foreach (int slot in slots) marked[slot] = false;
+                slots.Clear(); ordered = true;
+            }
+            internal void Send<T>(GraphicsBuffer buffer, T[] data) where T : struct
+            {
+                if (slots.Count == 0) return;
+                if (!ordered)
+                {
+                    if (slots.Count >= 128 && SendDense(buffer, data)) { Clear(); return; }
+                    slots.Sort();
+                }
+                int start = slots[0], end = start;
+                int gap = 8192 / buffer.stride;
+                int lastSlot=slots[slots.Count-1];
+                // If even all missing slots together fit the merge gap,
+                // no individual gap can split the upload.
+                if(lastSlot-start+1-slots.Count<=gap)
+                {
+                    buffer.SetData(data,start,start,lastSlot-start+1);
+                    Clear();return;
+                }
+                for (int i = 1; i < slots.Count; i++)
+                {
+                    int slot = slots[i];
+                    // Measured DX11 upload crossover: merging an 8 KiB gap was
+                    // faster than two native calls for both 64- and 128-byte items.
+                    if (slot - end - 1 <= gap) { end = slot; continue; }
+                    buffer.SetData(data, start, start, end - start + 1);
+                    start = end = slot;
+                }
+                buffer.SetData(data, start, start, end - start + 1);
+                Clear();
+            }
+            // Dense, unordered touches (streaming/removal) already have an
+            // exact membership bitmap. Walk its occupied interval rather
+            // than sorting the same slot IDs again. Sparse touches still sort.
+            private bool SendDense<T>(GraphicsBuffer buffer,T[] data) where T:struct
+            {
+                int first=int.MaxValue,last=-1;
+                int limit=(int)System.Math.Min(int.MaxValue,(long)slots.Count*4);
+                foreach(int slot in slots)
+                {
+                    if(slot<first)first=slot;if(slot>last)last=slot;
+                    if(last-first>=limit)return false;
+                }
+                int gap=8192/buffer.stride;
+                if(last-first+1-slots.Count<=gap)
+                {
+                    buffer.SetData(data,first,first,last-first+1);
+                    return true;
+                }
+                int start=first,end=first;
+                for(int slot=first+1;slot<=last;slot++)
+                {
+                    if(!marked[slot])continue;
+                    if(slot-end-1<=gap){end=slot;continue;}
+                    buffer.SetData(data,start,start,end-start+1);
+                    start=end=slot;
+                }
+                buffer.SetData(data,start,start,end-start+1);
+                return true;
+            }
+        }
+        private static readonly DirtySlots s_matrixDirty = new DirtySlots(), s_itemDirty = new DirtySlots();
+        private static bool s_layout, s_lodSend, s_cull = true;
+        private static int s_listSize, s_shownListSize;
+        private static uint[] s_members = new uint[256]; // each batch's pieces in a fixed order, batch after batch
+        private static int s_memberCount;
+        private static readonly List<Batch> s_dirty = new List<Batch>(); // batches whose members changed, nothing else
+        private static readonly BatchUploadRanges s_memberUploads = new BatchUploadRanges(), s_batchUploads = new BatchUploadRanges();
+
+        private static GraphicsBuffer s_instBuf, s_itemBuf, s_argsBuf, s_batchBuf, s_listBuf, s_lodBuf, s_visBuf, s_memberBuf;
+        // LOD crossfades (WirePieceCull): each part's state and what the piece shader dithers by. Unity
+        // moves a fade on every frame for LODGroup.crossFadeAnimationDuration after it starts, and one can
+        // only start when the camera or the pieces changed: the cull runs every frame for that long after.
+        private static GraphicsBuffer s_fadeStateBuf, s_fadeBuf;
+        private static int s_fadeParts; // parts whose LOD group crossfades
+        private static bool s_fadeOpen;
+        private static float s_changeTime, s_lastCullTime = -1f;
+        private static readonly int FadeStateId = Shader.PropertyToID("_WireFadeState"), FadeRwId = Shader.PropertyToID("_WireFadeRW"),
+            FadeId = Shader.PropertyToID("_WireFade"), FadeStepId = Shader.PropertyToID("_WireFadeStep");
+        private static int s_kCull = -1, s_kCompact;
+        private static readonly Plane[] s_planes = new Plane[6];
+        private static readonly Vector4[] s_planeVec = new Vector4[6];
+        private static Matrix4x4 s_lastView, s_lastProj;
+        private static readonly int HiZId = Shader.PropertyToID("_HiZ"), HiZVpId = Shader.PropertyToID("_WireHiZVP"), HiZCamId = Shader.PropertyToID("_WireHiZCam"),
+            ZbId = Shader.PropertyToID("_ZB"), HiZInfoId = Shader.PropertyToID("_HiZInfo"), ReversedId = Shader.PropertyToID("_Reversed");
+        private static int s_hizFrame; // the pyramid the last cull tested against, 0: none
+
+        private static readonly int InstId = Shader.PropertyToID("_WireInst");
+        private static readonly int ListId = Shader.PropertyToID("_WireList");
+        private static readonly int ListRwId = Shader.PropertyToID("_WireListRW");
+        private static readonly int ItemsId = Shader.PropertyToID("_WireItems");
+        private static readonly int BatchesId = Shader.PropertyToID("_WireBatches");
+        private static readonly int LodDistId = Shader.PropertyToID("_WireLodDist");
+        private static readonly int ArgsId = Shader.PropertyToID("_WireArgs");
+        private static readonly int ItemCountId = Shader.PropertyToID("_WireItemCount");
+        private static readonly int VisId = Shader.PropertyToID("_WireVis");
+        private static readonly int MembersId = Shader.PropertyToID("_WireMembers");
+        private static readonly int MaxLodId = Shader.PropertyToID("_WireMaxLod");
+        private static readonly int EyeId = Shader.PropertyToID("_WireEye");
+        private static readonly int PlanesId = Shader.PropertyToID("_WirePlanes");
+
+        // ---- Shared models ----
+        // Every piece model with one vertex layout, one after another. CPU copy kept so it can grow.
+        private sealed class Pool
+        {
+            internal int Id;
+            internal VertexAttributeDescriptor[] Attrs;
+            internal IndexFormat Fmt;
+            internal Mesh M;
+            internal int Stride;
+            internal int[] To, Lengths; // where each attribute goes and its byte width
+            internal int AttributeBytes;
+            internal byte[] Vb = new byte[0], Ib = new byte[0];
+            internal int VbLen, IbLen, Verts, Indices;
+            internal int CapV, CapI, SentV, SentI;
+            internal bool UploadQueued;
+            internal readonly Dictionary<ulong, List<Spot>> Geometry = new Dictionary<ulong, List<Spot>>();
+            internal readonly List<Spot> Tail = new List<Spot>();
+            internal readonly Dictionary<(int, int), List<Spot>> Holes = new Dictionary<(int, int), List<Spot>>();
+            internal readonly BatchUploadRanges ReusedV = new BatchUploadRanges(), ReusedI = new BatchUploadRanges();
+            internal bool Reused;
+        }
+
+        // One model's place in its pool. Waiting: being read back, these pieces wait for it.
+        private sealed class Spot
+        {
+            internal Pool P;
+            internal int V, I, Id, VertexCount, IndexBytes;
+            internal Spot Geometry;
+            // Counts belong to the canonical geometry record only.
+            internal int Aliases, BatchRefs, PoolIndex;
+            internal int HoleIndex = -1;
+            internal ulong Fingerprint;
+            internal Bounds LocalBounds;
+            internal SubMeshDescriptor[] Parts;
+            internal bool Ready, Bad;
+            internal byte[] Vb, Ib; // read back, not yet in the pool
+            internal int Got;
+
+        }
+
+        // Match the old string key exactly for valid Unity descriptors:
+        // ordered attribute, format, dimension and index format, not stream.
+        private readonly struct GeometryLayoutKey : System.IEquatable<GeometryLayoutKey>
+        {
+            private readonly VertexAttributeDescriptor[] _attrs;
+            private readonly IndexFormat _format;
+            private readonly int _hash;
+
+            internal GeometryLayoutKey(VertexAttributeDescriptor[] attrs, IndexFormat format)
+            {
+                _attrs = attrs; _format = format;
+                unchecked
+                {
+                    int h = (int)format * 397 + attrs.Length;
+                    foreach (VertexAttributeDescriptor a in attrs)
+                    {
+                        h = h * 31 + (int)a.attribute;
+                        h = h * 31 + (int)a.format;
+                        h = h * 31 + a.dimension;
+                    }
+                    _hash = h;
+                }
+            }
+
+            public bool Equals(GeometryLayoutKey other)
+            {
+                if (_attrs == null || other._attrs == null) return _attrs == other._attrs && _format == other._format;
+                if (_hash != other._hash || _format != other._format ||
+                    _attrs.Length != other._attrs.Length) return false;
+                for (int i = 0; i < _attrs.Length; i++)
+                {
+                    VertexAttributeDescriptor a = _attrs[i], b = other._attrs[i];
+                    if (a.attribute != b.attribute || a.format != b.format || a.dimension != b.dimension) return false;
+                }
+                return true;
+            }
+
+            public override bool Equals(object obj) => obj is GeometryLayoutKey key && Equals(key);
+            public override int GetHashCode() => _hash;
+        }
+
+        private static readonly Dictionary<GeometryLayoutKey, Pool> s_pools = new Dictionary<GeometryLayoutKey, Pool>();
+        private static readonly List<Pool> s_poolList = new List<Pool>();
+        private static readonly List<Pool> s_poolUploads = new List<Pool>();
+        private static readonly Dictionary<Mesh, Spot> s_spots = new Dictionary<Mesh, Spot>();
+        private static int s_nextSpotId;
+        private static readonly MeshWaitQueue<Component,Spot> s_meshWait = new MeshWaitQueue<Component,Spot>();
+        private static readonly System.Action<Component> s_meshReady = Changed;
+
+        private static readonly HashSet<Pool> s_poolReclaims = new HashSet<Pool>();
+        private static readonly HashSet<Spot> s_geometryReclaims = new HashSet<Spot>();
+
+        private static void MaybeReclaim(Spot spot)
+        {
+            if (spot != null && spot.Aliases == 0 && spot.BatchRefs == 0)
+                s_geometryReclaims.Add(spot);
+        }
+
+        private static (int, int) HoleKey(Spot spot) =>
+            (spot.VertexCount, (spot.IndexBytes + 3) & ~3);
+
+        private static void RemoveHole(Pool p, Spot spot)
+        {
+            var key = HoleKey(spot);
+            List<Spot> list = p.Holes[key];
+            int last = list.Count - 1;
+            Spot moved = list[last];
+            list[spot.HoleIndex] = moved;
+            moved.HoleIndex = spot.HoleIndex;
+            list.RemoveAt(last);
+            if (list.Count == 0) p.Holes.Remove(key);
+            spot.HoleIndex = -1;
+        }
+
+        // Reuse only an exact paired allocation. No surviving draw offset changes.
+        private static bool TryReuseGeometry(Pool p, Spot spot, int padded, int isz,
+            out int vAt, out int iAt)
+        {
+            vAt = p.VbLen; iAt = p.IbLen;
+            if (!p.Holes.TryGetValue((spot.VertexCount, padded), out List<Spot> list)) return false;
+            Spot hole = list[list.Count - 1];
+            RemoveHole(p, hole);
+            spot.V = hole.V; spot.I = hole.I; spot.PoolIndex = hole.PoolIndex;
+            p.Tail[spot.PoolIndex] = spot;
+            vAt = spot.V * p.Stride; iAt = spot.I * isz;
+            int vb = spot.VertexCount * p.Stride;
+            // Keep the append path's zero padding, including unused index bytes.
+            System.Array.Clear(p.Vb, vAt, vb);
+            System.Array.Clear(p.Ib, iAt, padded);
+            p.ReusedV.Add(vAt, vAt + vb - 1);
+            p.ReusedI.Add(iAt, iAt + padded - 1);
+            p.Reused = true;
+            return true;
+        }
+
+        // Existing layout rebuild, after empty batches and pending uploads.
+        private static void ReclaimGeometryTails()
+        {
+            foreach (Spot spot in s_geometryReclaims)
+            {
+                if (spot.Aliases != 0 || spot.BatchRefs != 0 || spot.HoleIndex >= 0) continue;
+                Pool p = spot.P;
+                List<Spot> bucket = p.Geometry[spot.Fingerprint];
+                bucket.Remove(spot);
+                if (bucket.Count == 0) p.Geometry.Remove(spot.Fingerprint);
+                var key = HoleKey(spot);
+                if (!p.Holes.TryGetValue(key, out List<Spot> list))
+                    p.Holes.Add(key, list = new List<Spot>(1));
+                spot.HoleIndex = list.Count;
+                list.Add(spot);
+                s_poolReclaims.Add(p);
+            }
+            s_geometryReclaims.Clear();
+            foreach (Pool p in s_poolReclaims)
+            {
+                int oldV = p.VbLen, oldI = p.IbLen;
+                int isz = p.Fmt == IndexFormat.UInt16 ? 2 : 4;
+                while (p.Tail.Count != 0)
+                {
+                    Spot last = p.Tail[p.Tail.Count - 1];
+                    if (last.HoleIndex < 0) break;
+                    RemoveHole(p, last);
+                    p.Tail.RemoveAt(p.Tail.Count - 1);
+                    p.Verts = last.V;
+                    p.Indices = last.I;
+                }
+                p.VbLen = p.Verts * p.Stride;
+                p.IbLen = p.Indices * isz;
+                if (oldV == p.VbLen && oldI == p.IbLen) continue;
+                if (p.Tail.Count == 0)
+                {
+                    if (p.M != null) Object.Destroy(p.M);
+                    p.M = null;
+                    p.Vb = System.Array.Empty<byte>(); p.Ib = System.Array.Empty<byte>();
+                    p.CapV = p.CapI = p.SentV = p.SentI = 0;
+                }
+                else
+                {
+                    System.Array.Clear(p.Vb, p.VbLen, oldV - p.VbLen);
+                    System.Array.Clear(p.Ib, p.IbLen, oldI - p.IbLen);
+                    p.SentV = Mathf.Min(p.SentV, p.VbLen);
+                    p.SentI = Mathf.Min(p.SentI, p.IbLen);
+                }
+            }
+            s_poolReclaims.Clear();
+        }
+
+        private static void ForgetMesh(Mesh mesh)
+        {
+            if (ReferenceEquals(mesh, null) || !s_spots.TryGetValue(mesh, out Spot spot)) return;
+            s_spots.Remove(mesh);
+            // Other aliases and batches retain the canonical geometry.
+            if (spot.Geometry != null)
+            {
+                spot.Geometry.Aliases--;
+                MaybeReclaim(spot.Geometry);
+            }
+            s_meshWait.Complete(spot,s_meshReady,true);
+        }
+
+        // ---- What's drawn ----
+        private struct BatchKey : System.IEquatable<BatchKey>
+        {
+            internal Spot Mesh; internal int Sub; internal Material Mat; internal int Layer;
+            internal ShadowCastingMode Cast; internal bool Receive; internal LightProbeUsage Probes;
+            internal ReflectionProbeUsage Reflect; internal MotionVectorGenerationMode Motion;
+            internal bool FaceOnly; // drawn by Valheim as before, only the cached maps take it from here
+            internal bool VariedUV, Dynamic, Merged;
+
+            public bool Equals(BatchKey o) =>
+                Mesh == o.Mesh && Sub == o.Sub && Mat == o.Mat && Layer == o.Layer && Cast == o.Cast && Receive == o.Receive &&
+                Probes == o.Probes && Reflect == o.Reflect && Motion == o.Motion && FaceOnly == o.FaceOnly && VariedUV == o.VariedUV && Dynamic == o.Dynamic && Merged == o.Merged;
+            public override bool Equals(object o) => o is BatchKey k && Equals(k);
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int h = Mesh == null ? 0 : Mesh.Id;
+                    h = h * 31 + Sub; h = h * 31 + Mat.GetInstanceID(); h = h * 31 + Layer; h = h * 31 + (int)Cast;
+                    h = h * 31 + (Receive ? 1 : 0); h = h * 31 + (int)Probes; h = h * 31 + (int)Reflect; h = h * 31 + (int)Motion;
+                    return (((h * 2 + (FaceOnly ? 1 : 0)) * 2 + (VariedUV ? 1 : 0)) * 2 + (Dynamic ? 1 : 0)) * 2 + (Merged ? 1 : 0);
+                }
+            }
+        }
+
+        // One model part with one material: a command in its group's draws.
+        private sealed class Batch
+        {
+            internal BatchKey Key;
+            internal int Id; // where in s_batchData, what its items point at
+
+            internal Group G;
+            internal int InGroup; // where in G.Batches
+            internal Spot S;
+            internal readonly List<Inst> Members = new List<Inst>();
+            internal int Cap; // room in each of its lists, and its members' room in s_members
+            internal int MemberAt; // where its members start in s_members
+            internal bool Dirty; // members or count changed before the next cull
+            internal int FirstDirty = int.MaxValue, LastDirty = -1;
+            internal int FaceItems; // members the cached maps draw from here
+            internal Bounds FaceBox; // round them, for a light to find the batch by its reach
+            internal bool FaceBoxDirty, FaceFlat;
+        }
+
+        // Everything one material draws from one pool: two draw calls.
+        // Key: the batch key with no model, Sub = the pool.
+        private sealed class Group
+        {
+            internal BatchKey Key;
+            internal Pool P;
+            internal int Index; // where in s_groupList
+            internal readonly List<Batch> Batches = new List<Batch>();
+            internal int FirstShown, FirstShadow; // its commands in s_args
+            internal RenderParams Rp, RpShadow;
+            internal bool Screen, Casts, BoundsDirty, HasBox;
+            internal int FadeParts, ScreenParts, ShadowParts;
+        }
+
+        private sealed class Inst
+        {
+            internal Renderer R;
+            internal Batch B;
+            internal int Index; // where in B.Members
+            internal int Slot; // where in the GPU buffers
+            internal int MaterialRow;
+            internal Owned O;
+            internal Inst NextRenderer;
+            internal Bounds Box;
+            internal bool Face; // the point lights' cached maps draw it from here (FaceCull)
+            internal bool FaceFlat; // as a model (WireShadowFrontBack pass 3), not by its shadow pass
+            internal bool Fades; // its LOD group crossfades (Unity's animated crossfade, done in the cull pass)
+        }
+
+        private sealed class Owned
+        {
+            internal Component Root; // its piece, or the world object's ZNetView
+            internal readonly List<Renderer> Renderers = new List<Renderer>();
+            internal readonly List<Renderer> FaceRenderers = new List<Renderer>(); // Valheim's still, in the cached maps from here
+            internal readonly List<Inst> Insts = new List<Inst>();
+            internal bool NothingLeft; // a light sorting it found every part in batches or left out (ShadowCache.SortRoot)
+        }
+
+        // A LOD group shape (size and transition heights): where its distances sit in _WireLodDist.
+        private sealed class LodType
+        {
+            internal float Size;
+            internal float[] Heights;
+            internal LodType Next;
+            internal int First;
+        }
+
+        private static readonly Dictionary<BatchKey, Batch> s_batches = new Dictionary<BatchKey, Batch>();
+        private static readonly List<Batch> s_batchList = new List<Batch>();
+        private static readonly Stack<int> s_freeIds = new Stack<int>();
+        private static int s_ids;
+        private static readonly Dictionary<BatchKey, Group> s_groups = new Dictionary<BatchKey, Group>();
+        private static readonly List<Group> s_groupList = new List<Group>();
+        private static readonly List<Group> s_boundsDirty = new List<Group>();
+        private static readonly Dictionary<int, LodType> s_types = new Dictionary<int, LodType>();
+        private static readonly List<LodType> s_typeList = new List<LodType>();
+        private static readonly Dictionary<(Material, bool), Material> s_mats = new Dictionary<(Material, bool), Material>();
+        private static readonly Dictionary<Piece, Owned> s_byPiece = new Dictionary<Piece, Owned>();
+        private static readonly Dictionary<Renderer, Inst> s_byRenderer = new Dictionary<Renderer, Inst>();
+        private static readonly Dictionary<Renderer, Inst> s_faceBy = new Dictionary<Renderer, Inst>(); // Valheim draws them, the cached maps take them from here
+        private static readonly List<Component> s_pending = new List<Component>(); // pieces and world objects (ZNetView)
+        private static readonly HashSet<Component> s_pendingSet = new HashSet<Component>();
+
+        private static bool s_paused; // the benchmarks: Valheim's renderers draw, the batches wait
+        private static readonly System.Reflection.FieldInfo AllPieces = AccessTools.Field(typeof(Piece), "s_allPieces");
+
+        internal static bool Owns(Renderer r) => s_active && r != null && (s_byRenderer.ContainsKey(r) || RigidOwns(r));
+
+        // ---- The benchmarks ----
+        internal static bool Active => s_active;
+        internal static bool Busy => s_active && (s_pending.Count > 0 || s_reading > 0); // pieces still being taken over
+        internal static int Pieces => s_byPiece.Count;
+        internal static int Batches { get { int n = 0; foreach (Group g in s_groupList) if (g.Screen || g.Casts) n++; return n; } }
+
+        private static int s_reading; // models being read back
+
+        // Paused: every piece drawn by its own renderer as in Valheim, no batches, no culling.
+        // Nothing is let go, so switching either way takes one frame.
+        // The benchmark's Valheim phase: paused, not let go, so the full mod after it needn't take every
+        // piece and model over again (and the lights redraw their maps once, not twice).
+        internal static bool BenchVanilla;
+
+        internal static void Pause(bool paused)
+        {
+            if (!s_active || s_paused == paused) return;
+            s_paused = paused;
+            if(paused)SunInvalidate();
+            RigidPause();
+            bool off = !paused;
+            foreach (Renderer r in s_byRenderer.Keys) if (r != null) r.forceRenderingOff = off || FarLandsLink.Hides(r);
+            s_cull = true;
+        }
+
+        // ---- Each frame (ShadowCache.RunFrame, main camera, before it's culled) ----
+        internal static void Frame(Camera cam)
+        {
+            WearVisualCycle.Interrupt();
+            if (!Wanted) { if (s_active) Disable(); return; }
+            if (s_active && (s_bakedProbes != (LightmapSettings.lightProbes != null && LightmapSettings.lightProbes.count > 0) || !RefreshTextureArrays()))
+            {
+                bool paused=s_paused; Disable(); Enable(); if(paused)Pause(true);
+            }
+            if (!s_active) Enable();
+            if (s_cam != cam) { s_cam = cam; s_cull = true; }
+
+            float fov = cam.fieldOfView, bias = QualitySettings.lodBias;
+            int maxLod = QualitySettings.maximumLODLevel;
+            if (fov != s_fov || bias != s_bias || maxLod != s_maxLod)
+            {
+                s_fov = fov; s_bias = bias; s_maxLod = maxLod;
+                foreach (LodType t in s_typeList) SetDistances(t);
+                s_lodSend = s_cull = true;
+            }
+
+            if (!s_paused) ShadowCache.SyncLogBatches();
+            HoldsDue();
+            if (s_pending.Count > 0) RegisterPending();
+            RigidFrame(cam);
+            for (int i = 0; i < s_boundsDirty.Count; i++) SetBounds(s_boundsDirty[i]);
+            s_boundsDirty.Clear();
+
+            if (s_groups.Count == 0) return;
+            SendMeasured(); // also while Valheim's renderers draw: the cached maps take pieces from here (FaceCull)
+            if (s_paused) return; // Valheim's renderers draw
+
+            // a newer pyramid to test against (every other frame), or none any more
+            Matrix4x4 view = cam.worldToCameraMatrix, proj = cam.projectionMatrix;
+            bool changed = s_cull || view != s_lastView || proj != s_lastProj;
+            // a new pyramid only re-tests what's hidden: no level changes, so no crossfade starts from it
+            bool hiz = Occlusion.Latest(out Occlusion.Pyramid latest,out Texture hizTex);
+            bool pyramid = hiz ? latest.Frame != s_hizFrame : s_hizFrame != 0;
+            bool culled=changed || pyramid || (s_fadeOpen && Time.time != s_lastCullTime);
+            if (culled)
+            {
+                s_cull = false; s_lastView = view; s_lastProj = proj;
+                GpuBench.Begin(GpuBench.Scope.BatchCull);
+                Cull(cam, changed, hiz, latest, hizTex);
+                GpuBench.End(GpuBench.Scope.BatchCull);
+            }
+
+            bool sunSelected=SunPrepare(culled,cam);
+            for (int i = 0; i < s_groupList.Count; i++)
+            {
+                Group g = s_groupList[i];
+                if (!g.HasBox) continue;
+                int n = g.Batches.Count;
+                if (g.Screen && g.ScreenParts!=0)
+                {
+                    g.Rp.camera = cam;
+                    Graphics.RenderMeshIndirect(g.Rp, g.P.M, s_argsBuf, n, g.FirstShown);
+                }
+                if (g.Casts && g.ShadowParts!=0)
+                {
+                    g.RpShadow.camera = cam;
+                    if(sunSelected)SunDraw(g,cam);
+                    else Graphics.RenderMeshIndirect(g.RpShadow, g.P.M, s_argsBuf, n, g.FirstShadow);
+                }
+            }
+        }
+
+        private static void Cull(Camera cam, bool changed, bool hiz, Occlusion.Pyramid pyr, Texture hizTex)
+        {
+            float now = Time.time, length = Mathf.Max(LODGroup.crossFadeAnimationDuration, 0.0001f);
+            if (changed) { s_changeTime = now; s_fadeOpen = s_fadeParts > 0; }
+            else if (now - s_changeTime >= length) s_fadeOpen = false; // this cull ends every fade
+            CullCompute.SetFloat(FadeStepId, s_lastCullTime < 0f ? 0f : (now - s_lastCullTime) / length);
+            s_lastCullTime = now;
+            GeometryUtility.CalculateFrustumPlanes(cam, s_planes);
+            for (int i = 0; i < 6; i++) s_planeVec[i] = new Vector4(s_planes[i].normal.x, s_planes[i].normal.y, s_planes[i].normal.z, s_planes[i].distance);
+            ComputeShader cs = CullCompute;
+            cs.SetVectorArray(PlanesId, s_planeVec);
+            Vector3 eye = cam.transform.position;
+            cs.SetVector(EyeId, new Vector4(eye.x, eye.y, eye.z, 0f));
+            cs.SetInt(MaxLodId, s_maxLod);
+            cs.SetInt(ItemCountId, s_liveEnd);
+            // what hid behind others on the last screen occlusion culling drew a pyramid of
+
+            s_hizFrame = hiz ? pyr.Frame : 0;
+            if (Occlusion.Compute != null) cs.SetTexture(s_kCull, HiZId, hiz ? hizTex : Texture2D.whiteTexture); // a bundle without it has no test either
+            if (hiz)
+            {
+                cs.SetMatrix(HiZVpId, pyr.VP);
+                cs.SetVector(ZbId, pyr.ZB);
+                cs.SetInts(HiZInfoId, pyr.W, pyr.H, pyr.Levels, pyr.Frame);
+                cs.SetFloat(ReversedId, SystemInfo.usesReversedZBuffer ? 1f : 0f);
+            }
+            cs.SetVector(HiZCamId, hiz ? new Vector4(pyr.Focal.x, pyr.Focal.y, (eye - pyr.Cam).magnitude, 1f) : Vector4.zero);
+            cs.SetBuffer(s_kCull, ItemsId, s_itemBuf);
+            cs.SetBuffer(s_kCull, LodDistId, s_lodBuf);
+            cs.SetBuffer(s_kCull, VisId, s_visBuf);
+            cs.SetBuffer(s_kCull, FadeStateId, s_fadeStateBuf);
+            cs.SetBuffer(s_kCull, FadeRwId, s_fadeBuf);
+            if (s_liveEnd > 0) cs.Dispatch(s_kCull, (s_liveEnd + 63) / 64, 1, 1);
+            CompactVisible(cs);
+        }
+
+        // What changed since last frame goes to the GPU, and only that.
+        private static void SendMeasured()
+        {
+            Send();
+        }
+        private static void Send()
+        {
+            for (int i = 0; i < s_poolUploads.Count; i++)
+            {
+                Pool p = s_poolUploads[i];
+                Upload(p);
+                p.UploadQueued = false;
+            }
+            s_poolUploads.Clear();
+            SendMaterialRows();
+            bool rebind = false;
+            if(s_layout || s_instBuf==null || s_instBuf.count<s_inst.Length)SunInvalidate();
+            if (s_instBuf == null || s_instBuf.count < s_inst.Length)
+            {
+                s_instBuf?.Release(); s_itemBuf?.Release();
+                s_visBuf?.Release();
+                s_instBuf = new GraphicsBuffer(GraphicsBuffer.Target.Structured, s_inst.Length, InstStride);
+                s_itemBuf = new GraphicsBuffer(GraphicsBuffer.Target.Structured, s_items.Length, ItemStride);
+                s_visBuf = new GraphicsBuffer(GraphicsBuffer.Target.Structured, s_items.Length, 4);
+                s_fadeStateBuf?.Release(); s_fadeBuf?.Release();
+                s_fadeStateBuf = new GraphicsBuffer(GraphicsBuffer.Target.Structured, s_items.Length, 16);
+                s_fadeBuf = new GraphicsBuffer(GraphicsBuffer.Target.Structured, s_items.Length, 4);
+                if (s_slots > 0)
+                {
+                    s_instBuf.SetData(s_inst, 0, 0, s_slots);
+                    s_itemBuf.SetData(s_items, 0, 0, s_slots);
+                }
+                s_matrixDirty.Clear(); s_itemDirty.Clear();
+                s_cull = true;
+                rebind = true;
+            }
+            if (s_matrixDirty.Count != 0 || s_itemDirty.Count != 0)
+            {
+                s_matrixDirty.Send(s_instBuf, s_inst);
+                s_itemDirty.Send(s_itemBuf, s_items);
+                s_cull = true;
+            }
+            if (s_uvDirty.Count != 0 || s_uvBuf != null && s_uvBuf.count < s_uvOffsets.Length)
+            {
+                if (s_uvBuf == null || s_uvBuf.count < s_uvOffsets.Length)
+                {
+                    s_uvBuf?.Release();
+                    s_uvBuf = new GraphicsBuffer(GraphicsBuffer.Target.Structured, s_uvOffsets.Length, 16);
+                    if (s_slots > 0) s_uvBuf.SetData(s_uvOffsets, 0, 0, s_slots);
+                    Shader.SetGlobalBuffer(UvBufId, s_uvBuf);
+                    s_uvDirty.Clear();
+                }
+                else s_uvDirty.Send(s_uvBuf, s_uvOffsets);
+            }
+            if (s_layout)
+            {
+                s_layout = false;
+                Layout(out int memberFirst, out int memberLast);
+                if (s_argsBuf == null || s_argsBuf.count < s_args.Length * 5)
+                {
+                    s_argsBuf?.Release();
+                    s_argsBuf = new GraphicsBuffer(GraphicsBuffer.Target.IndirectArguments, s_args.Length * 5, 4); // raw: some drivers misread structured indirect args
+                }
+                s_argsBuf.SetData(s_args, 0, 0, s_argCount);
+                if (s_batchBuf == null || s_batchBuf.count < s_batchData.Length)
+                {
+                    s_batchBuf?.Release();
+                    s_batchBuf = new GraphicsBuffer(GraphicsBuffer.Target.Structured, s_batchData.Length, BatchStride);
+                }
+                s_batchBuf.SetData(s_batchData, 0, 0, s_ids);
+                if (s_memberBuf == null || s_memberBuf.count < s_members.Length)
+                {
+                    s_memberBuf?.Release();
+                    s_memberBuf = new GraphicsBuffer(GraphicsBuffer.Target.Structured, s_members.Length, 4);
+                    if (s_memberCount > 0) s_memberBuf.SetData(s_members, 0, 0, s_memberCount);
+                }
+                else if (memberFirst <= memberLast)
+                    s_memberBuf.SetData(s_members, memberFirst, memberFirst, memberLast - memberFirst + 1);
+                if (s_listBuf == null || s_listBuf.count < s_listSize)
+                {
+                    s_listBuf?.Release();
+                    s_listBuf = new GraphicsBuffer(GraphicsBuffer.Target.Structured, Mathf.NextPowerOfTwo(Mathf.Max(s_listSize, 1024)), 4);
+                    rebind = true;
+                }
+                s_cull = true;
+            }
+            else if (s_dirty.Count > 0)
+            {
+                // Both buffers are read-only to GPU kernels. Coalescing
+                // adjacent dirty spans can therefore include unchanged data.
+                foreach (Batch b in s_dirty)
+                {
+                    int c = b.Members.Count;
+                    int first = b.FirstDirty, last = Mathf.Min(b.LastDirty, c - 1);
+                    int changedFirst = int.MaxValue, changedLast = -1;
+                    for (int k = first; k <= last; k++)
+                    {
+                        int at = b.MemberAt + k;
+                        uint slot = (uint)b.Members[k].Slot;
+                        if(s_members[at]==slot)continue;
+                        s_members[at]=slot;
+                        if(changedFirst==int.MaxValue)changedFirst=at;
+                        changedLast=at;
+                    }
+                    if(changedFirst<=changedLast)s_memberUploads.Add(changedFirst,changedLast);
+                    if(s_batchData[b.Id].Count!=(uint)c)
+                    {
+                        if(!b.Key.FaceOnly && TileCount((int)s_batchData[b.Id].Count)!=TileCount(c))s_compactDirty=true;
+                        s_batchData[b.Id].Count=(uint)c;
+                        s_batchUploads.Add(b.Id,b.Id);
+                    }
+                    ClearDirty(b);
+                }
+                s_memberUploads.Send(s_memberBuf,s_members);
+                s_batchUploads.Send(s_batchBuf,s_batchData);
+                s_dirty.Clear();
+                s_cull = true;
+            }
+            if (s_lodSend || s_lodBuf == null)
+            {
+                s_lodSend = false;
+                int n = Mathf.Max(s_lodDist.Count, 1);
+                if (s_lodBuf == null || s_lodBuf.count < n)
+                {
+                    s_lodBuf?.Release();
+                    s_lodBuf = new GraphicsBuffer(GraphicsBuffer.Target.Structured, Mathf.NextPowerOfTwo(Mathf.Max(n, 64)), 4);
+                }
+                if (s_lodDist.Count > 0) s_lodBuf.SetData(s_lodDist);
+                s_cull = true;
+            }
+            if (rebind)
+            {
+                Shader.SetGlobalBuffer(InstId, s_instBuf);
+                Shader.SetGlobalBuffer(ItemsId, s_itemBuf); // the sun's cascades leave out what's outside them (WireBatch.cginc)
+                Shader.SetGlobalBuffer(ListId, s_listBuf);
+                Shader.SetGlobalBuffer(FadeId, s_fadeBuf);
+            }
+        }
+
+        // Each group's commands side by side (screen ones, then shadow ones), each batch's two lists
+        // one after another with room for all its pieces, its members in their fixed order.
+        // Runs when a batch or group comes or goes, or a batch outgrows its room; a piece joining or
+        // leaving otherwise only rewrites its own batch (Send).
+        private static void Layout(out int memberFirst, out int memberLast)
+        {
+            memberFirst = int.MaxValue; memberLast = -1;
+            s_compactDirty=true;
+            // Reclaim empty batches only when a new batch or capacity already needs a layout.
+            for (int i = 0; i < s_batchList.Count; i++)
+            {
+                Batch b = s_batchList[i];
+                if (b != null && b.Members.Count == 0) RemoveEmptyBatch(b);
+            }
+            ReclaimGeometryTails();
+            int need = 0, members = 0;
+            for (int i = 0; i < s_groupList.Count; i++)
+            {
+                need += s_groupList[i].Batches.Count * 2;
+                foreach (Batch b in s_groupList[i].Batches) members += b.Cap;
+            }
+            if (need > s_args.Length) System.Array.Resize(ref s_args, Mathf.NextPowerOfTwo(need));
+            if (members > s_members.Length) System.Array.Resize(ref s_members, Mathf.NextPowerOfTwo(members));
+            for (int i = 0; i < s_ids; i++) s_batchData[i] = new GpuBatch { ArgShown = Free, ArgShadow = Free }; // free ids: skipped
+            // All screen/cached spans precede the directional-only spans.
+            // Non-casting batches never emit shadow visibility bits.
+            uint at = 0, shadowAt = (uint)members;
+            int n = 0, m = 0;
+            for (int i = 0; i < s_groupList.Count; i++)
+            {
+                Group g = s_groupList[i];
+                g.FirstShown = n;
+                foreach (Batch b in g.Batches)
+                {
+                    s_batchData[b.Id] = new GpuBatch
+                    {
+                        Shown = at, Shadow = g.Casts ? shadowAt : at, ArgShown = (uint)n, ArgShadow = Free,
+                        Members = (uint)m, Count = (uint)b.Members.Count,
+                    };
+                    WriteLayoutMembers(b, m, s_members, ref memberFirst, ref memberLast);
+                    m += b.Cap; // room to join without laying everything out again
+                    s_args[n++] = Command(b, at);
+                    at += (uint)b.Cap;
+                    if (g.Casts) shadowAt += (uint)b.Cap;
+                }
+                g.FirstShadow = n;
+                if (!g.Casts) continue;
+                foreach (Batch b in g.Batches)
+                {
+                    s_batchData[b.Id].ArgShadow = (uint)n;
+                    s_args[n++] = Command(b, s_batchData[b.Id].Shadow);
+                }
+            }
+            s_argCount = n;
+            s_shownListSize = (int)at;
+            s_listSize = (int)shadowAt;
+            s_memberCount = m;
+            foreach (Batch b in s_dirty) ClearDirty(b);
+            s_dirty.Clear();
+        }
+
+        private static void WriteLayoutMembers(Batch b, int at, uint[] members, ref int firstChanged, ref int lastChanged)
+        {
+            bool moved = b.MemberAt != at;
+            int first = moved ? 0 : b.FirstDirty;
+            int last = moved ? b.Members.Count - 1 : System.Math.Min(b.LastDirty, b.Members.Count - 1);
+            b.MemberAt = at;
+            if (first > last) return;
+            for (int k = first; k <= last; k++) members[at + k] = (uint)b.Members[k].Slot;
+            if (at + first < firstChanged) firstChanged = at + first;
+            if (at + last > lastChanged) lastChanged = at + last;
+        }
+
+        private static GraphicsBuffer.IndirectDrawIndexedArgs Command(Batch b, uint list)
+        {
+            Spot m = b.S;
+            int sub = b.Key.Sub;
+            return new GraphicsBuffer.IndirectDrawIndexedArgs
+            {
+                indexCountPerInstance = (uint)m.Parts[sub].indexCount,
+                startIndex = (uint)b.S.I + (uint)m.Parts[sub].indexStart,
+                baseVertexIndex = (uint)(b.S.V + m.Parts[sub].baseVertex),
+                startInstance = list,
+            };
+        }
+
+        private static void Enable()
+        {
+            s_active = true; s_bakedProbes = LightmapSettings.lightProbes != null && LightmapSettings.lightProbes.count > 0;
+            RigidEnable();
+            ShadowCache.ResetLogBatches();
+            Camera.onPreCull -= ProbeDraw; Camera.onPreCull += ProbeDraw;
+            s_fov = s_bias = -1f;
+            s_kCompact = CullCompute.FindKernel("CompactTiles"); s_kCompactPack = CullCompute.FindKernel("CompactPack");
+            s_kCull = CullCompute.FindKernel("Cull");
+            s_cull = true;
+            if (AllPieces?.GetValue(null) is List<Piece> all)
+                foreach (Piece p in all) Changed(p);
+            if (ZNetScene.instance != null && WorldObjects(ZNetScene.instance) is Dictionary<ZDO, ZNetView> world)
+                foreach (ZNetView nv in world.Values) if (nv != null && nv.GetComponent<Piece>() == null) Changed(nv);
+        }
+
+        internal static void Disable()
+        {
+            if (!s_active) return;
+            SunShutdown();
+            RigidDisable();
+            if (FacesByReach) ShadowCache.BatchesGone();
+            foreach (Owned o in new List<Owned>(s_byPiece.Values)) Release(o);
+            s_byPiece.Clear(); s_byRenderer.Clear(); s_faceBy.Clear(); StillOff();
+            ClearFaceNeighborhood(); s_staticFaces.Clear(true); s_staticCheckFree.Clear();
+            s_batches.Clear(); s_batchList.Clear(); s_freeIds.Clear(); s_ids = 0;
+            s_groups.Clear(); s_groupList.Clear(); s_boundsDirty.Clear(); s_argCount = s_listSize = s_shownListSize = 0;
+            s_types.Clear(); s_typeList.Clear(); s_lodDist.Clear();
+            s_skipType.Clear(); s_batchShader.Clear(); s_lodCache.Clear(); s_worldType.Clear();
+            foreach (Material m in s_mats.Values) if (m != null) Object.Destroy(m);
+            s_mats.Clear(); ClearMaterialRows(); ClearDynamicMaterials();
+            foreach (Pool p in s_poolList) if (p.M != null) Object.Destroy(p.M);
+            s_pools.Clear(); s_poolList.Clear(); s_poolUploads.Clear(); s_poolReclaims.Clear(); s_geometryReclaims.Clear(); s_spots.Clear(); s_nextSpotId = 0;
+            s_gen++; s_reading = 0; s_meshWait.Clear();
+            s_pending.Clear(); s_pendingSet.Clear();
+            s_freeSlots.Clear(); s_slots = s_liveEnd = 0; s_matrixDirty.Clear(); s_itemDirty.Clear(); s_uvDirty.Clear();
+            s_uvBuf?.Release(); s_uvBuf = null;
+            foreach (GraphicsBuffer g in new[] { s_instBuf, s_itemBuf, s_argsBuf, s_batchBuf, s_listBuf, s_lodBuf, s_visBuf, s_memberBuf, s_faceIdBuf, s_faceArgsBuf, s_faceListBuf, s_fadeStateBuf, s_fadeBuf }) g?.Release();
+            ClearCompactTiles();
+            s_fadeStateBuf = s_fadeBuf = null; s_fadeParts = 0; s_fadeOpen = false; s_lastCullTime = -1f;
+            s_instBuf = s_itemBuf = s_argsBuf = s_batchBuf = s_listBuf = s_lodBuf = s_visBuf = s_memberBuf = s_faceIdBuf = s_faceArgsBuf = s_faceListBuf = null;
+            foreach (Material m in s_faceMats.Values) if (m != null) Object.Destroy(m);
+            s_faceMats.Clear(); s_faceCount = 0; s_kFace = s_castPass = -1;
+            s_faceJobsBuf?.Release(); s_faceCountsBuf?.Release(); s_faceTempBuf?.Release();
+            s_faceJobsBuf = s_faceCountsBuf = s_faceTempBuf = null;
+            s_faceTilesUploaded = s_faceTilesRecorded = false;
+            s_faceTileLayoutCount = -1;
+            s_faceIdCount = -1;
+            s_faceIdsUploaded = s_faceIdsRecorded = false;
+            s_kFaceTile = s_kFacePack = -1;
+            s_layout = s_lodSend = false; s_cull = true; s_dirty.Clear(); s_memberUploads.Clear(); s_batchUploads.Clear();
+            s_cam = null; s_paused = false;
+            Camera.onPreCull -= ProbeDraw;
+            s_active = false;
+        }
+
+        // ---- Shared models ----
+        // Where this model sits in its pool. Not there yet: it's read back from the graphics card
+        // (once per model) and the piece waits.
+        private static Spot SpotOf(Mesh mesh)
+        {
+            if (s_spots.TryGetValue(mesh, out Spot s)) return s;
+            s = new Spot { Id = s_nextSpotId++ };
+            s_spots[mesh] = s;
+            bool ok = mesh.vertexBufferCount == 1 && mesh.vertexCount > 0;
+            for (int k = 0; ok && k < mesh.subMeshCount; k++) ok = mesh.GetTopology(k) == MeshTopology.Triangles;
+            if (!ok) { s.Bad = true; return s; }
+            GraphicsBuffer vb = null, ib = null;
+            try
+            {
+                vb = mesh.GetVertexBuffer(0);
+                ib = mesh.GetIndexBuffer();
+            }
+            catch (System.Exception) { }
+            if (vb == null || ib == null) { vb?.Dispose(); ib?.Dispose(); s.Bad = true; return s; }
+            int gen = s_gen;
+            s_reading++;
+            AsyncGPUReadback.Request(vb, r => Arrived(mesh, s, gen, vb, r, true));
+            AsyncGPUReadback.Request(ib, r => Arrived(mesh, s, gen, ib, r, false));
+            return s;
+        }
+
+        private static void Arrived(Mesh mesh, Spot s, int gen, GraphicsBuffer buf, AsyncGPUReadbackRequest r, bool vertices)
+        {
+            buf.Dispose();
+            if (gen != s_gen) return;
+            if (mesh == null || !s_spots.TryGetValue(mesh, out Spot live) || !ReferenceEquals(live, s))
+            {
+                if (++s.Got == 2) { s_reading--; s.Vb = s.Ib = null; s_meshWait.Complete(s,s_meshReady,true); }
+                return;
+            }
+            if (r.hasError) s.Bad = true;
+            else if (vertices) s.Vb = r.GetData<byte>().ToArray();
+            else s.Ib = r.GetData<byte>().ToArray();
+            if (++s.Got < 2) return;
+            s_reading--;
+            if (!s.Bad && mesh != null) Place(mesh, s);
+            else s.Bad = true;
+            s.Vb = s.Ib = null;
+            if (!s.Bad) s.Ready = true;
+            s_meshWait.Complete(s,s_meshReady);
+
+        }
+
+        private static SubMeshDescriptor[] ReadMeshParts(Mesh mesh, out int icount)
+        {
+            var parts = new SubMeshDescriptor[mesh.subMeshCount];
+            icount = 0;
+            for (int k = 0; k < parts.Length; k++)
+            {
+                SubMeshDescriptor part = parts[k] = mesh.GetSubMesh(k);
+                icount = System.Math.Max(icount, unchecked((int)((uint)part.indexStart + (uint)part.indexCount)));
+            }
+            return parts;
+        }
+
+        private static void Place(Mesh mesh, Spot s)
+        {
+            VertexAttributeDescriptor[] attrs = mesh.GetVertexAttributes();
+            IndexFormat format = mesh.indexFormat;
+            var key = new GeometryLayoutKey(attrs, format);
+            if (!s_pools.TryGetValue(key, out Pool p))
+            {
+                p = new Pool { Id = s_poolList.Count, Attrs = attrs, Fmt = format };
+                // the layout Unity gives the shared model: where each attribute lands
+                var probe = new Mesh();
+                probe.SetVertexBufferParams(1, attrs);
+                p.Stride = probe.GetVertexBufferStride(0);
+                p.To = new int[attrs.Length];
+                p.Lengths = new int[attrs.Length];
+                for (int a = 0; a < attrs.Length; a++)
+                {
+                    p.To[a] = probe.GetVertexAttributeOffset(attrs[a].attribute);
+                    p.Lengths[a] = Size(attrs[a]);
+                    p.AttributeBytes += p.Lengths[a];
+                }
+                Object.Destroy(probe);
+                s_pools[key] = p;
+                s_poolList.Add(p);
+            }
+
+            // the same attributes can sit at different offsets from model to model: repacked
+            int verts = mesh.vertexCount, from = mesh.GetVertexBufferStride(0);
+            if (s.Vb.Length < verts * from) { s.Bad = true; return; }
+            int isz = format == IndexFormat.UInt16 ? 2 : 4;
+            SubMeshDescriptor[] parts = ReadMeshParts(mesh, out int icount);
+            if (s.Ib.Length < icount * isz) { s.Bad = true; return; }
+
+            int ibytes = icount * isz;
+            s.VertexCount = verts; s.IndexBytes = ibytes; s.LocalBounds = mesh.bounds;
+            s.Parts = parts;
+            int[] offsets = new int[attrs.Length], lengths = p.Lengths;
+            bool packed = from == p.Stride && p.AttributeBytes == from;
+            for (int a = 0; a < attrs.Length; a++)
+            {
+                offsets[a] = mesh.GetVertexAttributeOffset(attrs[a].attribute);
+
+                packed &= offsets[a] == p.To[a];
+            }
+            ulong hash = GeometryFingerprint(s, from, offsets, lengths);
+            int runCount = 0;
+            VertexRun[] runs = null;
+            if (!packed)
+            {
+                // Avoid even the extra allocation for layouts with no adjacent runs.
+                for (int a = 1; a < offsets.Length; a++)
+                    if (offsets[a - 1] + lengths[a - 1] == offsets[a] &&
+                        p.To[a - 1] + lengths[a - 1] == p.To[a])
+                    {
+                        runs = VertexRuns(offsets, lengths, p.To, out runCount);
+                        break;
+                    }
+            }
+            if (p.Geometry.TryGetValue(hash, out List<Spot> candidates))
+            {
+                foreach (Spot candidate in candidates)
+                    if (SameGeometry(p, candidate, s, from, offsets, lengths, runs, runCount, packed))
+                    {
+                        s.P = p; s.V = candidate.V; s.I = candidate.I;
+                        s.Geometry = candidate;
+                        candidate.Aliases++;
+                        // Metadata is identical; only one copy retained.
+                        s.Parts = candidate.Parts;
+                        return;
+                    }
+            }
+            else { candidates = new List<Spot>(1); p.Geometry.Add(hash, candidates); }
+
+            int padded = (ibytes + 3) & ~3;
+            bool reused = TryReuseGeometry(p, s, padded, isz, out int vAt, out int iAt);
+            Grow(ref p.Vb, vAt + verts * p.Stride);
+            if (packed)
+                System.Buffer.BlockCopy(s.Vb, 0, p.Vb, vAt, verts * from);
+            else if (runs != null)
+                CopyVertexRuns(s.Vb, from, p.Vb, vAt, p.Stride, verts, runs, runCount);
+            else
+                for (int a = 0; a < attrs.Length; a++)
+                    for (int v = 0; v < verts; v++)
+                        System.Buffer.BlockCopy(s.Vb, v * from + offsets[a], p.Vb, vAt + v * p.Stride + p.To[a], lengths[a]);
+            Grow(ref p.Ib, iAt + padded);
+            System.Buffer.BlockCopy(s.Ib, 0, p.Ib, iAt, ibytes);
+            s.P = p; s.Geometry = s;
+            if (!reused)
+            {
+                s.V = p.Verts; s.I = p.Indices;
+                s.PoolIndex = p.Tail.Count;
+                p.Tail.Add(s);
+                p.Verts += verts; p.Indices += padded / isz;
+                p.VbLen = vAt + verts * p.Stride; p.IbLen = iAt + padded;
+            }
+            s.Fingerprint = hash;
+            s.Aliases = 1;
+            candidates.Add(s);
+            if (!p.UploadQueued) { p.UploadQueued = true; s_poolUploads.Add(p); }
+        }
+
+        // A cheap bounded fingerprint chooses candidates. Equality never
+        // depends on the fingerprint: compare every used byte and draw range.
+        private static ulong GeometryFingerprint(Spot s, int stride, int[] offsets, int[] lengths)
+        {
+            ulong h = 14695981039346656037UL;
+            void Mix(uint value) { h = unchecked((h ^ value) * 1099511628211UL); }
+            Mix((uint)s.VertexCount); Mix((uint)s.IndexBytes); Mix((uint)s.Parts.Length);
+            foreach (SubMeshDescriptor part in s.Parts)
+            { Mix((uint)part.indexStart); Mix((uint)part.indexCount); Mix((uint)part.baseVertex); }
+
+            // Increment the integer quotient and remainder rather than doing
+            // a 64-bit divide per sample. Identical floor(i * (n-1)/(k-1)).
+            int samples = System.Math.Min(16, s.VertexCount);
+            int divisor = System.Math.Max(1, samples - 1);
+            int step = (s.VertexCount - 1) / divisor, remStep = (s.VertexCount - 1) % divisor;
+            int v = 0, rem = 0;
+            byte[] vertices = s.Vb;
+            for (int sample = 0; sample < samples; sample++)
+            {
+                int at = v * stride;
+                for (int a = 0; a < offsets.Length; a++)
+                {
+                    int end = at + offsets[a] + lengths[a];
+                    for (int k = at + offsets[a]; k < end; k++)
+                        h = unchecked((h ^ vertices[k]) * 1099511628211UL);
+                }
+                v += step; rem += remStep;
+                if (rem >= divisor) { v++; rem -= divisor; }
+            }
+            samples = System.Math.Min(32, s.IndexBytes);
+            divisor = System.Math.Max(1, samples - 1);
+            step = (s.IndexBytes - 1) / divisor; remStep = (s.IndexBytes - 1) % divisor;
+            int index = 0; rem = 0;
+            byte[] indices = s.Ib;
+            for (int sample = 0; sample < samples; sample++)
+            {
+                h = unchecked((h ^ indices[index]) * 1099511628211UL);
+                index += step; rem += remStep;
+                if (rem >= divisor) { index++; rem -= divisor; }
+            }
+            return h;
+        }
+
+        private static bool SameGeometry(Pool p, Spot old, Spot next, int stride, int[] offsets, int[] lengths, VertexRun[] runs, int runCount, bool packed)
+        {
+            if (old.VertexCount != next.VertexCount || old.IndexBytes != next.IndexBytes ||
+                old.Parts.Length != next.Parts.Length || !old.LocalBounds.Equals(next.LocalBounds)) return false;
+            for (int i = 0; i < old.Parts.Length; i++)
+            {
+                SubMeshDescriptor a = old.Parts[i], b = next.Parts[i];
+                if (a.indexStart != b.indexStart || a.indexCount != b.indexCount ||
+                    a.baseVertex != b.baseVertex || a.topology != b.topology) return false;
+            }
+            int vAt = old.V * p.Stride, iAt = old.I * (p.Fmt == IndexFormat.UInt16 ? 2 : 4);
+            if (!SameBytes(p.Ib, iAt, next.Ib, 0, next.IndexBytes)) return false;
+            if (packed)
+                return SameBytes(p.Vb, vAt, next.Vb, 0, next.VertexCount * stride);
+            if (runs != null)
+                return SameVertexRuns(next.Vb, stride, p.Vb, vAt, p.Stride, next.VertexCount, runs, runCount);
+            for (int v = 0; v < next.VertexCount; v++)
+                for (int a = 0; a < offsets.Length; a++)
+                    if (!SameBytes(p.Vb, vAt + v * p.Stride + p.To[a],
+                        next.Vb, v * stride + offsets[a], lengths[a])) return false;
+            return true;
+        }
+
+        private struct VertexRun
+        {
+            internal int From, To, Length;
+        }
+
+        private static VertexRun[] VertexRuns(int[] offsets, int[] lengths, int[] to, out int count)
+        {
+            var runs = new VertexRun[offsets.Length];
+            count = 0;
+            for (int a = 0; a < offsets.Length; a++)
+            {
+                if (count != 0 && runs[count - 1].From + runs[count - 1].Length == offsets[a] &&
+                    runs[count - 1].To + runs[count - 1].Length == to[a])
+                    runs[count - 1].Length += lengths[a];
+                else
+                    runs[count++] = new VertexRun { From = offsets[a], To = to[a], Length = lengths[a] };
+            }
+            return runs;
+        }
+
+        private static void CopyVertexRuns(byte[] source, int stride, byte[] dest, int at, int destStride,
+            int verts, VertexRun[] runs, int count)
+        {
+            for (int a = 0; a < count; a++)
+            {
+                VertexRun run = runs[a];
+                int src = run.From, dst = at + run.To;
+                for (int v = 0; v < verts; v++, src += stride, dst += destStride)
+                    System.Buffer.BlockCopy(source, src, dest, dst, run.Length);
+            }
+        }
+
+        private static bool SameVertexRuns(byte[] source, int stride, byte[] dest, int at, int destStride,
+            int verts, VertexRun[] runs, int count)
+        {
+            for (int v = 0; v < verts; v++)
+                for (int a = 0; a < count; a++)
+                {
+                    VertexRun run = runs[a];
+                    if (!SameBytes(dest, at + v * destStride + run.To, source, v * stride + run.From, run.Length))
+                        return false;
+                }
+            return true;
+        }
+
+        private static bool SameBytes(byte[] a, int at, byte[] b, int bt, int count)
+        {
+            int k = 0;
+            for (; k <= count - 8; k += 8)
+                if (System.BitConverter.ToUInt64(a, at + k) != System.BitConverter.ToUInt64(b, bt + k)) return false;
+            for (; k < count; k++)
+                if (a[at + k] != b[bt + k]) return false;
+            return true;
+        }
+        private static int Size(VertexAttributeDescriptor a)
+        {
+            switch (a.format)
+            {
+                case VertexAttributeFormat.Float32: case VertexAttributeFormat.UInt32: case VertexAttributeFormat.SInt32: return 4 * a.dimension;
+                case VertexAttributeFormat.UNorm8: case VertexAttributeFormat.SNorm8: case VertexAttributeFormat.UInt8: case VertexAttributeFormat.SInt8: return a.dimension;
+                default: return 2 * a.dimension;
+            }
+        }
+
+        private static void Grow(ref byte[] a, int need)
+        {
+            if (a.Length >= need) return;
+            System.Array.Resize(ref a, Mathf.NextPowerOfTwo(Mathf.Max(need, 64 * 1024)));
+        }
+
+        // New models to the graphics card. Out of room: a bigger shared model, all of it sent again.
+        private static void Upload(Pool p)
+        {
+            if (!p.Reused && p.SentV == p.VbLen && p.SentI == p.IbLen && p.M != null) return;
+            if (p.M == null || p.Verts > p.CapV || p.Indices > p.CapI)
+            {
+                if (p.M != null) Object.Destroy(p.M);
+                p.CapV = Mathf.NextPowerOfTwo(Mathf.Max(p.Verts, 4096));
+                p.CapI = Mathf.NextPowerOfTwo(Mathf.Max(p.Indices, 16384));
+                var m = new Mesh { name = "Wire's batched pieces" };
+                m.SetVertexBufferParams(p.CapV, p.Attrs);
+                m.SetIndexBufferParams(p.CapI, p.Fmt);
+                m.SetSubMesh(0, new SubMeshDescriptor(0, 0), MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices | MeshUpdateFlags.DontNotifyMeshUsers);
+                m.bounds = new Bounds(Vector3.zero, Vector3.one * 1e6f);
+                m.UploadMeshData(true);
+                p.M = m;
+
+                p.SentV = p.SentI = 0;
+                // The full upload below includes every reused allocation.
+                p.ReusedV.Clear(); p.ReusedI.Clear(); p.Reused = false;
+            }
+            if (p.Reused || p.SentV < p.VbLen)
+                using (GraphicsBuffer vb = p.M.GetVertexBuffer(0))
+                {
+                    if (p.Reused) p.ReusedV.Send(vb, p.Vb);
+                    if (p.SentV < p.VbLen) vb.SetData(p.Vb, p.SentV, p.SentV, p.VbLen - p.SentV);
+                }
+            if (p.Reused || p.SentI < p.IbLen)
+                using (GraphicsBuffer ib = p.M.GetIndexBuffer())
+                {
+                    if (p.Reused) p.ReusedI.Send(ib, p.Ib);
+                    if (p.SentI < p.IbLen) ib.SetData(p.Ib, p.SentI, p.SentI, p.IbLen - p.SentI);
+                }
+            p.Reused = false;
+            p.SentV = p.VbLen; p.SentI = p.IbLen;
+        }
+
+        // ---- Pieces ----
+        // Something about this piece or world object changed (placed, loaded, parts switched, property
+        // block, moved): it's looked at again before the next frame is drawn.
+        internal static void Changed(Component who)
+        {
+            if (!s_active || who == null) return;
+            Component c = who as Piece ?? who.GetComponentInParent<Piece>();
+            if (c == null) c = who as ZNetView ?? who.GetComponentInParent<ZNetView>();
+            if (c != null && s_pendingSet.Add(c)) s_pending.Add(c);
+        }
+
+        // All of them, the frame they come. Valheim itself makes what's around you a little at a time
+        // (ZNetScene.CreateObjects: a hundredth of what's waiting a frame, at least 10), so that's all
+        // that's new in a frame while you play, and the batches are laid out once for it. Spread over
+        // frames, a base took half a minute, laid out again every frame and only partly batched meanwhile.
+        // Batch pieces switched on while playing: the whole base at once, a moment's hitch.
+        private static void RegisterPending()
+        {
+            int done = 0;
+            for (; done < s_pending.Count; done++)
+            {
+                Component c = s_pending[done];
+                s_pendingSet.Remove(c);
+                s_meshWait.Cancel(c);
+                if (c == null) continue;
+                Piece p = c as Piece;
+                ZNetView nv = p == null ? c as ZNetView : null;
+                Owned old = null;
+                if (p != null) { if (s_byPiece.TryGetValue(p, out old)) s_byPiece.Remove(p); }
+                else if (nv != null && s_still.TryGetValue(nv, out old)) s_still.Remove(nv);
+                s_wasFace.Clear();
+                if (old != null)
+                {
+                    foreach (Inst i in old.Insts) if (i.Face && i.R != null) s_wasFace.Add(i.R);
+                    Release(old);
+                }
+                Owned now = null;
+                if (p != null)
+                {
+                    if (Plugin.BatchPieces.Value || Harvestable(p)) now = RegisterPiece(p);
+                }
+                else if (nv != null && nv.IsValid() && !s_hold.ContainsKey(nv))
+                {
+                    int type = nv.GetZDO().GetPrefab();
+                    if (nv.TryGetComponent<TreeLog>(out var log))
+                    {
+                        bool settled = ShadowCache.SettledLog(log, nv, log.GetComponent<Rigidbody>());
+                        if (settled)
+                        {
+                            nv.GetComponentsInChildren(true, s_rigidFound);
+                            foreach (MeshRenderer r in s_rigidFound) RigidRemoveRenderer(r);
+                            s_rigidFound.Clear();
+                            now = Register(nv, type, true, StillKey(nv), false);
+                        }
+                        else
+                        {
+                            nv.GetComponentsInChildren(true, s_rigidFound);
+                            foreach (MeshRenderer r in s_rigidFound) RigidRegisterRenderer(r);
+                            s_rigidFound.Clear();
+                        }
+                    }
+                    else if (World(nv, out bool harvestable, out bool mutable))
+                    {
+                        now = Register(nv, type, harvestable || mutable, StillKey(nv), !harvestable && !mutable, knownMutableWorld: mutable);
+                    }
+                }
+                if (now != null) { if (p != null) s_byPiece[p] = now; else s_still[nv] = now; }
+                // a part the lights took from its batch, drawn by its own renderer now: the lights near
+                // it sort the object into their lists again
+                if (s_wasFace.Count > 0 && FacesByReach && !StillFace(now)) ShadowCache.PartsSwapped(c);
+            }
+            s_pending.RemoveRange(0, done);
+        }
+
+        private static readonly List<Renderer> s_wasFace = new List<Renderer>();
+        private static bool StillFace(Owned now)
+        {
+            foreach (Renderer r in s_wasFace)
+            {
+                if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) continue;
+                bool face = false;
+                if (now != null) foreach (Inst i in now.Insts) if (i.R == r && i.Face) { face = true; break; }
+                if (!face) return false;
+            }
+            return true;
+        }
+
+        // Answers that are the same for every copy of a piece type, worked out once:
+        // whether the type is left alone, which materials are piece materials, LOD group shapes.
+        private static readonly Dictionary<int, bool> s_skipType = new Dictionary<int, bool>();
+        // Types whose parts come and go as other objects (a cooking station's food, a fermenter's barrel
+        // contents): none of theirs go into the cached maps' batches, as a part gone would stay there.
+        private static readonly Dictionary<int, bool> s_noFaceType = new Dictionary<int, bool>();
+        private static readonly Dictionary<Material, Shader> s_batchShader = new Dictionary<Material, Shader>();
+        private static readonly Dictionary<(int, int), (Vector3, LodType)> s_lodCache = new Dictionary<(int, int), (Vector3, LodType)>();
+
+        // The shader that draws this material's batches, or null: Valheim's renderer draws it.
+        // Rocks with a fresnel rim (black ice, the hateful blood) aren't in WireRock, the one plant with a metal
+        // map isn't in WireVegetation.
+        private static Shader BatchShader(Material m)
+        {
+            if (m == null) return null;
+            if (!s_batchShader.TryGetValue(m, out Shader s))
+            {
+                string name = m.shader != null ? m.shader.name : null;
+                s = name == "Custom/Piece" ? (Plugin.BatchPieces.Value ? PieceShader : null)
+                    : name == "Custom/StaticRock" ? (Plugin.BatchRocks.Value && RockShader != null && RockShader.isSupported && !m.IsKeywordEnabled("_FRESNEL_ON") ? RockShader : null)
+                    : name == "Custom/Vegetation" ? (Plugin.BatchTrees.Value && VegShader != null && VegShader.isSupported && !m.IsKeywordEnabled("_USEMETALMAP_ON") ? VegShader : null)
+                    : null;
+                s_batchShader[m] = s;
+            }
+            return s;
+        }
+
+        private static readonly List<MeshRenderer> s_found = new List<MeshRenderer>(32);
+        private static readonly List<(MeshRenderer, Mesh, Spot, bool, bool, Vector4, int, int)> s_take = new List<(MeshRenderer, Mesh, Spot, bool, bool, Vector4, int, int)>(32); // bool: cached maps only
+        private static readonly List<Material> s_takeMaterials = new List<Material>(64);
+        private static readonly List<LODGroup> s_lodGroups = new List<LODGroup>(4);
+        private static readonly List<Material> s_matList = new List<Material>(4);
+        private static readonly Dictionary<Renderer, (LodType, Vector3, int)> s_lodOf = new Dictionary<Renderer, (LodType, Vector3, int)>();
+        private static readonly HashSet<Renderer> s_lodOther = new HashSet<Renderer>(); // in a LOD group we don't follow (SpeedTree, a fade by width): left alone
+        private static readonly HashSet<Renderer> s_lodFades = new HashSet<Renderer>(); // in one that crossfades
+        private static uint s_itemGen; // GpuItem.Gen
+        private static MaterialPropertyBlock s_block;
+
+        private static readonly int WindmillPrefab = "windmill".GetStableHashCode();
+
+        private static Owned RegisterPiece(Piece p)
+        {
+            if (p.transform.parent != null) return null; // on a ship, a cart, another mod's moving thing
+            ZNetView nv = p.GetComponent<ZNetView>();
+            if (nv == null || !nv.IsValid()) return null; // the build preview, or not a real piece yet
+            // Placeable food has Piece even while it is a loose physics item.
+            // MakePiece enables WearNTear immediately, but destroys its body
+            // at the end of the frame. Only the placed form is static.
+            if (p.TryGetComponent<ItemDrop>(out var item) && !item.IsPiece() &&
+                !(p.TryGetComponent<WearNTear>(out var placedWear) && placedWear.enabled)) return null;
+            int type = nv.GetZDO().GetPrefab();
+            if (type == WindmillPrefab && p.TryGetComponent<WearNTear>(out var wear))
+            {
+                GameObject housing = wear.m_new;
+                if (housing != null && housing.activeInHierarchy && housing.transform.parent == p.transform)
+                    return Register(p, type, true, PieceKey(p), false, housing.transform);
+                return null;
+            }
+            // Only authored stationary, individually parity-checked housing subtrees.
+            Transform fixedHousing = FixedMachineHousing(p, type);
+            if (fixedHousing != null)
+                return Register(p, type, true, PieceKey(p), false, fixedHousing, true);
+            if (!s_skipType.TryGetValue(type, out bool skip))
+                s_skipType[type] = skip =
+                    p.GetComponentInChildren<Door>(true) || p.GetComponentInChildren<Ship>(true) || p.GetComponentInChildren<Vagon>(true) ||
+                    p.GetComponentInChildren<Windmill>(true) || p.GetComponentInChildren<Turret>(true) || p.GetComponentInChildren<Animator>(true) ||
+                    p.GetComponentInChildren<Smelter>(true) || p.GetComponentInChildren<ItemStand>(true) || p.GetComponentInChildren<ArmorStand>(true) ||
+                    p.GetComponentInChildren<MaterialVariation>(true) || UnsupportedVariation(p) ||
+                    p.GetComponentInChildren<ShieldGenerator>(true) || p.GetComponentInChildren<TeleportWorld>(true);
+            if (skip) return null; // parts that move, swap or get their look set later
+            if (!s_noFaceType.TryGetValue(type, out bool noFace))
+                s_noFaceType[type] = noFace = p.GetComponentInChildren<CookingStation>(true) || p.GetComponentInChildren<Fermenter>(true);
+            bool harvestable = Harvestable(p);
+            return Register(p, type, noFace || harvestable, PieceKey(p), !harvestable);
+        }
+
+        private static readonly int SmelterPrefab = "smelter".GetStableHashCode(),
+            ItemStandPrefab = "itemstand".GetStableHashCode(), ItemStandHPrefab = "itemstandh".GetStableHashCode(),
+            TurretPrefab = "piece_turret".GetStableHashCode(), FulingTurretPrefab = "fuling_turret".GetStableHashCode(),
+            ShieldPrefab = "piece_shieldgenerator".GetStableHashCode();
+
+        private static readonly List<Rigidbody> s_housingBodies = new List<Rigidbody>(8);
+        private static readonly List<RandomMaterialValues> s_variations = new List<RandomMaterialValues>(4);
+        private static Transform FixedMachineHousing(Piece p, int type)
+        {
+            Transform root = null;
+            if (type == ShieldPrefab && p.TryGetComponent<ShieldGenerator>(out var shield))
+            {
+                if (shield.m_disabledObject != null && shield.m_disabledObject.activeInHierarchy &&
+                    shield.m_disabledObject.transform.parent == p.transform)
+                    root = shield.m_disabledObject.transform;
+            }
+            else if ((type == SmelterPrefab || type == ItemStandPrefab || type == ItemStandHPrefab ||
+                      type == TurretPrefab || type == FulingTurretPrefab) &&
+                     p.TryGetComponent<WearNTear>(out var wear) && wear.m_new != null &&
+                     wear.m_new.activeInHierarchy && wear.m_new.transform.parent == p.transform)
+            {
+                root = wear.m_new.transform;
+                if (type == TurretPrefab || type == FulingTurretPrefab) root = root.Find("Base");
+            }
+            if (root != null && p.TryGetComponent<ItemStand>(out var stand) && stand.m_attachOther != null &&
+                stand.m_attachOther.IsChildOf(root)) return null;
+            if (root == null || root.GetComponentInChildren<Animator>(true) != null ||
+                root.GetComponentInParent<Animator>(true) != null) return null;
+            root.GetComponentsInChildren(true, s_housingBodies);
+            foreach (Rigidbody rb in s_housingBodies)
+                if (!rb.isKinematic) return null;
+            return root;
+        }
+
+        private static bool UnsupportedVariation(Piece piece)
+        {
+            piece.GetComponentsInChildren(true, s_variations);
+            foreach (RandomMaterialValues variation in s_variations)
+                foreach (var property in variation.m_vectorProperties)
+                    foreach (string name in property.m_propertyNames)
+                        if (name != "_UVOffset") return true;
+            return false;
+        }
+
+        // A piece's or world object's parts into the batches. own: the key a light on it leaves out.
+        private static Owned Register(Component root, int type, bool noFace, uint own, bool batchCachedFaces = true, Transform subtree = null, bool fixedMachine = false, bool? knownMutableWorld = null)
+        {
+            if (s_block == null) s_block = new MaterialPropertyBlock();
+
+            // the renderers we can take, and whether their models are in the shared ones yet
+            bool wait = false;
+            MineRock5 combinedOre = root as MineRock5 ?? root.GetComponent<MineRock5>();
+            bool mutableWorld = knownMutableWorld ?? (root is ZNetView mutableView && MutableWorld(mutableView));
+            s_take.Clear(); s_takeMaterials.Clear();
+            if (subtree != null) subtree.GetComponentsInChildren(true, s_found);
+            else root.GetComponentsInChildren(true, s_found);
+            foreach (MeshRenderer r in s_found)
+            {
+                if (!r.enabled || !r.gameObject.activeInHierarchy || r.isPartOfStaticBatch || (r.forceRenderingOff && !FarLandsLink.Hides(r))) continue;
+                if (combinedOre != null && r != OreCombinedRenderer(combinedOre)) continue;
+                if (mutableWorld && r.GetComponentInParent<ZNetView>() != root) continue;
+                if (mutableWorld && combinedOre == null &&
+                    r.GetComponentInParent<StaticPhysics>(true) is StaticPhysics physics &&
+                    physics.transform != root.transform) continue;
+                MeshFilter mf = r.GetComponent<MeshFilter>();
+                Mesh mesh = mf != null ? mf.sharedMesh : null;
+                if (mesh == null) continue;
+                r.GetSharedMaterials(s_matList);
+                if (s_matList.Count == 0 || s_matList.Count > mesh.subMeshCount) continue;
+                if (fixedMachine && s_matList.Exists(m => m == null || m.shader.name != "Custom/Piece")) continue;
+                bool ok = r.shadowCastingMode != ShadowCastingMode.TwoSided;
+                foreach (Material m in s_matList)
+                    if (BatchShader(m) == null) { ok = false; break; }
+                // Another shader (Grausten stone, a feast, candles), or both sides: Valheim's renderer still
+                // draws it, the cached maps take it from a batch where it goes in as a plain model
+                bool faceOnly = false;
+                if (!ok)
+                {
+                    if (noFace || r.shadowCastingMode == ShadowCastingMode.Off) continue;
+                    foreach (Material m in s_matList)
+                        if (ShadowCache.FromBatches(r, m, out bool flat) && flat) { faceOnly = true; break; }
+                    if (!faceOnly) continue;
+                }
+                bool varied = false, unsupported = false;
+                Vector4 uv = default;
+                if (r.HasPropertyBlock())
+                {
+                    r.GetPropertyBlock(s_block);
+                    if (!s_block.isEmpty)
+                    {
+                        if (faceOnly || !PieceShader.keywordSpace.FindKeyword("WIRE_UV_INSTANCE").isValid || !Block.OnlyUV(r) || !s_block.HasVector(UvId)) continue;
+                        foreach (Material m in s_matList) if (BatchShader(m) != PieceShader) { unsupported = true; break; }
+                        if (unsupported) continue;
+                        varied = true; uv = s_block.GetVector(UvId);
+                    }
+                    // A per-material block overrides the renderer-wide block.
+                    for (int sub = 0; sub < s_matList.Count; sub++)
+                    {
+                        r.GetPropertyBlock(s_block, sub);
+                        if (!s_block.isEmpty) { unsupported = true; break; }
+                    }
+                    if (unsupported) continue;
+                }
+                Spot spot = SpotOf(mesh);
+                if (spot.Bad) continue;
+                if (!spot.Ready)
+                {
+                    s_meshWait.Wait(root,spot);
+                    wait = true;
+                    continue;
+                }
+                int materialAt=s_takeMaterials.Count; if(!faceOnly)s_takeMaterials.AddRange(s_matList); s_take.Add((r, mesh, spot, faceOnly, varied, uv, materialAt, s_matList.Count));
+            }
+            s_found.Clear(); s_matList.Clear();
+            if (wait || s_take.Count == 0) { s_take.Clear(); s_takeMaterials.Clear(); return null; }
+
+            // which LOD each renderer belongs to
+            s_lodOf.Clear(); s_lodOther.Clear(); s_lodFades.Clear();
+            root.GetComponentsInChildren(true, s_lodGroups);
+            for (int gi = 0; gi < s_lodGroups.Count; gi++)
+            {
+                LODGroup g = s_lodGroups[gi];
+                if (!g.enabled) continue; // switched off: its renderers draw at every distance
+                LOD[] lods = g.GetLODs();
+                bool fades = g.fadeMode == LODFadeMode.CrossFade && g.animateCrossFading;
+                if ((g.fadeMode != LODFadeMode.None && !fades) || lods.Length > 30)
+                {
+                    foreach (LOD l in lods) foreach (Renderer r in l.renderers) if (r != null) s_lodOther.Add(r);
+                    continue;
+                }
+                if (lods.Length == 0) continue;
+                Vector3 scale = g.transform.lossyScale;
+                LodType t;
+                if (s_lodCache.TryGetValue((type, gi), out var known) && known.Item1 == scale) t = known.Item2;
+                else s_lodCache[(type, gi)] = (scale, t = TypeFor(g, lods));
+                Vector3 at = g.transform.TransformPoint(g.localReferencePoint);
+                for (int k = 0; k < lods.Length; k++)
+                    foreach (Renderer r in lods[k].renderers)
+                        if (r != null)
+                        {
+                            s_lodOf.TryGetValue(r, out var prev);
+                            if (fades) s_lodFades.Add(r);
+                            s_lodOf[r] = (t, at, (prev.Item1 == t ? prev.Item3 : 0) | (1 << k));
+                        }
+            }
+            s_lodGroups.Clear();
+
+            Owned o = null;
+            foreach ((MeshRenderer r, Mesh mesh, Spot spot, bool faceOnly, bool varied, Vector4 uv, int materialAt, int materialCount) in s_take)
+            {
+                if (s_lodOther.Contains(r)) continue;
+                if (faceOnly) { o = TakeFaceOnly(root, o, r, spot, own); continue; }
+                ShadowCastingMode cast = r.shadowCastingMode;
+
+                if (o == null) o = new Owned { Root = root };
+                var key = new BatchKey
+                {
+                    Layer = r.gameObject.layer, Cast = cast, Receive = r.receiveShadows, Probes = r.lightProbeUsage,
+                    Reflect = r.reflectionProbeUsage, Mesh = spot.Geometry, VariedUV = varied,
+                    // Pieces stand still: camera motion, as Unity gives a still renderer. Per-object
+                    // motion would make Unity draw the batches into the motion vectors without the
+                    // pieces' positions (wrong vectors: flicker with DLAA and other upscalers).
+                    Motion = r.motionVectorGenerationMode == MotionVectorGenerationMode.ForceNoMotion ? MotionVectorGenerationMode.ForceNoMotion : MotionVectorGenerationMode.Camera,
+                };
+                bool inLod = s_lodOf.TryGetValue(r, out var lod);
+                var gi = new GpuInst { O2W = r.localToWorldMatrix, W2O = r.worldToLocalMatrix };
+                gi.W2O.m33 = gi.O2W.determinant < 0f ? -1f : 1f;
+                Bounds box = r.bounds;
+                int rendererStart = o.Insts.Count;
+                for (int sub = 0; sub < materialCount; sub++)
+                {
+                    key.Sub = sub; key.Mat = s_takeMaterials[materialAt+sub];
+                    bool flat = false;
+                    var inst = new Inst { R = r, O = o, Box = box, Fades = inLod && s_lodFades.Contains(r),
+                        Face = batchCachedFaces && cast != ShadowCastingMode.Off && ShadowCache.FromBatches(r, s_takeMaterials[materialAt+sub], out flat) };
+                    inst.FaceFlat = flat;
+                    Add(inst, key, spot);
+                    inst.Slot = TakeSlot();
+                    s_inst[inst.Slot] = gi;
+                    if (varied) { s_uvOffsets[inst.Slot] = uv; s_uvDirty.Add(inst.Slot); }
+                    s_items[inst.Slot] = new GpuItem
+                    {
+                        Center = box.center, Extents = box.extents, Batch = (uint)inst.B.Id,
+                        LodPoint = inLod ? lod.Item2 : Vector3.zero,
+                        Lod = inLod ? (uint)lod.Item1.First | ((uint)lod.Item1.Heights.Length << 16) : 0u,
+                        Mask = inLod ? (uint)lod.Item3 : 0u, Pad0 = own, // a light leaves out its own piece
+                        Gen = ++s_itemGen, Pad2 = (uint)inst.MaterialRow,
+                    };
+                    if (inst.Fades) s_fadeParts++;
+                    SetFlags(inst);
+                    o.Insts.Add(inst);
+                }
+                o.Renderers.Add(r);
+                RegisterRendererParts(s_byRenderer, r, o, rendererStart);
+                r.forceRenderingOff = !s_paused || FarLandsLink.Hides(r);
+            }
+            s_take.Clear(); s_takeMaterials.Clear(); s_matList.Clear();
+
+            return o == null || o.Insts.Count == 0 ? null : o;
+        }
+
+        // A part Valheim keeps drawing: its plain-model parts into batches the cached maps alone draw from.
+        private static Owned TakeFaceOnly(Component root, Owned o, MeshRenderer r, Spot spot, uint own)
+        {
+            r.GetSharedMaterials(s_matList);
+            var gi = new GpuInst { O2W = r.localToWorldMatrix, W2O = r.worldToLocalMatrix };
+            gi.W2O.m33 = gi.O2W.determinant < 0f ? -1f : 1f;
+            Bounds box = r.bounds;
+            // one key for the rest: the maps draw it however it casts
+            var key = new BatchKey { Mesh = spot.Geometry, Cast = ShadowCastingMode.On, FaceOnly = true };
+            bool any = false;
+            int rendererStart = o?.Insts.Count ?? 0;
+            for (int sub = 0; sub < s_matList.Count; sub++)
+            {
+                if (!ShadowCache.FromBatches(r, s_matList[sub], out bool flat) || !flat) continue;
+                if (o == null) o = new Owned { Root = root };
+                key.Sub = sub; key.Mat = ShadowCache.FlatCaster(s_matList[sub]);
+                var inst = new Inst { R = r, O = o, Box = box, Face = true, FaceFlat = true };
+                Add(inst, key, spot);
+                inst.Slot = TakeSlot();
+                s_inst[inst.Slot] = gi;
+                s_items[inst.Slot] = new GpuItem
+                {
+                    Center = box.center, Extents = box.extents, Batch = (uint)inst.B.Id, Pad0 = own,
+                };
+                SetFlags(inst);
+                o.Insts.Add(inst);
+                any = true;
+            }
+            if (any) { o.FaceRenderers.Add(r); RegisterRendererParts(s_faceBy, r, o, rendererStart); }
+            s_matList.Clear();
+            return o;
+        }
+
+        private static void RegisterRendererParts(Dictionary<Renderer, Inst> map, Renderer r, Owned o, int start)
+        {
+            Inst first = o.Insts[start];
+            for (int k = start + 1; k < o.Insts.Count; k++)
+                o.Insts[k - 1].NextRenderer = o.Insts[k];
+            if (map.TryGetValue(r, out Inst previous) && ReferenceEquals(previous.O, o))
+            {
+                while (previous.NextRenderer != null) previous = previous.NextRenderer;
+                previous.NextRenderer = first;
+            }
+            else map[r] = first;
+        }
+
+        private static void SetFlags(Inst i)
+        {
+            uint f = 0;
+            if (!FarLandsLink.Hides(i.R))
+            {
+                if (i.B.Key.FaceOnly) f = 16;
+                else
+                {
+                    ShadowCastingMode cast = i.B.Key.Cast;
+                    if (cast != ShadowCastingMode.ShadowsOnly) f |= 1;
+                    if (cast == ShadowCastingMode.On) f |= 2;
+                    if (s_items[i.Slot].Lod != 0) { f |= 8; if (i.Fades) f |= 32; }
+                    if (i.Face) f |= 16;
+                    if (i.B.Key.Dynamic) f |= 64;
+                }
+            }
+            uint old=s_items[i.Slot].Flags; if(old==f)return; ChangeGroupFlags(i.B.G,old,f);
+            s_items[i.Slot].Flags=f;
+            Touch(i.Slot);
+        }
+        private static void ChangeGroupFlags(Group g,uint old,uint next)
+        {
+            g.ScreenParts+=(int)(next&1)-(int)(old&1);
+            g.ShadowParts+=(int)((next>>1)&1)-(int)((old>>1)&1);
+        }
+        private static void SlotTaken(int slot)
+        {
+            if(slot>=s_liveEnd)s_liveEnd=slot+1;
+        }
+        private static void SlotFreed(int slot)
+        {
+            if(slot!=s_liveEnd-1)return;
+            while(s_liveEnd>0 && s_items[s_liveEnd-1].Batch==Free)s_liveEnd--;
+        }
+        private static int TakeSlot()
+        {
+            int s;
+            if (s_freeSlots.Count > 0) s = s_freeSlots.Pop();
+            else
+            {
+                s = s_slots++;
+                if (s >= s_inst.Length)
+                {
+                    int cap = s_inst.Length * 2;
+                    System.Array.Resize(ref s_inst, cap);
+                    System.Array.Resize(ref s_items, cap);
+                    System.Array.Resize(ref s_uvOffsets, cap);
+                }
+            }
+            SlotTaken(s); s_matrixDirty.Add(s);
+            s_itemDirty.Add(s);
+            return s;
+        }
+
+        private static void Touch(int slot) => s_itemDirty.Add(slot);
+
+        // Back to a normal renderer.
+        private static void Release(Owned o)
+        {
+            foreach (Inst i in o.Insts) Remove(i);
+            foreach (Renderer r in o.Renderers)
+            {
+                // Destroyed Unity objects still have managed dictionary keys.
+                if (ReferenceEquals(r, null)) continue;
+                s_byRenderer.Remove(r);
+                if (r == null) continue;
+                r.forceRenderingOff = FarLandsLink.Hides(r); // FarLands still has it hidden
+            }
+            foreach (Renderer r in o.FaceRenderers) if (!ReferenceEquals(r, null)) s_faceBy.Remove(r);
+        }
+
+        internal static void Gone(Piece p)
+        {
+            if (!s_active || ReferenceEquals(p, null)) return;
+            if (s_byPiece.TryGetValue(p, out Owned o)) { Release(o); s_byPiece.Remove(p); }
+            s_meshWait.Cancel(p);
+            if (s_pendingSet.Remove(p)) s_pending.Remove(p);
+        }
+
+        // FarLands hid this renderer or gave it back (FarLandsLink): its parts leave or rejoin the lists.
+        internal static void FarLandsChanged(Renderer r)
+        {
+            if (!s_active) return;
+            SortAgain(r.transform.root); // FarLands hid or showed a part: lights go through it again
+            bool hidden = FarLandsLink.Hides(r);
+            if (s_rigidByRenderer.TryGetValue(r, out RigidSource rigid) && rigid.Owned) { RigidSetOwned(rigid, true); if (rigid.Packed != null) foreach (Inst i in rigid.Packed.Insts) if (i.B != null) SetFlags(i); s_cull = true; }
+            if (s_byRenderer.TryGetValue(r, out Inst first))
+            {
+                for (Inst i = first; i != null; i = i.NextRenderer) if (i.R == r && i.B != null) SetFlags(i);
+                if (!hidden) r.forceRenderingOff = !s_paused;
+                s_cull = true;
+            }
+            if (s_faceBy.TryGetValue(r, out Inst faceFirst))
+                for (Inst i = faceFirst; i != null; i = i.NextRenderer) if (i.R == r && i.B != null) SetFlags(i);
+        }
+
+        // ---- Point lights' cached maps ----
+        // A cube face took every piece near the light one draw at a time (ShadowCache.DrawDirect): about
+        // 3 ms a face at a base, redrawn after each placement or break. The batches it touches are drawn
+        // instead, the card picking their pieces that reach the face (FaceCull), into the same depth pass
+        // and with the same shadow pass the pieces' own renderers had (ShadowCache.DrawRippledInto).
+        private static GraphicsBuffer s_faceIdBuf, s_faceArgsBuf, s_faceListBuf;
+        private static uint[] s_faceIdArr = new uint[64];
+        private static int s_faceCount, s_kFace = -1, s_castPass = -1;
+        private static int s_kFaceTile = -1, s_kFacePack = -1;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FaceTileJob { public uint Draw, Tile, First, Count; }
+        private static FaceTileJob[] s_faceJobs = new FaceTileJob[64];
+        private static GraphicsBuffer s_faceJobsBuf, s_faceCountsBuf, s_faceTempBuf;
+        private static readonly int FaceTilesId = Shader.PropertyToID("_WireFaceTiles"),
+            FaceTileCountsId = Shader.PropertyToID("_WireFaceTileCounts"),
+            FaceTempId = Shader.PropertyToID("_WireFaceTemp");
+
+
+        private static readonly Dictionary<Material, Material> s_faceMats = new Dictionary<Material, Material>();
+        private static MaterialPropertyBlock s_faceProps;
+        private static readonly int FaceIdsId = Shader.PropertyToID("_WireFaceIds"), ArgsInId = Shader.PropertyToID("_WireArgsIn"),
+            FaceArgsId = Shader.PropertyToID("_WireFaceArgs"), FaceListRwId = Shader.PropertyToID("_WireFaceListRW"),
+            LightId = Shader.PropertyToID("_WireLight"), FaceBitId = Shader.PropertyToID("_WireFaceBit"), SkipId = Shader.PropertyToID("_WireSkip"),
+            DrawArgsId = Shader.PropertyToID("unity_IndirectDrawArgs"), CommandId = Shader.PropertyToID("unity_BaseCommandID");
+
+        // The batch a cached face takes this renderer part from, or -1: drawn by its renderer.
+        internal static bool TryBoundRippledFacePart(Renderer r, int sub, out Bounds box)
+        {
+            box = default;
+            if (!s_active || r == null) return false;
+            if (!s_byRenderer.TryGetValue(r, out Inst first) && !s_faceBy.TryGetValue(r, out first)) return false;
+            for (Inst i = first; i != null; i = i.NextRenderer)
+            {
+                Batch b = i.B;
+                if (i.R != r || b == null || b.Key.Sub != sub || !i.Face || i.FaceFlat) continue;
+                if (b.G == null || b.Key.Mesh == null) return false;
+                Material mine = b.G.Rp.material;
+                if (mine == null || (mine.shader != PieceShader && mine.shader != RockShader)) return false;
+                if (s_faceMats.TryGetValue(mine, out Material draw) && draw != null) mine = draw;
+                if (!mine.HasProperty("_RippleDistance")) return false;
+                float displacement = Mathf.Abs(mine.GetFloat("_RippleDistance"));
+                GpuInst gpu = s_inst[i.Slot];
+                // Both shipped ripple shaders multiply three bounded sine
+                // products by RippleDistance, then by W2O and O2W. Piece's
+                // 0.4 y factor only narrows this conservative component box.
+                if (!ShadowCache.TryBoundMesh(gpu.O2W, gpu.W2O, b.S.LocalBounds, displacement, out box))
+                    return false;
+                box.Encapsulate(i.Box);
+                return true;
+            }
+            return false;
+        }
+        internal static int FaceBatch(Renderer r, int sub, out bool flat)
+        {
+            flat = false;
+            if (!s_active || r == null) return -1;
+            if (!s_byRenderer.TryGetValue(r, out Inst first))
+            {
+                if (!s_faceBy.TryGetValue(r, out first)) return -1;
+                // Valheim switched it off since (a fire's logs, a feast eaten): out of its batch now, before
+                // the face's cull, and the piece looked at again
+                if (!r.enabled || !r.gameObject.activeInHierarchy) { DropFaceOnly(r, first.O); return -1; }
+            }
+            for (Inst i = first; i != null; i = i.NextRenderer)
+                if (i.R == r && i.B != null && i.B.Key.Sub == sub)
+                {
+                    if (!i.Face) return -1;
+                    flat = i.FaceFlat;
+                    return i.B.Id;
+                }
+            return -1;
+        }
+
+        // A cached face takes the batches by the light's reach (OnePass.DrawDirect): their pieces were left
+        // out of its lists (SortRoot), FaceCull picks the ones that reach the face.
+        internal static bool FacesByReach => s_active;
+
+        private static readonly List<Renderer> s_gone = new List<Renderer>();
+        private static readonly ShadowSpatialIndex<Inst> s_staticFaces = new ShadowSpatialIndex<Inst>();
+        private static readonly List<Inst> s_staticCandidates = new List<Inst>(128);
+        private static readonly Dictionary<Batch, List<Inst>> s_staticChecks = new Dictionary<Batch, List<Inst>>();
+        private static readonly Stack<List<Inst>> s_staticCheckFree = new Stack<List<Inst>>();
+        private static uint[] s_staticCheckBits = new uint[32];
+        private static readonly int[] s_lowBit = { 0,1,28,2,29,14,24,3,30,22,20,15,25,17,4,8,
+            31,27,13,23,21,19,16,7,26,12,18,6,11,5,10,9 };
+        private static int LowBitIndex(uint value) =>
+            s_lowBit[unchecked((value & (0u - value)) * 0x077CB531u) >> 27];
+
+        private static void CollectGoneFaceMembers(Batch batch, List<Inst> candidates)
+        {
+            // Visit exactly the original member order without a comparison
+            // sort or walking the whole batch. Previous removals can swap
+            // indices, so build the bitset from their current indices.
+            int words = (batch.Members.Count + 31) >> 5;
+            if (s_staticCheckBits.Length < words) System.Array.Resize(ref s_staticCheckBits, Mathf.NextPowerOfTwo(words));
+            System.Array.Clear(s_staticCheckBits, 0, words);
+            foreach (Inst i in candidates)
+                if (i.B == batch) s_staticCheckBits[i.Index >> 5] |= 1u << (i.Index & 31);
+            s_gone.Clear();
+            for (int w = 0; w < words; w++)
+            {
+                uint bits = s_staticCheckBits[w];
+                while (bits != 0)
+                {
+                    Inst i = batch.Members[(w << 5) + LowBitIndex(bits)];
+                    bits &= bits - 1;
+                    if ((i.R == null || !i.R.enabled || !i.R.gameObject.activeInHierarchy) && !s_gone.Contains(i.R))
+                        s_gone.Add(i.R);
+                }
+            }
+        }
+
+        internal static ulong FaceMembershipRevision { get; private set; }
+
+        private static readonly List<Batch> s_faceAccepted = new List<Batch>();
+        private static bool s_faceNeighborhoodValid;
+        private static ulong s_faceNeighborhoodRevision;
+        private static Vector3 s_faceNeighborhoodCenter;
+        private static float s_faceNeighborhoodRange;
+
+        private static void ClearFaceNeighborhood()
+        {
+            s_faceNeighborhoodValid = false;
+            foreach (List<Inst> list in s_staticChecks.Values) { list.Clear(); s_staticCheckFree.Push(list); }
+            s_staticChecks.Clear(); s_staticCandidates.Clear(); s_faceAccepted.Clear();
+        }
+
+        internal static void NearBatches(Vector3 c, float range, List<int> ids, List<bool> flats, List<Bounds> boxes, bool retain)
+        {
+            float range2 = range * range;
+            ulong revision = FaceMembershipRevision;
+            bool hadNeighborhood = s_faceNeighborhoodValid;
+            bool reuse = hadNeighborhood && revision == s_faceNeighborhoodRevision &&
+                s_faceNeighborhoodCenter.Equals(c) && s_faceNeighborhoodRange.Equals(range);
+            s_faceNeighborhoodValid = false;
+            try
+            {
+                if (!reuse)
+                {
+                    if (hadNeighborhood) ClearFaceNeighborhood();
+                    s_staticFaces.Query(c, range, s_staticCandidates);
+                    foreach (Inst i in s_staticCandidates)
+                    {
+                        Batch b = i.B;
+                        if (b == null || i.Box.SqrDistance(c) > range2) continue;
+                        if (!s_staticChecks.TryGetValue(b, out List<Inst> list))
+                        {
+                            list = s_staticCheckFree.Count != 0 ? s_staticCheckFree.Pop() : new List<Inst>(8);
+                            s_staticChecks.Add(b, list);
+                        }
+                        list.Add(i);
+                    }
+                    s_staticCandidates.Clear();
+                }
+                int resume = 0;
+                if (reuse)
+                {
+                    foreach (Batch b in s_faceAccepted)
+                    {
+                        // Renderer visibility can change without membership events.
+                        if (b.Key.FaceOnly && s_staticChecks.TryGetValue(b, out List<Inst> list))
+                        {
+                            CollectGoneFaceMembers(b, list);
+                            foreach (Renderer r in s_gone)
+                                if (r != null && s_faceBy.TryGetValue(r, out Inst first)) DropFaceOnly(r, first.O);
+                        }
+                        if (b.G != null && b.FaceItems > 0)
+                        {
+                            ids.Add(b.Id); flats.Add(b.FaceFlat); boxes.Add(b.FaceBox);
+                        }
+                        resume = b.Id + 1;
+                        // Removal can affect a later batch's box or members. Resume
+                        // the original ordered traversal at the next ID, not a stale set.
+                        if (revision != FaceMembershipRevision) break;
+                    }
+                    if (revision == FaceMembershipRevision) resume = s_batchList.Count;
+                }
+                for (int k = resume; k < s_batchList.Count; k++)
+                {
+                    Batch b = s_batchList[k];
+                    if (b == null || b.G == null || b.FaceItems <= 0) continue;
+                    if (b.FaceBoxDirty)
+                    {
+                        b.FaceBoxDirty = false;
+                        bool any = false;
+                        foreach (Inst i in b.Members)
+                            if (i.Face) { if (any) b.FaceBox.Encapsulate(i.Box); else { b.FaceBox = i.Box; any = true; } }
+                    }
+                    if (b.FaceBox.SqrDistance(c) > range2) continue;
+                    if (b.Key.FaceOnly && s_staticChecks.TryGetValue(b, out List<Inst> list))
+                    {
+                        CollectGoneFaceMembers(b, list);
+                        foreach (Renderer r in s_gone)
+                            if (r != null && s_faceBy.TryGetValue(r, out Inst first)) DropFaceOnly(r, first.O);
+                        if (b.G == null || b.FaceItems <= 0) continue;
+                    }
+                    ids.Add(b.Id); flats.Add(b.FaceFlat); boxes.Add(b.FaceBox);
+                    if (!reuse && retain) s_faceAccepted.Add(b);
+                }
+                if (retain && revision == FaceMembershipRevision)
+                {
+                    s_faceNeighborhoodRevision = revision;
+                    s_faceNeighborhoodCenter = c;
+                    s_faceNeighborhoodRange = range;
+                    s_faceNeighborhoodValid = true;
+                }
+            }
+            finally
+            {
+                if (!s_faceNeighborhoodValid) ClearFaceNeighborhood();
+                s_gone.Clear();
+            }
+        }
+        // ---- Lights sorting objects into their lists (ShadowCache.SortRoot) ----
+        // An object whose every part is in batches gives a light nothing to sort: the light takes it by
+        // reach (OnePass.DrawDirect). Once one light found that, the others skip going through its parts,
+        // until it changes: taken over again (a new Owned), its look changed (Resort), a part dropped.
+        private static Owned OwnedOf(Transform root)
+        {
+            Piece p = root.GetComponent<Piece>();
+            if (p != null) return s_byPiece.TryGetValue(p, out Owned o) && !s_pendingSet.Contains(p) ? o : null;
+            ZNetView nv = root.GetComponent<ZNetView>();
+            return nv != null && s_still.TryGetValue(nv, out Owned s) && !s_pendingSet.Contains(nv) ? s : null;
+        }
+
+        internal static bool NothingToSort(Transform root)
+        {
+            if (!FacesByReach) return false;
+            Owned o = OwnedOf(root);
+            return o != null && o.NothingLeft;
+        }
+
+        internal static void SortedNothing(Transform root)
+        {
+            if (!FacesByReach) return;
+            Owned o = OwnedOf(root);
+            if (o != null) o.NothingLeft = true;
+        }
+
+        internal static void SortAgain(Transform root)
+        {
+            Owned o = OwnedOf(root);
+            if (o != null) o.NothingLeft = false;
+        }
+        private static void DropFaceOnly(Renderer r, Owned o)
+        {
+            for (int k = o.Insts.Count - 1; k >= 0; k--)
+                if (o.Insts[k].R == r) { Remove(o.Insts[k]); o.Insts.RemoveAt(k); }
+            o.FaceRenderers.Remove(r);
+            o.NothingLeft = false; // sorted again when it's back
+            s_faceBy.Remove(r);
+            if (o.Root != null) Changed(o.Root);
+        }
+
+        // The key FaceCull leaves out (a light's own piece), 0 for none.
+        internal static uint PieceKey(Piece p) => p != null ? (uint)p.GetInstanceID() : 0u;
+
+        // Picks the listed batches' pieces that reach this face. Recorded before the face's depth pass.
+        internal static bool FaceCull(CommandBuffer cb, List<int> ids, Vector3 light, float range, int face, uint skip)
+        {
+            s_faceCount = 0;
+            if (!s_active || ids.Count == 0 || s_groups.Count == 0) return false;
+            SendMeasured(); // what changed since the frame's own (a piece broken last frame)
+            if (s_itemBuf == null || s_batchBuf == null || s_argsBuf == null || s_listBuf == null) return false;
+
+            int n = ids.Count;
+            PrepareFaceIds(ids);
+            if (s_faceIdBuf == null || s_faceIdBuf.count < n)
+            {
+                s_faceIdsUploaded = false;
+                s_faceIdBuf?.Release(); s_faceArgsBuf?.Release();
+                int cap = Mathf.NextPowerOfTwo(Mathf.Max(n, 64));
+                s_faceIdBuf = new GraphicsBuffer(GraphicsBuffer.Target.Structured, cap, 4);
+                s_faceArgsBuf = new GraphicsBuffer(GraphicsBuffer.Target.IndirectArguments, cap * 5, 4);
+            }
+            int faceCapacity = Mathf.NextPowerOfTwo(Mathf.Max(s_shownListSize, 1024));
+            if (s_faceListBuf == null || s_faceListBuf.count < faceCapacity)
+            {
+                s_faceListBuf?.Release();
+                s_faceListBuf = new GraphicsBuffer(GraphicsBuffer.Target.Structured, faceCapacity, 4);
+            }
+            if (!s_faceIdsUploaded)
+            {
+                cb.SetBufferData(s_faceIdBuf, s_faceIdArr, 0, 0, n);
+                s_faceIdsRecorded = true;
+            }
+            ComputeShader cs = CullCompute;
+            cb.SetComputeVectorParam(cs, LightId, new Vector4(light.x, light.y, light.z, range));
+            cb.SetComputeIntParam(cs, FaceBitId, 1 << face);
+            cb.SetComputeIntParam(cs, SkipId, unchecked((int)skip));
+            if (!TryFaceTiles(cb, cs, ids))
+            {
+                // Hardware dispatch limit only; no workload-size or old-bundle fallback.
+                if (s_kFace < 0) s_kFace = cs.FindKernel("FaceCull");
+                cb.SetComputeBufferParam(cs, s_kFace, FaceIdsId, s_faceIdBuf);
+                cb.SetComputeBufferParam(cs, s_kFace, BatchesId, s_batchBuf);
+                cb.SetComputeBufferParam(cs, s_kFace, MembersId, s_memberBuf);
+                cb.SetComputeBufferParam(cs, s_kFace, ItemsId, s_itemBuf);
+                cb.SetComputeBufferParam(cs, s_kFace, ArgsInId, s_argsBuf);
+                cb.SetComputeBufferParam(cs, s_kFace, FaceArgsId, s_faceArgsBuf);
+                cb.SetComputeBufferParam(cs, s_kFace, FaceListRwId, s_faceListBuf);
+                cb.DispatchCompute(cs, s_kFace, n, 1, 1);
+            }
+            s_faceCount = n;
+            return true;
+        }
+
+        // FaceCull's pieces (ids[from..from+count]) into the face: by their shadow pass into the depth pass,
+        // from both sides as the face's other casters, or (flat) as DrawDirect's models (WireShadowFrontBack pass 3).
+        private static int[] s_faceTileCounts = new int[64], s_faceTileScratch = new int[64];
+        private static int s_faceTileLayoutCount = -1, s_faceTileMulti;
+        private static bool s_faceTilesUploaded, s_faceTilesRecorded;
+
+        private static int s_faceIdCount = -1;
+        private static bool s_faceIdsUploaded, s_faceIdsRecorded;
+        private static void PrepareFaceIds(List<int> ids)
+        {
+            int n = ids.Count;
+            if (s_faceIdArr.Length < n) System.Array.Resize(ref s_faceIdArr, Mathf.NextPowerOfTwo(n));
+            int first = 0;
+            if (s_faceIdCount == n)
+            {
+                while (first < n && s_faceIdArr[first] == (uint)ids[first]) first++;
+                if (first == n) return;
+            }
+            s_faceIdsUploaded = false;
+            for (int k = first; k < n; k++) s_faceIdArr[k] = (uint)ids[k];
+            s_faceIdCount = n;
+        }
+
+        internal static void BeginFaceTileSubmission()
+        {
+            s_faceTilesRecorded = s_faceIdsRecorded = false;
+        }
+        internal static void CommitFaceTileSubmission()
+        {
+            if (s_faceTilesRecorded) s_faceTilesUploaded = true;
+            if (s_faceIdsRecorded) s_faceIdsUploaded = true;
+            s_faceTilesRecorded = s_faceIdsRecorded = false;
+        }
+
+        private static bool PrepareFaceTileLayout(List<int> ids, out int jobs, out int multi)
+        {
+            jobs = multi = 0;
+            int n = ids.Count;
+            if (s_faceTileScratch.Length < n)
+                System.Array.Resize(ref s_faceTileScratch, Mathf.NextPowerOfTwo(n));
+            bool same = s_faceTileLayoutCount == n;
+            for (int k = 0; k < n; k++)
+            {
+                int id = ids[k];
+                if (id < 0 || id >= s_batchList.Count || s_batchList[id] == null) return false;
+                int count = Mathf.Max(1, (s_batchList[id].Members.Count + 255) / 256);
+                jobs += count;
+                if (jobs > 65535) return false;
+                s_faceTileScratch[k] = count;
+                if (same && s_faceTileCounts[k] != count) same = false;
+            }
+            if (same)
+            {
+                multi = s_faceTileMulti;
+                return true;
+            }
+            if (s_faceJobs.Length < jobs) System.Array.Resize(ref s_faceJobs, Mathf.NextPowerOfTwo(jobs));
+            int next = 0;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                for (int k = 0; k < n; k++)
+                {
+                    int count = s_faceTileScratch[k];
+                    if ((count == 1) != (pass == 1)) continue;
+                    int first = next;
+                    for (int j = 0; j < count; j++)
+                        s_faceJobs[next++] = new FaceTileJob { Draw = (uint)k, Tile = (uint)j, First = (uint)first, Count = (uint)count };
+                }
+                if (pass == 0) multi = next;
+            }
+            int[] old = s_faceTileCounts; s_faceTileCounts = s_faceTileScratch; s_faceTileScratch = old;
+            s_faceTileLayoutCount = n; s_faceTileMulti = multi;
+            s_faceTilesUploaded = false;
+            return true;
+        }
+
+        private static bool TryFaceTiles(CommandBuffer cb, ComputeShader cs, List<int> ids)
+        {
+            if (s_kFaceTile < 0)
+            {
+                s_kFaceTile = cs.FindKernel("FaceTileCull");
+                s_kFacePack = cs.FindKernel("FaceTilePack");
+            }
+            if (!PrepareFaceTileLayout(ids, out int jobs, out int multi)) return false;
+            if (s_faceJobsBuf == null || s_faceJobsBuf.count < jobs)
+            {
+                s_faceTilesUploaded = false;
+                s_faceJobsBuf?.Release(); s_faceCountsBuf?.Release();
+                int cap = Mathf.NextPowerOfTwo(Mathf.Max(jobs, 64));
+                s_faceJobsBuf = new GraphicsBuffer(GraphicsBuffer.Target.Structured, cap, 16);
+                s_faceCountsBuf = new GraphicsBuffer(GraphicsBuffer.Target.Structured, cap, 4);
+            }
+            int tempSize = multi == 0 ? 1 : s_faceListBuf.count;
+            if (s_faceTempBuf == null || s_faceTempBuf.count < tempSize)
+            {
+                s_faceTempBuf?.Release();
+                s_faceTempBuf = new GraphicsBuffer(GraphicsBuffer.Target.Structured, tempSize, 4);
+            }
+            if (!s_faceTilesUploaded)
+            {
+                cb.SetBufferData(s_faceJobsBuf, s_faceJobs, 0, 0, jobs);
+                s_faceTilesRecorded = true;
+            }
+            int k0 = s_kFaceTile, k1 = s_kFacePack;
+            cb.SetComputeBufferParam(cs, k0, FaceIdsId, s_faceIdBuf);
+            cb.SetComputeBufferParam(cs, k0, BatchesId, s_batchBuf);
+            cb.SetComputeBufferParam(cs, k0, MembersId, s_memberBuf);
+            cb.SetComputeBufferParam(cs, k0, ItemsId, s_itemBuf);
+            cb.SetComputeBufferParam(cs, k0, FaceTilesId, s_faceJobsBuf);
+            cb.SetComputeBufferParam(cs, k0, FaceTileCountsId, s_faceCountsBuf);
+            cb.SetComputeBufferParam(cs, k0, FaceTempId, s_faceTempBuf);
+            cb.SetComputeBufferParam(cs, k0, ArgsInId, s_argsBuf);
+            cb.SetComputeBufferParam(cs, k0, FaceArgsId, s_faceArgsBuf);
+            cb.SetComputeBufferParam(cs, k0, FaceListRwId, s_faceListBuf);
+            cb.DispatchCompute(cs, k0, jobs, 1, 1);
+            if (multi == 0) return true;
+            cb.SetComputeBufferParam(cs, k1, FaceIdsId, s_faceIdBuf);
+            cb.SetComputeBufferParam(cs, k1, BatchesId, s_batchBuf);
+            cb.SetComputeBufferParam(cs, k1, ArgsInId, s_argsBuf);
+            cb.SetComputeBufferParam(cs, k1, FaceArgsId, s_faceArgsBuf);
+            cb.SetComputeBufferParam(cs, k1, FaceListRwId, s_faceListBuf);
+            cb.SetComputeBufferParam(cs, k1, FaceTilesId, s_faceJobsBuf);
+            cb.SetComputeBufferParam(cs, k1, FaceTileCountsId, s_faceCountsBuf);
+            cb.SetComputeBufferParam(cs, k1, FaceTempId, s_faceTempBuf);
+            cb.DispatchCompute(cs, k1, multi, 1, 1);
+            return true;
+        }
+
+        internal static void FaceDraw(CommandBuffer cb, List<int> ids, int from, int count, bool flat)
+        {
+            if (s_faceProps == null) s_faceProps = new MaterialPropertyBlock();
+            s_faceProps.Clear();
+            s_faceProps.SetBuffer(ListId, s_faceListBuf);
+            s_faceProps.SetBuffer(DrawArgsId, s_faceArgsBuf);
+            for (int k = from; k < from + count && k < s_faceCount; k++)
+            {
+                int id = ids[k];
+                Batch b = id < s_batchList.Count ? s_batchList[id] : null;
+                if (b == null || b.G == null) continue;
+                Material draw;
+                int pass;
+                if (flat)
+                {
+                    draw = b.Key.FaceOnly ? b.Key.Mat : ShadowCache.FlatCaster(b.Key.Mat);
+                    pass = ShadowCache.CachedFlatPass;
+                }
+                else
+                {
+                    Material mine = b.G.Rp.material;
+                    if (!s_faceMats.TryGetValue(mine, out draw) || draw == null)
+                    {
+                        draw = new Material(mine) { name = mine.name + " (both sides)", hideFlags = HideFlags.HideAndDontSave };
+                        draw.SetFloat("_Cull", 0f);
+                        draw.SetFloat("_WireNoFade", 1f); // LOD 0 whole, no crossfade
+                        s_faceMats[mine] = draw;
+                        if (s_castPass < 0) s_castPass = draw.FindPass("ShadowCaster");
+                    }
+                    pass = s_castPass;
+                }
+                s_faceProps.SetInt(CommandId, k);
+                cb.DrawMeshInstancedIndirect(b.G.P.M, 0, draw, pass, s_faceArgsBuf, k * 20, s_faceProps);
+            }
+        }
+
+        // ---- Batches and groups ----
+        private static void Add(Inst i, BatchKey key, Spot spot)
+        {
+            MaterialEntry material = null;
+            if (!key.FaceOnly)
+            {
+                material = MaterialEntryOf(key.Mat,key.VariedUV);
+                i.MaterialRow = material.Row;
+                // Flat cached maps have their own exact cutoff/material
+                // path. Other parts can also merge identical geometry
+                // across different visible-material rows into one command.
+                if (!i.Face || !i.FaceFlat)
+                {
+                    key.Mat = material.Family.Representative;
+                    key.Merged = true;
+                }
+            }
+            if (!s_batches.TryGetValue(key, out Batch b))
+            {
+                int id = s_freeIds.Count > 0 ? s_freeIds.Pop() : s_ids++;
+                b = new Batch { Key = key, Id = id, S = spot.Geometry };
+                b.S.BatchRefs++;
+                if (id >= s_batchData.Length) System.Array.Resize(ref s_batchData, Mathf.NextPowerOfTwo(id + 1));
+                while (s_batchList.Count <= id) s_batchList.Add(null);
+                s_batchList[id] = b;
+                s_batches[key] = b;
+                JoinGroup(b,material);
+            }
+            i.B = b;
+            i.Index = b.Members.Count;
+            b.Members.Add(i);
+            if (key.FaceOnly) s_staticFaces.Add(i, i.Box.center, i.Box.extents.magnitude);
+            if (i.Face)
+            {
+                FaceMembershipRevision++;
+                if (b.FaceItems++ == 0) { b.FaceBox = i.Box; b.FaceBoxDirty = false; }
+                else if (!b.FaceBoxDirty) b.FaceBox.Encapsulate(i.Box);
+                b.FaceFlat = i.FaceFlat; // by its material, the same for every member
+            }
+            Dirty(b, i.Index);
+            if (b.Members.Count > b.Cap)
+            {
+                b.Cap = Mathf.NextPowerOfTwo(Mathf.Max(b.Members.Count, 16));
+                s_layout = true;
+            }
+            if(i.Fades && b.G.FadeParts++==0)GroupFade(b.G,true);
+            GrowBounds(b.G, i.Box);
+        }
+
+        private static void Dirty(Batch b, int index)
+        {
+            b.FirstDirty = Mathf.Min(b.FirstDirty, index);
+            b.LastDirty = Mathf.Max(b.LastDirty, index);
+            if (b.Dirty) return;
+            b.Dirty = true;
+            s_dirty.Add(b);
+        }
+
+        private static void ClearDirty(Batch b)
+        {
+            b.Dirty = false;
+            b.FirstDirty = int.MaxValue;
+            b.LastDirty = -1;
+        }
+
+        private static void JoinGroup(Batch b, MaterialEntry material)
+        {
+            BatchKey gk = b.Key;
+            gk.Mesh = null; gk.Sub = b.S.P.Id;
+            gk.Merged = false;
+            if (material != null) gk.Mat = material.Family.Representative;
+            if (!s_groups.TryGetValue(gk, out Group g))
+            {
+                if (gk.FaceOnly)
+                {
+                    // nothing on screen or in the sun's shadows: Valheim's renderers still draw these
+                    g = new Group { Key = gk, P = b.S.P, Index = s_groupList.Count };
+                    s_groups[gk] = g;
+                    s_groupList.Add(g);
+                }
+                else
+                {
+                    Material mine = material.Family.Draw;
+                    g = new Group
+                    {
+                        Key = gk, P = b.S.P, Index = s_groupList.Count,
+                        Screen = gk.Cast != ShadowCastingMode.ShadowsOnly, Casts = gk.Cast == ShadowCastingMode.On,
+                    };
+                    g.Rp = new RenderParams(mine)
+                    {
+                        layer = gk.Layer, shadowCastingMode = ShadowCastingMode.Off, receiveShadows = gk.Receive, lightProbeUsage = gk.Probes,
+                        reflectionProbeUsage = gk.Reflect, motionVectorMode = gk.Motion,
+                    };
+                    g.RpShadow = g.Rp;
+                    g.RpShadow.shadowCastingMode = ShadowCastingMode.ShadowsOnly;
+                    GroupFade(g,false);
+                    s_groups[gk] = g;
+                    s_groupList.Add(g);
+                }
+            }
+            b.G = g;
+            b.InGroup = g.Batches.Count;
+            g.Batches.Add(b);
+            s_layout = true;
+        }
+
+        private static void Remove(Inst i)
+        {
+            Batch b = i.B;
+            if (b == null) return;
+            int last = b.Members.Count - 1;
+            Inst moved = b.Members[last];
+            b.Members[i.Index] = moved;
+            moved.Index = i.Index;
+            b.Members.RemoveAt(last);
+            if (b.Key.FaceOnly) s_staticFaces.Remove(i, i.Box.center, i.Box.extents.magnitude);
+            i.B = null;
+            if (i.Fades) { s_fadeParts--; if(--b.G.FadeParts==0)GroupFade(b.G,false); }
+            if (i.Face)
+            {
+                FaceMembershipRevision++;
+                b.FaceItems--;
+                if (b.FaceItems == 0 || TouchesBounds(i.Box, b.FaceBox)) b.FaceBoxDirty = true;
+            }
+            ChangeGroupFlags(b.G,s_items[i.Slot].Flags,0); s_items[i.Slot].Batch = Free; SlotFreed(i.Slot);
+            Touch(i.Slot);
+            s_freeSlots.Push(i.Slot);
+            Dirty(b, i.Index);
+            Group g = b.G;
+            if (g.HasBox && TouchesBounds(i.Box, g.Rp.worldBounds)) MarkBounds(g);
+        }
+
+        private static bool TouchesBounds(Bounds inner, Bounds outer)
+        {
+            Vector3 lo = inner.min, hi = inner.max, min = outer.min, max = outer.max;
+            return lo.x <= min.x || lo.y <= min.y || lo.z <= min.z ||
+                   hi.x >= max.x || hi.y >= max.y || hi.z >= max.z;
+        }
+
+        private static void RemoveEmptyBatch(Batch b)
+        {
+            s_batches.Remove(b.Key);
+            b.S.BatchRefs--;
+            MaybeReclaim(b.S);
+            s_batchList[b.Id] = null;
+            s_freeIds.Push(b.Id);
+            Group g = b.G;
+            Batch last = g.Batches[g.Batches.Count - 1];
+            g.Batches[b.InGroup] = last;
+            last.InGroup = b.InGroup;
+            g.Batches.RemoveAt(g.Batches.Count - 1);
+            if (g.Batches.Count != 0) return;
+
+            s_groups.Remove(g.Key);
+            Group tail = s_groupList[s_groupList.Count - 1];
+            s_groupList[g.Index] = tail;
+            tail.Index = g.Index;
+            s_groupList.RemoveAt(s_groupList.Count - 1);
+        }
+
+        private static MaterialPropertyBlock s_noFadeProps;
+        private static void GroupFade(Group g,bool fades)
+        {
+            if(!g.Screen && !g.Casts)return;
+            if(s_noFadeProps==null)
+            {
+                s_noFadeProps=new MaterialPropertyBlock();
+                s_noFadeProps.SetFloat("_WireNoFade",1f);
+            }
+            g.Rp.matProps=g.RpShadow.matProps=fades?null:s_noFadeProps;
+        }
+        private static void MarkBounds(Group g)
+        {
+            if (g.BoundsDirty || !g.Screen && !g.Casts) return; // only the cached maps: no draw of Unity's to cull
+            g.BoundsDirty = true;
+            s_boundsDirty.Add(g);
+        }
+
+        // A part joining: the box grows round it (a part leaving measures them all again, MarkBounds).
+        private static void GrowBounds(Group g, Bounds box)
+        {
+            if (!g.Screen && !g.Casts) return;
+            if (g.BoundsDirty || !g.HasBox) { MarkBounds(g); return; }
+            Bounds all = g.Rp.worldBounds;
+            all.Encapsulate(box);
+            g.Rp.worldBounds = all;
+            g.RpShadow.worldBounds = all;
+        }
+
+        // The box Unity culls each draw by, for the screen and for every sun cascade and light.
+        private static void SetBounds(Group g)
+        {
+            g.BoundsDirty = false;
+            bool any = false;
+            Bounds all = default;
+            foreach (Batch b in g.Batches)
+                foreach (Inst i in b.Members)
+                {
+                    if (!any) { all = i.Box; any = true; }
+                    else all.Encapsulate(i.Box);
+                }
+            g.HasBox = any;
+            if (!any) return;
+            g.Rp.worldBounds = all;
+            g.RpShadow.worldBounds = all;
+        }
+
+        // ---- LOD ----
+        private static LodType TypeFor(LODGroup g, LOD[] lods)
+        {
+            Vector3 s = g.transform.lossyScale;
+            float size = g.size * Mathf.Max(Mathf.Abs(s.x), Mathf.Max(Mathf.Abs(s.y), Mathf.Abs(s.z)));
+            int id = unchecked(size.GetHashCode() * 31 + lods.Length);
+            foreach (LOD l in lods) id = unchecked(id * 31 + l.screenRelativeTransitionHeight.GetHashCode());
+            s_types.TryGetValue(id, out LodType first);
+            for (LodType candidate = first; candidate != null; candidate = candidate.Next)
+            {
+                if (!candidate.Size.Equals(size) || candidate.Heights.Length != lods.Length) continue;
+                bool same = true;
+                for (int k = 0; k < lods.Length; k++)
+                    if (!candidate.Heights[k].Equals(lods[k].screenRelativeTransitionHeight)) { same = false; break; }
+                if (same) return candidate;
+            }
+            LodType t = new LodType { Size = size, Heights = new float[lods.Length], First = s_lodDist.Count, Next = first };
+            for (int k = 0; k < lods.Length; k++) { t.Heights[k] = lods[k].screenRelativeTransitionHeight; s_lodDist.Add(0f); }
+            SetDistances(t);
+            s_types[id] = t;
+            s_typeList.Add(t);
+            s_lodSend = true;
+            return t;
+        }
+
+        // Unity's LOD rule: LOD k while size / (distance * 2 tan(fov / 2) / LOD bias) >= its height.
+        private static void SetDistances(LodType t)
+        {
+            float metric = 2f * Mathf.Tan(Mathf.Max(s_fov, 1f) * 0.5f * Mathf.Deg2Rad) / Mathf.Max(s_bias, 0.0001f);
+            float prev = 0f;
+            for (int k = 0; k < t.Heights.Length; k++)
+            {
+                float h = t.Heights[k];
+                float d = h > 0f ? t.Size / (metric * h) : 1e30f;
+                d = Mathf.Max(d, prev); // kept in order, the cull pass counts the ones passed
+                s_lodDist[t.First + k] = prev = d;
+            }
+        }
+
+        // ---- Valheim's other renders of the pieces ----
+        // The rain and snow mask (DepthCamera, once a second, 100 m around the player from above, a
+        // replacement shader) needs the originals: switched on for that render only, in its square.
+        private static readonly Stack<List<Renderer>> s_maskLoanPool=new Stack<List<Renderer>>();
+
+        [HarmonyPatch(typeof(DepthCamera), "RenderDepth")]
+        private static class SkyMask
+        {
+            private static void Prefix(DepthCamera __instance, out List<Renderer> __state)
+            {
+                __state=null;
+                if (!s_active || s_paused || s_byRenderer.Count == 0) return;
+                Camera mask = __instance.GetComponent<Camera>();
+                Camera main = Utils.GetMainCamera();
+                if (mask == null || main == null) return;
+                __state=s_maskLoanPool.Count==0?new List<Renderer>(256):s_maskLoanPool.Pop();
+                Vector3 c = Player.m_localPlayer ? Player.m_localPlayer.transform.position : main.transform.position;
+                float half = mask.orthographic ? mask.orthographicSize * Mathf.Max(1f, mask.aspect) + 1f : 1e6f;
+                foreach (Group g in s_groupList)
+                {
+                    Bounds box = g.Rp.worldBounds;
+                    if (box.max.x < c.x - half || box.min.x > c.x + half || box.max.z < c.z - half || box.min.z > c.z + half) continue;
+                    foreach (Batch b in g.Batches)
+                        foreach (Inst i in b.Members)
+                        {
+                            Bounds ib = i.Box;
+                            if (ib.max.x < c.x - half || ib.min.x > c.x + half || ib.max.z < c.z - half || ib.min.z > c.z + half) continue;
+                            Renderer r=i.R;
+                            if(r==null || !r.forceRenderingOff || !Owns(r) || FarLandsLink.Hides(r))continue;
+                            __state.Add(r);
+                            r.forceRenderingOff=false;
+                        }
+                }
+            }
+
+            private static System.Exception Finalizer(List<Renderer> __state,System.Exception __exception)
+            {
+                if(__state==null)return __exception;
+                foreach(Renderer r in __state)
+                    if(r!=null)r.forceRenderingOff=true;
+                __state.Clear();s_maskLoanPool.Push(__state);
+                return __exception;
+            }
+        }
+        // The reflection probe (every 3 s, around the player, one face a frame: Valheim's ReflectionUpdate
+        // waits for it to finish): each face's camera draws the batches too, their shadow lists, which
+        // hold every casting piece in LOD range whatever the main camera sees.
+        private static void ProbeDraw(Camera c)
+        {
+            if (!s_active || s_paused || c.cameraType != CameraType.Reflection || s_argsBuf == null) return;
+            for (int i = 0; i < s_groupList.Count; i++)
+            {
+                Group g = s_groupList[i];
+                if (g.Key.Dynamic || !g.HasBox || !g.Screen || !g.Casts || g.ShadowParts==0) continue;
+                RenderParams rp = g.Rp;
+                rp.camera = c;
+                Graphics.RenderMeshIndirect(rp, g.P.M, s_argsBuf, g.Batches.Count, g.FirstShadow);
+            }
+        }
+
+        // ---- What tells it ----
+        [HarmonyPatch(typeof(Piece), "Awake")]
+        private static class PieceAwake
+        {
+            private static void Postfix(Piece __instance) => Changed(__instance);
+        }
+
+        [HarmonyPatch(typeof(Piece), "OnDestroy")]
+        private static class PieceGone
+        {
+            private static void Prefix(Piece __instance) => Gone(__instance);
+        }
+
+        // Only a MaterialMan block containing exactly UVOffset may be represented by the UV variant.
+        // Highlight, snow, Ashlands damage and unknown blocks keep Valheim's renderer.
+        [HarmonyPatch]
+        private static class Block
+        {
+            private static readonly System.Type Container = AccessTools.Inner(typeof(MaterialMan), "PropertyContainer");
+            private static readonly AccessTools.FieldRef<object, List<Renderer>> Assigned =
+                AccessTools.FieldRefAccess<List<Renderer>>(Container, "m_assignedRenderers");
+
+            private static readonly System.Reflection.FieldInfo Properties = AccessTools.Field(Container, "m_shaderProperties");
+            private sealed class UVTag { }
+            private static readonly UVTag Tag = new UVTag();
+            private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Renderer, UVTag> UVOnly = new System.Runtime.CompilerServices.ConditionalWeakTable<Renderer, UVTag>();
+            private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Renderer, UVTag> FragmentZero =
+                new System.Runtime.CompilerServices.ConditionalWeakTable<Renderer, UVTag>();
+            internal static bool OnlyFragmentZero(Renderer r) => FragmentZero.TryGetValue(r, out _);
+            internal static bool OnlyUV(Renderer r) => UVOnly.TryGetValue(r, out _);
+            private static System.Reflection.MethodBase TargetMethod() => AccessTools.Method(Container, "UpdateBlock");
+
+            private static void Postfix(object __instance)
+            {
+                List<Renderer> list = Assigned(__instance);
+                if (list == null) return;
+                var properties = Properties.GetValue(__instance) as System.Collections.IDictionary;
+                bool only = properties != null && properties.Count == 1 && properties.Contains(UvId);
+                bool fragmentZero = properties != null && properties.Count == 2 && properties.Contains(ShaderProps._RippleDistance) && properties.Contains(ShaderProps._ValueNoise);
+                Renderer first = null;
+                foreach (Renderer r in list)
+                {
+                    if (r == null) continue;
+                    UVOnly.Remove(r);
+                    if (only) UVOnly.Add(r, Tag);
+                    FragmentZero.Remove(r);
+                    if (fragmentZero) FragmentZero.Add(r, Tag);
+                    if (first == null) first = r;
+                }
+                if (s_active && first != null) Changed(first); // one piece per container
+            }
+        }
+
+        [HarmonyPatch(typeof(WearNTear), nameof(WearNTear.UpdateSnowVisual))]
+        private static class Snow
+        {
+            private static int Bit(MeshRenderer r,int bit) => r!=null && r.gameObject.activeSelf?bit:0; private static int Look(WearNTear w) => Bit(w.m_snow,1)|Bit(w.m_snowWorn,2)|Bit(w.m_snowBroken,4);
+            private static void Prefix(WearNTear __instance,out int __state) =>
+                __state=s_active && __instance.m_snow!=null?Look(__instance):-1;
+            private static void Postfix(WearNTear __instance,int __state)
+            {
+                if(__state<0)return;
+                if(__state!=Look(__instance))Changed(__instance);
+                
+            }
+        }
+    }
+}

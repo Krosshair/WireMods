@@ -1,16 +1,16 @@
 ManifestFileVersion: 0
 UnityVersion: 6000.0.75f1
-CRC: 2580831088
+CRC: 3864375186
 Hashes:
   AssetFileHash:
     serializedVersion: 2
-    Hash: 21864f33630a5f36e57c85039449d4d2
+    Hash: c3267b46162c9e629ef9932ad3704796
   TypeTreeHash:
     serializedVersion: 2
     Hash: 8d1d92437860ef1e6eac6eb62fc95ba0
   IncrementalBuildHash:
     serializedVersion: 2
-    Hash: b2cb850c3e8d3de215de110c4e59b718
+    Hash: 2777d23238b31d69e0bbd3d3913aab50
 HashAppended: 0
 ClassTypes:
 - Class: 21
@@ -21,16 +21,18 @@ ClassTypes:
   Script: {instanceID: 0}
 SerializeReferenceClassIdentifiers: []
 Assets:
-- Assets/Shaders/WireShadowDistanceInstanced.mat
-- Assets/Shaders/WireShadowNativeDepthCopy.shader
+- Assets/Shaders/WireVegetation.shader
 - Assets/Shaders/WireTiledLights.shader
 - Assets/Shaders/WireShadowCombine.shader
-- Assets/Shaders/WireShadowDistance.shader
 - Assets/Shaders/WireToonDeferredShading.shader
 - Assets/Shaders/WireAO/WireAOApply.shader
 - Assets/Shaders/WireOcclusion.compute
+- Assets/Shaders/WirePiece.shader
 - Assets/Shaders/WireShadowFrontBackInstanced.mat
+- Assets/Shaders/WireRock.shader
+- Assets/Shaders/WireSunProjection.shader
 - Assets/Shaders/WireContactApply.shader
+- Assets/Shaders/WirePieceCull.compute
 - Assets/Shaders/WireLitParticles.shader
 - Assets/Shaders/WireOcclusionMask.shader
 - Assets/Shaders/WireTiledLights.compute

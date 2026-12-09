@@ -22,6 +22,7 @@ namespace WiresShadows
         private static readonly Dictionary<Tracked, Search> s_searches = new Dictionary<Tracked, Search>();
         private static readonly List<Tracked> s_searchAsks = new List<Tracked>(8);
         private static Tracked[] s_searchFlight = new Tracked[8];
+        private static Search[] s_searchFlightStates = new Search[8];
         private static int s_searchFlightCount;
         private static NativeArray<OverlapSphereCommand> s_searchCmds;
         private static NativeArray<ColliderHit> s_searchHits;
@@ -32,6 +33,8 @@ namespace WiresShadows
         // render waits a frame.
         private static bool SearchReady(Tracked t)
         {
+            // Coroutines can run before LateUpdate has collected the completed job.
+            if (s_searchPending && s_searchJob.IsCompleted) SearchRead();
             Vector3 c = RestingPosition(t.Light);
             float r = Range(t);
             if (s_searches.TryGetValue(t, out Search s) && s.Count != -1 &&
@@ -47,25 +50,81 @@ namespace WiresShadows
                 if (s_searchAsks.Contains(t)) return false;
                 if (s_searchPending)
                     for (int i = 0; i < s_searchFlightCount; i++)
-                        if (ReferenceEquals(s_searchFlight[i], t)) return false;
+                        if (ReferenceEquals(s_searchFlight[i], t) &&
+                            ReferenceEquals(s_searchFlightStates[i], s)) return false;
             }
             s.Center = c; s.Range = r; s.Count = -1;
             if (!s_searchAsks.Contains(t)) s_searchAsks.Add(t);
             return false;
         }
 
-        // FindCasters: the colliders the workers found, once; -1 if there's none to use.
-        private static int TakeSearch(Tracked t, Vector3 center, float range)
+        private static readonly List<Collider[]> s_searchBuffers = new List<Collider[]>(8);
+        private static Collider[] RentSearchBuffer(int count)
         {
-            if (!s_searches.TryGetValue(t, out Search s) || s.Count < 0 ||
-                (s.Center - center).sqrMagnitude > 1e-6f || Mathf.Abs(s.Range - range) > 1e-3f) return -1;
-            int n = s.Count;
-            if (Hits.Length < n) System.Array.Resize(ref Hits, Mathf.NextPowerOfTwo(n));
-            System.Array.Copy(s.Found, Hits, n);
-            s_searches.Remove(t);
-            return n;
+            int size = Mathf.NextPowerOfTwo(Mathf.Max(64, count));
+            for (int i = s_searchBuffers.Count - 1; i >= 0; i--)
+            {
+                Collider[] buffer = s_searchBuffers[i];
+                if (buffer.Length != size) continue;
+                s_searchBuffers.RemoveAt(i);
+                return buffer;
+            }
+            return new Collider[size];
+        }
+        private static void ReturnSearchBuffer(Collider[] buffer)
+        {
+            if (buffer == null) return;
+            System.Array.Clear(buffer, 0, buffer.Length);
+            if (s_searchBuffers.Count < 8) s_searchBuffers.Add(buffer);
         }
 
+        private static void CancelSearch(Tracked t)
+        {
+            if (s_searches.TryGetValue(t, out Search search))
+            {
+                ReturnSearchBuffer(search.Found);
+                search.Found = null;
+                s_searches.Remove(t);
+            }
+            s_searchAsks.Remove(t);
+        }
+
+        // FindCasters: the colliders the workers found, once; -1 if there's none to use.
+        private static int TakeSearch(Tracked t, Vector3 center, float range, out Collider[] found)
+        {
+            found = null;
+            if (s_searchPending && s_searchJob.IsCompleted) SearchRead();
+            if (!s_searches.TryGetValue(t, out Search s)) return -1;
+            if (s.Count < 0 || (s.Center - center).sqrMagnitude > 1e-6f ||
+                Mathf.Abs(s.Range - range) > 1e-3f) { CancelSearch(t); return -1; }
+            found = s.Found;
+            s.Found = null; // transferred to Begin, which returns it after extracting roots
+            CancelSearch(t);
+            return s.Count;
+        }
+
+        // A completed worker batch is decoded synchronously on the main
+        // thread. Overlapping queries can contain the same collider ID
+        // thousands of times. Keep all duplicates and their order, but
+        // resolve each ID to its Unity object only once inside this read.
+        // Never retain an object lookup across frames, jobs or shutdown.
+        private static readonly Dictionary<int, Collider> s_resolvedHits = new Dictionary<int, Collider>();
+        private static void DecodeSearchHits(int at, int n, Collider[] found, bool share)
+        {
+            if (!share)
+            {
+                for (int k = 0; k < n; k++) found[k] = s_searchHits[at + k].collider;
+                return;
+            }
+            for (int k = 0; k < n; k++)
+            {
+                ColliderHit hit = s_searchHits[at + k];
+                int id = hit.instanceID;
+                if (!s_resolvedHits.TryGetValue(id, out Collider collider))
+                    s_resolvedHits.Add(id, collider = hit.collider);
+                found[k] = collider;
+            }
+        }
         private static void SearchRead()
         {
             if (!s_searchPending) return;
@@ -76,23 +135,47 @@ namespace WiresShadows
             // correctly keeps further batches queued meanwhile.
             if (!s_searchJob.IsCompleted)
             {
-                Timing.Count(Timing.Part.SearchDeferred);
                 return;
             }
             s_searchJob.Complete();
             s_searchPending = false;
+            // Only enable the shared lookup table for a likely overlapping
+            // batch. This is a performance hint, never a geometry filter.
+            Search first = null;
+            bool share = false;
             for (int i = 0; i < s_searchFlightCount; i++)
             {
                 Tracked t = s_searchFlight[i];
-                s_searchFlight[i] = null;
-                if (t == null || !s_searches.TryGetValue(t, out Search s)) continue;
-                int n = 0, at = i * SearchHits;
-                while (n < SearchHits && s_searchHits[at + n].instanceID != 0) n++;
-                if (n >= SearchHits) { s.Count = -2; continue; } // more than fits: the old way
-                if (s.Found == null || s.Found.Length < n) s.Found = new Collider[Mathf.NextPowerOfTwo(Mathf.Max(64, n))];
-                for (int k = 0; k < n; k++) s.Found[k] = s_searchHits[at + k].collider;
-                s.Count = n;
+                if (t == null || !s_searches.TryGetValue(t, out Search search) ||
+                    !ReferenceEquals(search, s_searchFlightStates[i])) continue;
+                if (first == null) { first = search; continue; }
+                float reach = Mathf.Min(first.Range, search.Range);
+                if (reach > 0f && (first.Center - search.Center).sqrMagnitude <= reach * reach)
+                { share = true; break; }
             }
+            try
+            {
+                for (int i = 0; i < s_searchFlightCount; i++)
+                {
+                    Tracked t = s_searchFlight[i];
+                    Search completed = s_searchFlightStates[i];
+                    s_searchFlight[i] = null;
+                    s_searchFlightStates[i] = null;
+                    if (t == null || !s_searches.TryGetValue(t, out Search s) ||
+                        !ReferenceEquals(completed, s)) continue;
+                    int n = 0, at = i * SearchHits;
+                    while (n < SearchHits && s_searchHits[at + n].instanceID != 0) n++;
+                    if (n >= SearchHits) { s.Count = -2; continue; } // more than fits: the old way
+                    if (s.Found == null || s.Found.Length < n)
+                    {
+                        ReturnSearchBuffer(s.Found);
+                        s.Found = RentSearchBuffer(n);
+                    }
+                    DecodeSearchHits(at, n, s.Found, share);
+                    s.Count = n;
+                }
+            }
+            finally { s_resolvedHits.Clear(); }
             s_searchFlightCount = 0;
         }
 
@@ -107,7 +190,12 @@ namespace WiresShadows
                 s_searchCmds = new NativeArray<OverlapSphereCommand>(cap, Allocator.Persistent);
                 s_searchHits = new NativeArray<ColliderHit>(cap * SearchHits, Allocator.Persistent);
             }
-            if (s_searchFlight.Length < n) System.Array.Resize(ref s_searchFlight, Mathf.NextPowerOfTwo(n));
+            if (s_searchFlight.Length < n)
+            {
+                int cap = Mathf.NextPowerOfTwo(n);
+                System.Array.Resize(ref s_searchFlight, cap);
+                System.Array.Resize(ref s_searchFlightStates, cap);
+            }
             var q = new QueryParameters(~0, false, QueryTriggerInteraction.Collide, false);
             for (int i = 0; i < n; i++)
             {
@@ -115,8 +203,8 @@ namespace WiresShadows
                 Search s = s_searches[t];
                 s_searchCmds[i] = new OverlapSphereCommand(s.Center, s.Range, q);
                 s_searchFlight[i] = t;
-                // the hits buffer is reused: the slots after a search's last hit must read empty
-                for (int k = i * SearchHits, end = k + SearchHits; k < end; k++) s_searchHits[k] = default;
+                s_searchFlightStates[i] = s;
+                  // Unity writes the first empty sentinel; only the valid prefix is consumed.
             }
             s_searchFlightCount = n;
             s_searchAsks.Clear();
@@ -130,39 +218,96 @@ namespace WiresShadows
         // hundred objects, each a look through its renderers. For a full map that's done a little
         // each frame into a copy (its old map and lists stay in use meanwhile), at most PrepBudget a
         // frame for all lights together, and the render starts once it's done.
-        private static readonly long PrepBudget = System.Diagnostics.Stopwatch.Frequency / 2000; // 0.5 ms a frame, picked
+        internal static readonly long PrepBudget = System.Diagnostics.Stopwatch.Frequency / 2000; // 0.5 ms a frame, picked
         private static readonly Dictionary<Tracked, Prep> s_preps = new Dictionary<Tracked, Prep>();
         private static int s_prepFrame = -1;
         private static long s_prepUntil;
 
-        // True once this light's casters are gathered (into its lists); false: still going, try next frame.
+        private static bool PrepMatches(Prep pr, Tracked t) =>
+            (pr.Center - RestingPosition(t.Light)).sqrMagnitude < 1e-6f &&
+            Mathf.Abs(pr.Range - Range(t)) < 1e-3f;
+
+        // Only search when starting a new gather. Begin consumes the result,
+        // so asking again on the next sorting frame launches a redundant job.
+        // Keep the finished gather until a render cube is available.
         private static bool Prepared(Tracked t)
         {
-            Vector3 at = RestingPosition(t.Light);
-            if (!s_preps.TryGetValue(t, out Prep pr) || (pr.Center - at).sqrMagnitude > 1e-6f)
+            if (s_prepFrame != Time.frameCount) { s_prepFrame = Time.frameCount; s_prepUntil = System.Diagnostics.Stopwatch.GetTimestamp() + PrepBudget; }
+            if (System.Diagnostics.Stopwatch.GetTimestamp() > s_prepUntil) return false;
+            if (!s_preps.TryGetValue(t, out Prep pr) || !PrepMatches(pr, t))
             {
-                // a copy of the light for its lists; the search comes from the workers (SearchReady)
-                var copy = new Tracked
-                {
-                    Light = t.Light, Lod = t.Lod, Item = t.Item, Tiny = t.Tiny, Stand = t.Stand,
-                    OriginalShadows = t.OriginalShadows, OriginalShadowLod = t.OriginalShadowLod, Center = at
-                };
-                pr = Begin(t, copy);
+                CancelPrep(t);
+                if (!SearchReady(t)) return false;
+                pr=RentPrep(t,true);
+                try { Begin(t,pr); }
+                catch { ReturnPrep(pr); throw; }
                 s_preps[t] = pr;
             }
-            if (s_prepFrame != Time.frameCount) { s_prepFrame = Time.frameCount; s_prepUntil = System.Diagnostics.Stopwatch.GetTimestamp() + PrepBudget; }
-            if (System.Diagnostics.Stopwatch.GetTimestamp() > s_prepUntil) return false; // this frame's share used up
-            if (!Step(pr, s_prepUntil)) return false;
+            bool ready = Step(pr, s_prepUntil);
+            return ready;
+        }
+
+        // A loading-screen capture may already have part of its gather done.
+        private static bool PreparedNow(Tracked t)
+        {
+            if (!s_preps.TryGetValue(t, out Prep pr)) return false;
+            if (!PrepMatches(pr, t)) { CancelPrep(t); return false; }
+            return Step(pr, long.MaxValue);
+        }
+
+        private static void CommitPrepared(Tracked t)
+        {
+            Prep pr = s_preps[t];
             s_preps.Remove(t);
-            End(pr, t);
-            return true;
+            try { End(pr,t); } finally { ReturnPrep(pr); }
+        }
+
+        // Prepare one upcoming missing map while the current cube renders.
+        // The worker query and sorting use the existing shared prep budget.
+        // No extra face capture, no synchronous physics wait.
+        private void PrimeNextSearch(Tracked current)
+        {
+            Tracked next = null;
+            float now = Time.time;
+            foreach (Tracked t in _slots)
+            {
+                if (t == null || t == current || t.Light == null || t.Ready ||
+                    !t.Dirty || t.Face >= 0 || now < t.DirtyAt || now < t.WaitUntil) continue;
+                if (s_preps.TryGetValue(t, out Prep pr) && PrepMatches(pr, t) &&
+                    pr.Next >= pr.Roots.Count) continue;
+                if (next == null || t.Priority < next.Priority) next = t;
+            }
+            if (next == null || !ReadyToRender(next)) return;
+            if (s_searchPending && !s_searches.ContainsKey(next)) return;
+            if (current == null) { SearchReady(next); return; }
+            Prepared(next);
+        }
+        private static void CancelPrep(Tracked t)
+        {
+            if(!s_preps.TryGetValue(t,out Prep pr))return;
+            s_preps.Remove(t);ReturnPrep(pr);
+        }
+        private static void ClearPreps()
+        {
+            foreach(Prep pr in s_preps.Values)ReturnPrep(pr);
+            s_preps.Clear();
+        }
+        // Batching switched off: the lights' lists left batched pieces to their batches, so each light
+        // gathers its casters again before its next face.
+        internal static void BatchesGone()
+        {
+            foreach (Tracked t in Lights) t.DoorPrepared = false;
+            ClearPreps();
         }
 
         private static void JobsShutdown()
         {
             if (s_searchPending) { s_searchJob.Complete(); s_searchPending = false; }
             if (s_searchCmds.IsCreated) { s_searchCmds.Dispose(); s_searchHits.Dispose(); }
-            s_searches.Clear(); s_searchAsks.Clear(); s_preps.Clear();
+            s_searches.Clear(); s_searchAsks.Clear(); s_searchBuffers.Clear(); ClearPreps(); s_prepFree.Clear();
+            System.Array.Clear(s_searchFlight, 0, s_searchFlight.Length);
+            System.Array.Clear(s_searchFlightStates, 0, s_searchFlightStates.Length);
+            s_searchFlightCount = 0;
         }
     }
 }

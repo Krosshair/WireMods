@@ -180,8 +180,8 @@ namespace WiresShadows
             Lights.Remove(t);
         }
 
-        // A light switched on (a fire lit, LightLod waking it): slot it now
-        // rather than at the next Reassign, so it never shows unshadowed.
+        // A light switched on (a fire lit, LightLod waking it): queue a shared slot pass
+        // rather than building its map inside OnEnable.
         internal static void LightEnabled(Light light)
         {
             if (Instance == null || !Instance._active || light == null)
@@ -209,20 +209,22 @@ namespace WiresShadows
                 // Just lit (a refilled hearth): first in line for a slot for a
                 // moment, then ranked as usual.
                 t.LitAt = Time.time;
-                c.Reassign();
-                if (t.Slot < 0)
-                    return;
+                _activationReassign = true;
+                t.Instant = true;
+                return;
             }
             // Its map is there from the first lit frame. LightLod grows the
             // light's range over a second, at the same rate as it fades its
             // shadows in: these start where the range is. A light switched off
             // and on again keeps its full range (LightLod's loop stops while
             // it's off), so it snaps on, shadows included.
-            bool snapFromLoading = t.SnapOnFirstMap || Time.time < _fillUntil;
-            t.Instant = true;
+            bool snapFromLoading = ScreenOpaque();
             if (!t.Ready || t.Dirty || t.Face >= 0)
-                c.RenderNow(t);
-            t.Instant = false;
+            {
+                if (!t.Ready) t.Instant = true;
+                c.WakeAt(Time.frameCount + 1);
+                if (!t.Ready) return;
+            }
             float baseRange = t.Lod != null && t.Lod.m_lightLod ? LodBaseRange(t.Lod) : 0f;
             t.Fade = snapFromLoading || baseRange <= 0f ? 1f : Mathf.Clamp01(light.range / baseRange);
             c.UpdateGlobals();
@@ -319,10 +321,17 @@ namespace WiresShadows
         private static bool s_removing;
         private static bool Interacting => s_interaction > 0 || s_removing;
 
+        private static int s_playerPlacementFrame = -1;
+        private static bool PlacedThisFrame => s_playerPlacementFrame == Time.frameCount;
+
         [HarmonyPatch(typeof(Player), nameof(Player.PlacePiece))]
         private static class PlacedByPlayer
         {
-            private static void Prefix() => s_interaction++;
+            private static void Prefix()
+            {
+                s_playerPlacementFrame = Time.frameCount;
+                s_interaction++;
+            }
             private static System.Exception Finalizer(System.Exception __exception)
             {
                 if (s_interaction > 0) s_interaction--;
@@ -415,6 +424,12 @@ namespace WiresShadows
         private static Tracked s_strongest; // the light that matters most for the last change: its other faces next frame
         private void FinishStrongest()
         {
+            if (!_active) return;
+            if (FaceDrawnThisFrame)
+            {
+                s_strongestThisFrame = true;
+                return;
+            }
             Tracked best = null;
             float bestLight = 0f;
             foreach (Tracked t in _slots)
@@ -429,10 +444,7 @@ namespace WiresShadows
             // frames, first in line. All of them at once was a spike next to a few lights.
             int main = FacesFor(s_lastChange - best.Center, 0f) & best.DoorFaces;
             if (main == 0) main = best.DoorFaces & -best.DoorFaces;
-            int rest = best.DoorFaces & ~main;
-            best.DoorFaces = main;
-            RenderDoorFace(best);
-            best.DoorFaces |= rest;
+            RenderDoorFace(best, main);
             s_strongest = best;
             if (best.DoorFaces == 0) best.Interact = false;
             UpdateGlobals();
@@ -443,7 +455,7 @@ namespace WiresShadows
             // once a frame, just before it's drawn (LateUpdate): placing food is a piece and a food
             // at once, and each redrew the same light's faces in the same frame
             if (s_removing) { if (!s_strongestPending) s_removedFrame = Time.frameCount; s_strongestPending = true; }
-            else s_strongestThisFrame = true;
+            else if (!PlacedThisFrame) s_strongestThisFrame = true;
         }
 
         // A piece you place with lights (a Dvergr lantern has three): the game switches each on at
@@ -516,7 +528,6 @@ namespace WiresShadows
 
         internal static void DoorMoved(Door door)
         {
-            Timing.Count(Timing.Part.DoorMovedEvent);
             ShadowCache c = Instance;
             if (c == null || !c._active)
                 return;
@@ -547,7 +558,7 @@ namespace WiresShadows
                 {
                     // A full map is already queued/in progress; make sure
                     // that pass accounts for the now-moving door.
-                    t.DoorFaces = 0;
+                    ClearDirtyFaces(t);
                     t.DoorPrepared = false;
                     t.Dirty = true;
                     t.DirtyAt = Time.time;
@@ -557,7 +568,7 @@ namespace WiresShadows
                 // Don't render GPU shadow maps from Door.SetState. Queue
                 // affected faces and process them across subsequent frames.
                 int faces = FacesFor(w.Center - RestingPosition(t.Light), w.Radius);
-                t.DoorFaces |= faces; Timing.Count(Timing.Part.ByDoor);
+                QueueFullFaces(t, faces);
                 t.DoorPrepared = false;
                 Interacted(t, w.Center, w.Radius); // a door opened or closed: an interaction
             }
@@ -574,8 +585,6 @@ namespace WiresShadows
             internal ItemDrop Item;
             internal Rigidbody Body;
             internal Renderer[] Renderers;
-            internal Vector3 StaticPosition;
-            internal Quaternion StaticRotation;
             internal Vector3 CurrentPosition;
             internal Quaternion CurrentRotation;
             internal float LastMotion;
@@ -661,7 +670,7 @@ namespace WiresShadows
                     if (Interacting) Interacted(t, d.PlacedCenter, d.PlacedRadius);
                     continue;
                 }
-                t.DoorFaces |= FacesFor(d.PlacedCenter - t.Center, d.PlacedRadius); Timing.Count(Timing.Part.ByFood);
+                QueueFullFaces(t, FacesFor(d.PlacedCenter - t.Center, d.PlacedRadius));
                 if (t.DoorPrepared && d.Item != t.Light.GetComponentInParent<ItemDrop>())
                     foreach (Renderer r in d.Renderers) AddStaticItemRenderer(t, r);
                 if (Interacting) Interacted(t, d.PlacedCenter, d.PlacedRadius);
@@ -715,7 +724,7 @@ namespace WiresShadows
                     continue;
                 }
                 int affectedFaces = FacesFor(d.PlacedCenter - t.Center, d.PlacedRadius);
-                t.DoorFaces |= affectedFaces; Timing.Count(Timing.Part.ByFood);
+                QueueFullFaces(t, affectedFaces);
                 if (affectedFaces != 0 && Interacting) Interacted(t, d.PlacedCenter, d.PlacedRadius);
                 if (!t.DoorPrepared || d.Renderers == null) continue;
                 for (int i = t.Explicit.Count - 1; i >= 0; i--)
@@ -791,9 +800,8 @@ namespace WiresShadows
             {
                 Item = it, Body = it.GetComponent<Rigidbody>(),
                 Mounted = it.GetComponentInParent<ItemStand>() != null,
-                CurrentPosition = pos, StaticPosition = pos,
+                CurrentPosition = pos,
                 CurrentRotation = it.transform.rotation,
-                StaticRotation = it.transform.rotation,
                 LastMotion = Time.time
             };
             d.Renderers = System.Array.FindAll(it.GetComponentsInChildren<Renderer>(true),
@@ -846,6 +854,7 @@ namespace WiresShadows
 
         internal static void DropRemoved(ItemDrop item)
         {
+            Instancing.RigidRemoveItem(item);
             Resting.Remove(item);
             if (System.Object.ReferenceEquals(item, null) || !Drops.TryGetValue(item, out DropCaster d))
             {
@@ -859,7 +868,7 @@ namespace WiresShadows
             // gets the same visible-face priority as picking up placed food,
             // regardless of which network or Unity lifecycle callback removed it.
             bool previous = s_removing;
-            s_removing |= d.Loose;
+            s_removing |= d.Loose && !StreamingRemoval.IsUnloading(item);
             try
             {
                 if (d.Loose)
@@ -921,7 +930,6 @@ namespace WiresShadows
                     // Stopped: restore it to the static cache. Include the bounds
                     // of BOTH the moving and settled poses, so a rotating long
                     // gate cannot miss a light or cube face near its far edge.
-                    Timing.Count(Timing.Part.DoorSettledEvent);
                     w.Ending = true;
                     bool hasSettledBounds = false;
                     Bounds settledBounds = default;
@@ -969,14 +977,14 @@ namespace WiresShadows
                         if (t.Ready && t.Face < 0 && !t.Dirty)
                         {
                             int faces = FacesFor(w.Center - t.Center, w.Radius);
-                            t.DoorFaces |= faces;
+                            QueueFullFaces(t, faces);
                             t.DoorPrepared = false;
                         }
                         else
                         {
                             // Incomplete or already-dirty maps need a complete
                             // refresh: their unseen faces may contain the old pose.
-                            t.DoorFaces = 0;
+                            ClearDirtyFaces(t);
                             t.DoorPrepared = false;
                             t.Dirty = true;
                             t.SizeOnly = false;
@@ -1033,7 +1041,11 @@ namespace WiresShadows
             float oldRadius = entry.Radius;
             bool hadVisual = entry.Geometry != null && entry.Geometry.Length > 0;
             if (entry.Renderers != null)
-                foreach (Renderer r in entry.Renderers) StandVisuals.Remove(r);
+                foreach (Renderer r in entry.Renderers)
+                {
+                    Instancing.RigidRemoveRenderer(r);
+                    StandVisuals.Remove(r);
+                }
             GameObject visual = ItemStandVisual.CurrentItem(stand);
             if (visual == null)
             {
@@ -1054,12 +1066,10 @@ namespace WiresShadows
                 foreach (Renderer r in entry.Renderers)
                 {
                     StandVisuals.Add(r);
+                    if (r is MeshRenderer mr) Instancing.RigidRegisterRenderer(mr);
                     if (first) { b = r.bounds; first = false; }
                     else b.Encapsulate(r.bounds);
-                    int subs = r is SkinnedMeshRenderer smr && smr.sharedMesh != null
-                        ? smr.sharedMesh.subMeshCount :
-                        r.GetComponent<MeshFilter>() is MeshFilter mf &&
-                            mf.sharedMesh != null ? mf.sharedMesh.subMeshCount : 1;
+                    int subs = ReadSubCount(r, true);
                     Bounds rb = r.bounds;
                     cached.Add(new Caster { R = r, B = rb, Radius = rb.extents.magnitude, Subs = subs, Item = true });
                 }
@@ -1074,7 +1084,8 @@ namespace WiresShadows
             if (hadVisual) QueueStaticItemChange(oldCenter, oldRadius);
             if (entry.Geometry.Length > 0)
             {
-                QueueStaticItemChange(entry.Center, entry.Radius);
+                if (!hadVisual || !oldCenter.Equals(entry.Center) || !oldRadius.Equals(entry.Radius))
+                    QueueStaticItemChange(entry.Center, entry.Radius);
                 entry.Handoff = true;
             }
             else entry.Handoff = false;
@@ -1085,6 +1096,14 @@ namespace WiresShadows
             else PendingStands.Remove(entry);
         }
 
+        internal static void RegisterRigidStands()
+        {
+            foreach (StandCaster entry in Stands)
+                if (entry.Stand != null && entry.Renderers != null)
+                    foreach (Renderer r in entry.Renderers)
+                        if (r is MeshRenderer mr) Instancing.RigidRegisterRenderer(mr);
+        }
+
         private static void UnregisterStand(ItemStand stand)
         {
             for (int i = Stands.Count - 1; i >= 0; i--)
@@ -1092,7 +1111,11 @@ namespace WiresShadows
                 StandCaster s = Stands[i];
                 if (s.Stand != stand) continue;
                 if (s.Renderers != null)
-                    foreach (Renderer r in s.Renderers) StandVisuals.Remove(r);
+                    foreach (Renderer r in s.Renderers)
+                    {
+                        Instancing.RigidRemoveRenderer(r);
+                        StandVisuals.Remove(r);
+                    }
                 QueueStaticItemChange(s.Center, s.Radius);
                 PendingStands.Remove(s);
                 Stands.RemoveAt(i);
@@ -1114,7 +1137,7 @@ namespace WiresShadows
                 if ((t.Center - center).sqrMagnitude > reach * reach) continue;
                 int faces = FacesFor(center - t.Center, radius);
                 if (Interacting && PatchVisible(c, t))
-                    { t.DoorFaces |= faces; Timing.Count(Timing.Part.ByStand); }
+                    { QueueFullFaces(t, faces); }
                 else if (t.Face >= 0)
                 {
                     c.AbortStage(t);
@@ -1122,7 +1145,7 @@ namespace WiresShadows
                     t.Dirty = true; // redo full map if the earlier pass is incomplete
                 }
                 else if (t.Ready && !t.Dirty)
-                    { t.DoorFaces |= faces; Timing.Count(Timing.Part.ByStand); }
+                    { QueueFullFaces(t, faces); }
                 else t.Dirty = true;
                 if (t.Dirty) t.DirtyAt = Time.time;
                 t.DoorPrepared = false;
@@ -1170,7 +1193,6 @@ namespace WiresShadows
                 Ghosts.Add(piece);
                 return;
             }
-            Timing.Count(Timing.Part.PieceLoaded);
             RegisterPiece(piece);
 
             ItemStand stand = piece.GetComponentInChildren<ItemStand>(true);
@@ -1188,9 +1210,20 @@ namespace WiresShadows
 
         private static void Notify(ChangeKind kind, Transform root, Vector3 position, Object who, Bounds bounds = default)
         {
+            WearVisualCycle.Interrupt();
+            if (s_sharedGeometry) ClearRootGeometry();
+            ChangeKind previous = s_change;
+            Transform previousRoot = s_changeRoot;
+            Bounds previousBounds = s_changeBounds;
             s_change = kind; s_changeRoot = root; s_changeBounds = bounds;
-            try { PieceChanged(position, who); }
-            finally { s_change = ChangeKind.Other; s_changeRoot = null; }
+            try
+            {
+                PieceChanged(position, who);
+            }
+            finally
+            {
+                s_change = previous; s_changeRoot = previousRoot; s_changeBounds = previousBounds;
+            }
         }
 
         // What the game's effects are drawn with while they last (EffectList.Create: the sawdust and
@@ -1220,7 +1253,9 @@ namespace WiresShadows
                     {
                         ParticleSystem ps = pr.GetComponent<ParticleSystem>();
                         Material m = pr.sharedMaterial;
-                        if (ps == null || m == null) continue;
+                        // a moving shadow only where Valheim gives one: building and breaking dust and chips
+                        // cast none there, and theirs lagged every light in reach for as long as they flew
+                        if (ps == null || m == null || pr.shadowCastingMode == ShadowCastingMode.Off) continue;
                         if (SheetMaterial(m) is Material sheet)
                         {
                             if (Particles.Count > 512) Particles.RemoveAll(p => p.R == null);

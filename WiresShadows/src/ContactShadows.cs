@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using HarmonyLib;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -17,10 +19,10 @@ namespace WiresShadows
 
         private const int WaveSize = 64;
         private static Material s_apply;
-        private static CommandBuffer s_cb;
+        private static CommandBuffer s_cb, s_wipe;
         private static Light s_sun;
+        private static Camera s_wiped;
         private static RenderTexture s_rt;
-        private static int s_clear = -1;
         // the trace, for each length it can reach: samples, and the kernel that reads that far
         private static readonly int[] Reach = { 60, 124, 188 };
         private static readonly string[] Names = { "CSMain", "CSMid", "CSLong" };
@@ -32,7 +34,8 @@ namespace WiresShadows
             DepthValuesId = Shader.PropertyToID("_WireContactDepthValues"), NormalId = Shader.PropertyToID("_WireContactNormal"),
             SunId = Shader.PropertyToID("_WireContactSun"), EyeId = Shader.PropertyToID("_WireContactEye"),
             LengthId = Shader.PropertyToID("_WireContactLength"), Ray0Id = Shader.PropertyToID("_WireContactRay0"),
-            RayXId = Shader.PropertyToID("_WireContactRayX"), RayYId = Shader.PropertyToID("_WireContactRayY");
+            RayXId = Shader.PropertyToID("_WireContactRayX"), RayYId = Shader.PropertyToID("_WireContactRayY"),
+            MaskId = Shader.PropertyToID("_WireContactMask"), FloorId = Shader.PropertyToID("_WireContactFloor");
         private static readonly int SunStrengthId = Shader.PropertyToID("_WireSunShadowStrength");
         private static readonly int[] Wave = new int[4];
 
@@ -49,11 +52,9 @@ namespace WiresShadows
             {
                 if (s_apply == null) s_apply = new Material(ApplyShader) { hideFlags = HideFlags.HideAndDontSave };
                 // a bundle whose shader didn't compile has no kernels: stay off rather than throw
-                bool ok = Compute.HasKernel("Clear");
+                bool ok = true;
                 foreach (string name in Names) ok = ok && Compute.HasKernel(name);
                 if (!ok) { s_on = false; Plugin.Log.LogWarning("Contact shadows: shader not available, staying off."); return; }
-                s_clear = Compute.FindKernel("Clear");
-                ok = Compute.IsSupported(s_clear);
                 for (int i = 0; i < Names.Length; i++) { s_trace[i] = Compute.FindKernel(Names[i]); ok = ok && Compute.IsSupported(s_trace[i]); }
                 if (!ok) { s_on = false; Plugin.Log.LogWarning("Contact shadows: shader not supported here, staying off."); return; }
                 Camera.onPreRender += Frame;
@@ -70,6 +71,8 @@ namespace WiresShadows
         {
             if (s_sun != null && s_cb != null) s_sun.RemoveCommandBuffer(LightEvent.AfterScreenspaceMask, s_cb);
             s_sun = null;
+            if (s_wiped != null) s_wiped.RemoveCommandBuffer(CameraEvent.BeforeLighting, s_wipe);
+            s_wiped = null;
         }
 
         private static void Frame(Camera cam)
@@ -98,6 +101,18 @@ namespace WiresShadows
                 s_rt = new RenderTexture(w, h, 0, RenderTextureFormat.R8, RenderTextureReadWrite.Linear)
                 { name = "Wire contact shadows", enableRandomWrite = true, filterMode = FilterMode.Point };
                 s_rt.Create();
+                // Every pixel lit before the trace, so none keeps last frame's value. A plain clear costs far
+                // less than a compute pass, but switches targets, so it sits on the camera ahead of the lights.
+                if (s_wipe == null) s_wipe = new CommandBuffer { name = "Wire's Shadows: clear contact shadows" };
+                s_wipe.Clear();
+                s_wipe.SetRenderTarget(s_rt);
+                s_wipe.ClearRenderTarget(false, true, Color.white);
+            }
+            if (cam != s_wiped)
+            {
+                if (s_wiped != null) s_wiped.RemoveCommandBuffer(CameraEvent.BeforeLighting, s_wipe);
+                s_wiped = cam;
+                cam.AddCommandBuffer(CameraEvent.BeforeLighting, s_wipe);
             }
 
             // Where the sun is on screen: the direction toward it through the view and the projection
@@ -118,10 +133,8 @@ namespace WiresShadows
             int trace = s_trace[which];
 
             s_cb.Clear();
+            GpuBench.BeginRetained(s_cb,GpuBench.Scope.Contact);
             Wave[0] = 0; Wave[1] = 0; Wave[2] = w; Wave[3] = h;
-            s_cb.SetComputeIntParams(Compute, WaveId, Wave);
-            s_cb.SetComputeTextureParam(Compute, s_clear, OutId, s_rt);
-            s_cb.DispatchCompute(Compute, s_clear, (w + 7) / 8, (h + 7) / 8, 1);
 
             s_cb.SetComputeFloatParam(Compute, LengthId, length);
             s_cb.SetComputeTextureParam(Compute, trace, DepthId, BuiltinRenderTextureType.ResolvedDepth);
@@ -142,6 +155,11 @@ namespace WiresShadows
             s_cb.SetComputeVectorParam(Compute, Ray0Id, ray0);
             s_cb.SetComputeVectorParam(Compute, RayXId, across);
             s_cb.SetComputeVectorParam(Compute, RayYId, down);
+            // Where the sun's mask is in full shadow already, the apply below cannot darken it: it
+            // writes lerp(1, contact, strength), never under 1 - strength, into 8 bits and keeps the
+            // darker one. The active target here is that mask. .4: the lowest byte Direct3D may round it to.
+            s_cb.SetComputeTextureParam(Compute, trace, MaskId, BuiltinRenderTextureType.CurrentActive);
+            s_cb.SetComputeFloatParam(Compute, FloorId, (Mathf.Floor((1f - sun.shadowStrength) * 255f + .4f) + .25f) / 255f);
             BuildDispatches(lp, w, h);
             s_cb.SetComputeVectorParam(Compute, LightId, s_light);
             for (int i = 0; i < s_count; i++)
@@ -152,6 +170,7 @@ namespace WiresShadows
             }
             s_apply.SetFloat(SunStrengthId, sun.shadowStrength); // as dark as the sun's own shadows, no darker
             s_cb.Blit(s_rt, BuiltinRenderTextureType.CurrentActive, s_apply);
+            GpuBench.EndRetained(s_cb,GpuBench.Scope.Contact);
         }
 
         // ---- Bend's BuildDispatchList (bend_sss_cpu.h, Apache 2.0, Sony Interactive Entertainment 2023),
@@ -221,6 +240,171 @@ namespace WiresShadows
             s_waves[s_count * 3] = d[0]; s_waves[s_count * 3 + 1] = d[1]; s_waves[s_count * 3 + 2] = d[2];
             s_offset[s_count * 2] = d[3] * WaveSize; s_offset[s_count * 2 + 1] = d[4] * WaveSize;
             s_count++;
+        }
+    }
+
+
+    // Hands the sun's light pass what it needs to shade the land under Valheim's clouds
+    // (WireCloudShadow.cginc): the cloud material's textures and values, and where the dome is.
+    // The clouds drift by EnvMan's own _CloudOffset, which the shader reads directly.
+    internal static class CloudShadows
+    {
+        private static bool s_on;
+        private static Material s_material;
+        private static Vector4 s_centre, s_radii, s_clear, s_rain, s_refract;
+
+        private static readonly int CentreId = Shader.PropertyToID("_WireCloudCentre"), RadiiId = Shader.PropertyToID("_WireCloudRadii"),
+            ClearId = Shader.PropertyToID("_WireCloudClear"), RainId = Shader.PropertyToID("_WireCloudRain"),
+            RefractId = Shader.PropertyToID("_WireCloudRefract");
+
+        private static bool Wanted => Plugin.CloudShadowsOn != null && Plugin.CloudShadowsOn.Value && Plugin.UseShader.Value;
+
+        internal static void Apply()
+        {
+            if (Wanted == s_on) return;
+            s_on = Wanted;
+            if (s_on) Camera.onPreRender += Frame;
+            else
+            {
+                Camera.onPreRender -= Frame;
+                s_material = null;
+                Off();
+            }
+        }
+
+        private static void Off() => Set(CentreId, ref s_centre, Vector4.zero);
+
+        private static void Set(int id, ref Vector4 sent, Vector4 now)
+        {
+            if (sent.x == now.x && sent.y == now.y && sent.z == now.z && sent.w == now.w) return;
+            sent = now;
+            Shader.SetGlobalVector(id, now);
+        }
+
+        private static void Frame(Camera cam)
+        {
+            if (cam != Utils.GetMainCamera()) return;
+            MeshRenderer clouds = EnvMan.instance != null ? EnvMan.instance.m_clouds : null;
+            // not while the benchmark measures vanilla (Plugin.CachedShadows off)
+            if (!Plugin.CachedShadows || clouds == null || !clouds.enabled || !clouds.gameObject.activeInHierarchy) { Off(); return; }
+            Material m = clouds.sharedMaterial; // the instance EnvMan writes the weather into
+            MeshFilter filter = clouds.GetComponent<MeshFilter>();
+            if (m == null || filter == null || filter.sharedMesh == null) { Off(); return; }
+            if (m != s_material)
+            {
+                s_material = m;
+                Shader.SetGlobalTexture("_WireCloudTex", m.GetTexture("_MainTex"));
+                Shader.SetGlobalTexture("_WireCloudRainTex", m.GetTexture("_RainTex"));
+                Shader.SetGlobalTexture("_WireCloudRefractTex", m.GetTexture("_RefractionNormal"));
+            }
+            // the mesh is half an ellipsoid: its bounds give the centre and both radii
+            Transform t = clouds.transform;
+            Bounds b = filter.sharedMesh.bounds;
+            Vector3 at = t.position, scale = t.lossyScale;
+            Set(RadiiId, ref s_radii, new Vector4(b.extents.x * scale.x, b.size.y * scale.y, 0f, 0f));
+            Set(ClearId, ref s_clear, new Vector4(m.GetFloat("_UVScale"), m.GetFloat("_Opacity"), 0f, 0f));
+            Set(RainId, ref s_rain, new Vector4(m.GetFloat("_RainUVScale"), m.GetFloat("_Rain") * m.GetFloat("_RainOpacity"), 0f, 0f));
+            Set(RefractId, ref s_refract, new Vector4(m.GetFloat("_RefractionScale"), m.GetFloat("_RefractionIntensity"), m.GetFloat("_RefractionSpeed"), 0f));
+            Set(CentreId, ref s_centre, new Vector4(at.x, at.y + b.min.y * scale.y, at.z, 1f));
+        }
+    }
+
+    internal static class PreviewSunShadow
+    {
+        private static GameObject s_preview;
+        private static Light s_sun;
+        private static CommandBuffer s_commands;
+        private static bool s_visible;
+
+        [HarmonyPatch(typeof(Player), "SetupPlacementGhost")]
+        private static class PreviewCreated
+        {
+            private static void Postfix(Player __instance, GameObject ___m_placementGhost)
+            {
+                if (__instance != Player.m_localPlayer) return;
+                Clear();
+                s_preview = ___m_placementGhost;
+                Refresh();
+            }
+        }
+
+        [HarmonyPatch(typeof(Player), "UpdatePlacementGhost")]
+        private static class PreviewVisibilityChanged
+        {
+            private static void Postfix(Player __instance)
+            {
+                if (__instance == Player.m_localPlayer) Refresh();
+            }
+        }
+
+        [HarmonyPatch(typeof(Player), "OnDestroy")]
+        private static class PlayerGone
+        {
+            private static void Prefix(Player __instance)
+            {
+                if (__instance == Player.m_localPlayer) Clear();
+            }
+        }
+
+        [HarmonyPatch(typeof(Plugin), "OnDestroy")]
+        private static class PluginGone
+        {
+            private static void Prefix() => Clear();
+        }
+
+        private static void Refresh()
+        {
+            Light sun = EnvMan.instance != null ? EnvMan.instance.m_dirLight : null;
+            bool visible = s_preview != null && s_preview.activeInHierarchy && sun != null;
+            if (s_visible == visible && (!visible || s_sun == sun)) return;
+            Detach();
+            s_visible = visible;
+            if (!visible) return;
+
+            if (s_commands == null) s_commands = new CommandBuffer { name = "Wire's Shadows: preview sun shadow" };
+            s_commands.Clear();
+            // The held preview uses its detailed mesh. A direct draw would also submit the fallback LODs.
+            var lowerLods = new HashSet<Renderer>();
+            foreach (LODGroup group in s_preview.GetComponentsInChildren<LODGroup>())
+            {
+                if (!group.enabled) continue;
+                LOD[] lods = group.GetLODs();
+                for (int i = 1; i < lods.Length; i++)
+                    foreach (Renderer renderer in lods[i].renderers)
+                        if (System.Array.IndexOf(lods[0].renderers, renderer) < 0)
+                            lowerLods.Add(renderer);
+            }
+
+            foreach (Renderer renderer in s_preview.GetComponentsInChildren<Renderer>())
+            {
+                if (!renderer.enabled || lowerLods.Contains(renderer) || !(renderer is MeshRenderer || renderer is SkinnedMeshRenderer)) continue;
+                Material[] materials = renderer.sharedMaterials;
+                for (int sub = 0; sub < materials.Length; sub++)
+                {
+                    Material material = materials[sub];
+                    if (material == null) continue;
+                    int pass = material.FindPass("ShadowCaster");
+                    if (pass >= 0) s_commands.DrawRenderer(renderer, material, sub, pass);
+                }
+            }
+
+            s_sun = sun;
+            s_sun.AddCommandBuffer(LightEvent.AfterShadowMapPass, s_commands, ShadowMapPass.Directional);
+        }
+
+        private static void Detach()
+        {
+            if (s_sun != null && s_commands != null)
+                s_sun.RemoveCommandBuffer(LightEvent.AfterShadowMapPass, s_commands);
+            s_sun = null;
+        }
+
+        private static void Clear()
+        {
+            Detach();
+            if (s_commands != null) s_commands.Clear();
+            s_preview = null;
+            s_visible = false;
         }
     }
 }

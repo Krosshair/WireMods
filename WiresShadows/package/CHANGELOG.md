@@ -1,3 +1,24 @@
+## 0.8.0
+
+* Added: GPU instancing and indirect rendering for compatible building pieces, rocks, vegetation, crops, settled logs, Grausten pieces, stationary machinery, item stands and Charred stone spawners.
+* Added: GPU-driven visibility and LOD selection for rendering batches, preserving material variations, reflections and shadows.
+* Added: moving shadows for newly placed pieces while cached light shadows update.
+* Added: sun shadows for building previews.
+* Performance: optimized shadow streaming, light assignment and caster preparation while retaining smooth shadow fade-in.
+* Performance: reduced geometry preparation, temporary graphics memory and texture copies for cached and moving shadows.
+* Performance: expanded GPU occlusion culling and optimized depth preparation.
+* Performance: reduced instance and tiled-light data uploads.
+* Performance: sun shadow cascades draw only the casters that can shadow what you see.
+* Performance: reduced allocations and rendering updates during world streaming, construction, destruction and harvesting.
+* Performance: optimized shadow updates around debris, dropped items, moving machinery and decorations.
+* Fixed: missing lights when more than 63 lights overlap a lighting tile.
+* Improved: consistency between cached and moving shadow projection.
+* Added: Cloud shadows (on by default): Valheim's clouds shade the land under them as they drift.
+* Changed: Benchmark is now the quick on-and-off run (about 15 seconds). The three-minute measurement of each part is the "Full benchmark" setting.
+* Compatibility: FarLands support for batched rendering.
+* Changed: Skip hidden pieces is now called Occlusion culling.
+* Removed: Lights in one pass, Weather lit in one pass, Quick benchmark, Timing log and Debug log settings.
+
 ## 0.7.3
 
 * Shadows from fires and torches stay sharp on Valheim's Low shadow quality (it used to halve their maps).

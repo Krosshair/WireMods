@@ -1,8 +1,6 @@
-// Moving maps (characters, swinging doors, the building preview): one pass
-// records, per texel, the nearest surface facing the light (R) and the
-// nearest facing away (G), with min blending and no depth test; pass 1 of
-// WireShadowCombine then stores the midpoint. Shadows then start inside the
-// object, so they meet it with no bias, and its lit side can't shade itself.
+// Moving maps (characters, swinging doors, dropped items, machines, the building preview): every
+// light's moving faces this frame in one draw per object (WIREGSBATCH), each texel keeping the
+// nearest surface's distance from the light (min blending, no depth test).
 Shader "Hidden/WireShadowDistance"
 {
     CGINCLUDE
@@ -11,9 +9,8 @@ Shader "Hidden/WireShadowDistance"
 
     // A machine's turning parts (Machines.cs): while one is drawn into a light's moving map, any
     // of its pixels the light reaches past that light's own walls (its cached map) marks
-    // _WireMachineSeen[_WireCountIndex - 1]. A machine that never marks it over a whole turn shades
+    // _WireMachineSeen[count index - 1]. A machine that never marks it over a whole turn shades
     // nothing that light shows, and that light stops drawing it. 0: not counting.
-    float _WireCountIndex, _WireCountSlot;
     #if SHADER_TARGET >= 45
     RWStructuredBuffer<uint> _WireMachineSeen : register(u1);
     float4 _WireShadowLights[96];
@@ -34,14 +31,14 @@ Shader "Hidden/WireShadowDistance"
     }
 
     // four taps with 1 cm to spare: lit by this light past its walls?
-    void WireCountFor(float3 world, float countIndex, float countSlot)
+    void WireCountFor(float3 relative, float3 center, float countIndex, float countSlot)
     {
         if (countIndex < 0.5) return;
         uint idx = (uint)countIndex - 1;
         int slot = (int)countSlot;
         int tier = (int)_WireMapTier[slot];
         if (tier < 0) { _WireMachineSeen[idx] = 1; return; }
-        float3 v = world - _WireShadowLights[slot].xyz;
+        float3 v = relative + (center - _WireShadowLights[slot].xyz);
         float r = length(v);
         float z = r / _WireTierRes[tier];
         float compare = saturate((r - 0.01) * _WireNativeInvRanges[slot]);
@@ -53,19 +50,17 @@ Shader "Hidden/WireShadowDistance"
                     WireCountTap(tier, v + float3(-z, z, -z), cube, compare) + WireCountTap(tier, v + float3(z, -z, -z), cube, compare);
         if (lit > 0) _WireMachineSeen[idx] = 1;
     }
-    void WireCount(float3 world) { WireCountFor(world, _WireCountIndex, _WireCountSlot); }
     #else
-    void WireCountFor(float3 world, float countIndex, float countSlot) { }
-    void WireCount(float3 world) { }
+    void WireCountFor(float3 relative, float3 center, float countIndex, float countSlot) { }
     #endif
 
     // A moving map holds the distance to the nearest surface, with the same slope bias as the cached
     // maps (Biased in WireShadowFrontBack: for a map read 1.5 texels round a point). The depth along
     // the face's axis is the largest part of the way from the light. Asked for before anything is
     // discarded.
-    float WireMovingDist(float3 world, float3 center)
+    float WireMovingDist(float3 d)
     {
-        float3 d = world - center;
+
         float3 a = abs(d);
         float viewZ = max(max(a.x, a.y), a.z);
         float inv = 1 / viewZ;
@@ -75,153 +70,13 @@ Shader "Hidden/WireShadowDistance"
         float longer = 1.5 * viewZ * (abs(ddx(len)) + abs(ddy(len)));
         return min(dist / max(1 - slope * viewZ, 1e-4) + longer, 60000);
     }
-
-    float4 WireNearest(float3 world)
-    {
-        float dist = WireMovingDist(world, _WireLightCenter);
-        WireCount(world);
-        return float4(dist, 0, 0, 0);
-    }
     ENDCG
 
     SubShader
     {
         Tags { "RenderType" = "Opaque" }
-        Pass
-        {
-            Cull Off ZWrite Off ZTest Always
-            BlendOp Min
-            Blend One One
-            CGPROGRAM
-            #pragma vertex vert
-            #pragma fragment frag
-            #pragma multi_compile_instancing
-            #pragma multi_compile_local _ WIRE_CUT
-            #pragma target 4.5
-            // WIRE_CUT: an item's cut-out part keeps its holes (a material of its own, ShadowCache.ItemDraw)
-            sampler2D _MainTex;
-            float4 _MainTex_ST;
-            float _Cutoff;
-            struct appdata { float4 vertex : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; UNITY_VERTEX_INPUT_INSTANCE_ID };
-            struct v2f { float4 pos : SV_POSITION; float3 world : TEXCOORD0; float3 normal : TEXCOORD1; float2 uv : TEXCOORD2; };
-            v2f vert(appdata v)
-            {
-                UNITY_SETUP_INSTANCE_ID(v);
-                v2f o;
-                o.pos = UnityObjectToClipPos(v.vertex);
-                o.world = mul(unity_ObjectToWorld, v.vertex).xyz;
-                o.normal = UnityObjectToWorldNormal(v.normal);
-                o.uv = TRANSFORM_TEX(v.uv, _MainTex);
-                return o;
-            }
-            float4 frag(v2f i) : SV_Target
-            {
-                float4 r = WireNearest(i.world);
-                #ifdef WIRE_CUT
-                clip(tex2D(_MainTex, i.uv).a - max(_Cutoff, 0.01));
-                #endif
-                return r;
-            }
-            ENDCG
-        }
-        // Fast path for nearest-depth shadows: the minimum of front/back
-        // depths equals the nearest triangle depth. Record it directly in the
-        // RHalf cubemap with MIN blending. No RGHalf intermediate or full
-        // screen combine pass is needed for this mode.
-        Pass
-        {
-            Cull Off ZWrite Off ZTest Always
-            BlendOp Min
-            Blend One One
-            CGPROGRAM
-            #pragma vertex vertNearest
-            #pragma fragment fragNearest
-            #pragma multi_compile_instancing
-            struct nearestVertex { float4 vertex : POSITION; UNITY_VERTEX_INPUT_INSTANCE_ID };
-            struct nearestOutput { float4 pos : SV_POSITION; float3 world : TEXCOORD0; };
-            nearestOutput vertNearest(nearestVertex v)
-            {
-                UNITY_SETUP_INSTANCE_ID(v);
-                nearestOutput o;
-                o.pos = UnityObjectToClipPos(v.vertex);
-                o.world = mul(unity_ObjectToWorld, v.vertex).xyz;
-                return o;
-            }
-            float fragNearest(nearestOutput i) : SV_Target
-            {
-                return length(i.world - _WireLightCenter);
-            }
-            ENDCG
-        }
-        // Moving maps, one draw per object for every face of a light's cube it covers (instead of one
-        // draw per face): a geometry shader sends each triangle to the faces in _WireFaceMask, each
-        // with its own view-projection, into the cube array's slices from _WireSliceBase. Same
-        // output as pass 0.
-        Pass
-        {
-            Name "WIREGS"
-            Cull Off ZWrite Off ZTest Always
-            BlendOp Min
-            Blend One One
-            CGPROGRAM
-            #pragma vertex vertGS
-            #pragma geometry geomGS
-            #pragma fragment fragGS
-            #pragma multi_compile_local _ WIRE_CUT
-            #pragma target 5.0
-            #pragma require geometry
-            sampler2D _MainTex;
-            float4 _MainTex_ST;
-            float _Cutoff;
-            float4x4 _WireFaceVP[6];
-            float _WireFaceMask;
-            float _WireSliceBase;
-            struct gsIn { float4 vertex : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; };
-            struct v2g { float3 world : TEXCOORD0; float3 normal : TEXCOORD1; float2 uv : TEXCOORD2; };
-            struct g2f { float4 pos : SV_POSITION; float3 world : TEXCOORD0; float3 normal : TEXCOORD1; float2 uv : TEXCOORD2; uint slice : SV_RenderTargetArrayIndex; };
-            v2g vertGS(gsIn v)
-            {
-                v2g o;
-                o.world = mul(unity_ObjectToWorld, v.vertex).xyz;
-                o.normal = UnityObjectToWorldNormal(v.normal);
-                o.uv = TRANSFORM_TEX(v.uv, _MainTex);
-                return o;
-            }
-            [maxvertexcount(18)]
-            void geomGS(triangle v2g p[3], inout TriangleStream<g2f> stream)
-            {
-                uint mask = (uint)(_WireFaceMask + 0.5);
-                [unroll]
-                for (uint f = 0; f < 6; f++)
-                {
-                    if ((mask & (1u << f)) == 0) continue;
-                    float4 c0 = mul(_WireFaceVP[f], float4(p[0].world, 1));
-                    float4 c1 = mul(_WireFaceVP[f], float4(p[1].world, 1));
-                    float4 c2 = mul(_WireFaceVP[f], float4(p[2].world, 1));
-                    // all three corners past the same side of this face: nothing to draw there
-                    if ((c0.x > c0.w && c1.x > c1.w && c2.x > c2.w) || (c0.x < -c0.w && c1.x < -c1.w && c2.x < -c2.w) ||
-                        (c0.y > c0.w && c1.y > c1.w && c2.y > c2.w) || (c0.y < -c0.w && c1.y < -c1.w && c2.y < -c2.w))
-                        continue;
-                    g2f o;
-                    o.slice = (uint)(_WireSliceBase + 0.5) + f;
-                    o.pos = c0; o.world = p[0].world; o.normal = p[0].normal; o.uv = p[0].uv; stream.Append(o);
-                    o.pos = c1; o.world = p[1].world; o.normal = p[1].normal; o.uv = p[1].uv; stream.Append(o);
-                    o.pos = c2; o.world = p[2].world; o.normal = p[2].normal; o.uv = p[2].uv; stream.Append(o);
-                    stream.RestartStrip();
-                }
-            }
-            float4 fragGS(g2f i) : SV_Target
-            {
-                float4 r = WireNearest(i.world);
-                #ifdef WIRE_CUT
-                clip(tex2D(_MainTex, i.uv).a - max(_Cutoff, 0.01));
-                #endif
-                return r;
-            }
-            ENDCG
-        }
         // Moving shadows of every light this frame in one draw per object (ShadowCache, the batch):
-        // each entry is one light's cube face (its view-projection, the light's centre, the scratch
+        // each entry is one light's cube face (its light-relative view-projection, the light's centre, the scratch
         // slot it goes to, and the machine count for it); the geometry shader copies each triangle
         // to every entry the object has, up to 6 a draw (a small geometry shader output runs far faster).
         Pass
@@ -234,6 +89,7 @@ Shader "Hidden/WireShadowDistance"
             #pragma vertex vertB
             #pragma geometry geomB
             #pragma fragment fragB
+            #pragma multi_compile_instancing
             #pragma multi_compile_local _ WIRE_CUT
             #pragma target 5.0
             #pragma require geometry
@@ -243,8 +99,8 @@ Shader "Hidden/WireShadowDistance"
             struct Entry { float4x4 vp; float4 center; float4 extra; }; // center.w: slot; extra.x: count index, .y: light slot
             StructuredBuffer<Entry> _WireEntries;
             float _WireEntryStart, _WireEntryCount;
-            struct bIn { float4 vertex : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; };
-            struct v2gB { float3 world : TEXCOORD0; float3 normal : TEXCOORD1; float2 uv : TEXCOORD4; };
+            struct bIn { float4 vertex : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; UNITY_VERTEX_INPUT_INSTANCE_ID }; // instanced: a broken piece's chunks
+            struct v2gB { float3 offset : TEXCOORD0; float3 normal : TEXCOORD1; float2 uv : TEXCOORD4; float3 translation : TEXCOORD5; };
             struct g2fB
             {
                 float4 pos : SV_POSITION; float3 world : TEXCOORD0; float3 normal : TEXCOORD1;
@@ -255,7 +111,8 @@ Shader "Hidden/WireShadowDistance"
             v2gB vertB(bIn v)
             {
                 v2gB o;
-                o.world = mul(unity_ObjectToWorld, v.vertex).xyz;
+                UNITY_SETUP_INSTANCE_ID(v);
+                o.offset = mul((float3x3)unity_ObjectToWorld, v.vertex.xyz); o.translation = unity_ObjectToWorld._m03_m13_m23;
                 o.normal = UnityObjectToWorldNormal(v.normal);
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
                 return o;
@@ -267,161 +124,255 @@ Shader "Hidden/WireShadowDistance"
                 for (uint e = 0; e < count; e++)
                 {
                     Entry en = _WireEntries[start + e];
-                    float4 c0 = mul(en.vp, float4(p[0].world, 1));
-                    float4 c1 = mul(en.vp, float4(p[1].world, 1));
-                    float4 c2 = mul(en.vp, float4(p[2].world, 1));
+                    precise float3 modelToLight = p[0].translation - en.center.xyz;
+                    precise float3 r0 = p[0].offset + modelToLight;
+                    precise float3 r1 = p[1].offset + modelToLight;
+                    precise float3 r2 = p[2].offset + modelToLight;
+                    float4 c0 = mul(en.vp, float4(r0, 1));
+                    float4 c1 = mul(en.vp, float4(r1, 1));
+                    float4 c2 = mul(en.vp, float4(r2, 1));
                     if ((c0.x > c0.w && c1.x > c1.w && c2.x > c2.w) || (c0.x < -c0.w && c1.x < -c1.w && c2.x < -c2.w) ||
                         (c0.y > c0.w && c1.y > c1.w && c2.y > c2.w) || (c0.y < -c0.w && c1.y < -c1.w && c2.y < -c2.w))
                         continue;
                     g2fB o;
                     o.slice = (uint)(en.center.w + 0.5);
                     o.center = en.center.xyz; o.count = en.extra.xy;
-                    o.pos = c0; o.world = p[0].world; o.normal = p[0].normal; o.uv = p[0].uv; stream.Append(o);
-                    o.pos = c1; o.world = p[1].world; o.normal = p[1].normal; o.uv = p[1].uv; stream.Append(o);
-                    o.pos = c2; o.world = p[2].world; o.normal = p[2].normal; o.uv = p[2].uv; stream.Append(o);
+                    o.pos = c0; o.world = r0; o.normal = p[0].normal; o.uv = p[0].uv; stream.Append(o);
+                    o.pos = c1; o.world = r1; o.normal = p[1].normal; o.uv = p[1].uv; stream.Append(o);
+                    o.pos = c2; o.world = r2; o.normal = p[2].normal; o.uv = p[2].uv; stream.Append(o);
                     stream.RestartStrip();
                 }
             }
             float4 fragB(g2fB i) : SV_Target
             {
-                float dist = WireMovingDist(i.world, i.center.xyz);
+                float dist = WireMovingDist(i.world);
                 #ifdef WIRE_CUT
                 clip(tex2D(_MainTex, i.uv).a - max(_Cutoff, 0.01));
                 #endif
-                WireCountFor(i.world, i.count.x, i.count.y);
+                WireCountFor(i.world, i.center, i.count.x, i.count.y);
                 return float4(dist, 0, 0, 0);
             }
             ENDCG
         }
-        // Particles (a broken piece's dust and chips, a fire's sparks): flat sprites, cut out by
-        // their texture's alpha times their own fade (vertex colour), at the material's cutoff
-        // (0 for a solid one: whole).
+        // Particles (a broken piece's dust and rocks, sawdust, a fire's sparks), in the same batch as
+        // WIREGSBATCH: each particle system drawn once for up to 6 light faces, not once per face.
+        // Cut out by their texture's alpha times their own fade (vertex colour), at the material's
+        // cutoff (0 for a solid one: whole).
         Pass
         {
-            Name "WIRESHEET"
+            Name "WIRESHEETBATCH"
             Cull Off ZWrite Off ZTest Always
             BlendOp Min
             Blend One One
             CGPROGRAM
-            #pragma vertex vertSheet
-            #pragma fragment fragSheet
-            sampler2D _MainTex;
-            float4 _MainTex_ST;
-            float _WireSheetCut;
-            struct sheetIn { float4 vertex : POSITION; float2 uv : TEXCOORD0; float4 color : COLOR; };
-            struct sheetOut { float4 pos : SV_POSITION; float3 world : TEXCOORD0; float2 uv : TEXCOORD1; float alpha : TEXCOORD2; };
-            sheetOut vertSheet(sheetIn v)
-            {
-                sheetOut o;
-                o.pos = UnityObjectToClipPos(v.vertex);
-                o.world = mul(unity_ObjectToWorld, v.vertex).xyz;
-                o.uv = TRANSFORM_TEX(v.uv, _MainTex);
-                o.alpha = v.color.a;
-                return o;
-            }
-            float4 fragSheet(sheetOut i) : SV_Target
-            {
-                float dist = WireMovingDist(i.world, _WireLightCenter);
-                clip(tex2D(_MainTex, i.uv).a * i.alpha - _WireSheetCut);
-                return float4(dist, 0, 0, 0);
-            }
-            ENDCG
-        }
-        // The same, one draw for every face it covers (as WIREGS).
-        Pass
-        {
-            Name "WIRESHEETGS"
-            Cull Off ZWrite Off ZTest Always
-            BlendOp Min
-            Blend One One
-            CGPROGRAM
-            #pragma vertex vertSheetGS
-            #pragma geometry geomSheetGS
-            #pragma fragment fragSheetGS
-            #pragma target 4.0
+            #pragma vertex vertS
+            #pragma geometry geomS
+            #pragma fragment fragS
+            #pragma target 5.0
             #pragma require geometry
             sampler2D _MainTex;
             float4 _MainTex_ST;
             float _WireSheetCut;
-            float4x4 _WireFaceVP[6];
-            float _WireFaceMask;
-            float _WireSliceBase;
-            struct sgIn { float4 vertex : POSITION; float2 uv : TEXCOORD0; float4 color : COLOR; };
-            struct s2g { float3 world : TEXCOORD0; float2 uv : TEXCOORD1; float alpha : TEXCOORD2; };
-            struct sg2f { float4 pos : SV_POSITION; float3 world : TEXCOORD0; float2 uv : TEXCOORD1; float alpha : TEXCOORD2; uint slice : SV_RenderTargetArrayIndex; };
-            s2g vertSheetGS(sgIn v)
+            struct Entry { float4x4 vp; float4 center; float4 extra; };
+            StructuredBuffer<Entry> _WireEntries;
+            float _WireEntryStart, _WireEntryCount;
+            struct sIn { float4 vertex : POSITION; float2 uv : TEXCOORD0; float4 color : COLOR; };
+            struct v2gS { float3 offset : TEXCOORD0; float2 uv : TEXCOORD1; float alpha : TEXCOORD2; float3 translation : TEXCOORD5; };
+            struct g2fS
             {
-                s2g o;
-                o.world = mul(unity_ObjectToWorld, v.vertex).xyz;
+                float4 pos : SV_POSITION; float3 world : TEXCOORD0; float2 uv : TEXCOORD1; float alpha : TEXCOORD2;
+
+                uint slice : SV_RenderTargetArrayIndex;
+            };
+            v2gS vertS(sIn v)
+            {
+                v2gS o;
+                o.offset = mul((float3x3)unity_ObjectToWorld, v.vertex.xyz); o.translation = unity_ObjectToWorld._m03_m13_m23;
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
                 o.alpha = v.color.a;
                 return o;
             }
             [maxvertexcount(18)]
-            void geomSheetGS(triangle s2g p[3], inout TriangleStream<sg2f> stream)
+            void geomS(triangle v2gS p[3], inout TriangleStream<g2fS> stream)
             {
-                uint mask = (uint)(_WireFaceMask + 0.5);
-                [unroll]
-                for (uint f = 0; f < 6; f++)
+                uint start = (uint)(_WireEntryStart + 0.5), count = min((uint)(_WireEntryCount + 0.5), 6u);
+                for (uint e = 0; e < count; e++)
                 {
-                    if ((mask & (1u << f)) == 0) continue;
-                    float4 c0 = mul(_WireFaceVP[f], float4(p[0].world, 1));
-                    float4 c1 = mul(_WireFaceVP[f], float4(p[1].world, 1));
-                    float4 c2 = mul(_WireFaceVP[f], float4(p[2].world, 1));
+                    Entry en = _WireEntries[start + e];
+                    precise float3 modelToLight = p[0].translation - en.center.xyz;
+                    precise float3 r0 = p[0].offset + modelToLight;
+                    precise float3 r1 = p[1].offset + modelToLight;
+                    precise float3 r2 = p[2].offset + modelToLight;
+                    float4 c0 = mul(en.vp, float4(r0, 1));
+                    float4 c1 = mul(en.vp, float4(r1, 1));
+                    float4 c2 = mul(en.vp, float4(r2, 1));
                     if ((c0.x > c0.w && c1.x > c1.w && c2.x > c2.w) || (c0.x < -c0.w && c1.x < -c1.w && c2.x < -c2.w) ||
                         (c0.y > c0.w && c1.y > c1.w && c2.y > c2.w) || (c0.y < -c0.w && c1.y < -c1.w && c2.y < -c2.w))
                         continue;
-                    sg2f o;
-                    o.slice = (uint)(_WireSliceBase + 0.5) + f;
-                    o.pos = c0; o.world = p[0].world; o.uv = p[0].uv; o.alpha = p[0].alpha; stream.Append(o);
-                    o.pos = c1; o.world = p[1].world; o.uv = p[1].uv; o.alpha = p[1].alpha; stream.Append(o);
-                    o.pos = c2; o.world = p[2].world; o.uv = p[2].uv; o.alpha = p[2].alpha; stream.Append(o);
+                    g2fS o;
+                    o.slice = (uint)(en.center.w + 0.5);
+                    o.pos = c0; o.world = r0; o.uv = p[0].uv; o.alpha = p[0].alpha; stream.Append(o);
+                    o.pos = c1; o.world = r1; o.uv = p[1].uv; o.alpha = p[1].alpha; stream.Append(o);
+                    o.pos = c2; o.world = r2; o.uv = p[2].uv; o.alpha = p[2].alpha; stream.Append(o);
                     stream.RestartStrip();
                 }
             }
-            float4 fragSheetGS(sg2f i) : SV_Target
+            float4 fragS(g2fS i) : SV_Target
             {
-                float dist = WireMovingDist(i.world, _WireLightCenter);
+                float dist = WireMovingDist(i.world);
                 clip(tex2D(_MainTex, i.uv).a * i.alpha - _WireSheetCut);
                 return float4(dist, 0, 0, 0);
             }
             ENDCG
         }
-    }
-    SubShader
-    {
-        Tags { "RenderType" = "TransparentCutout" }
+        // Direct native moving depth: same caster math, no distance publication.
         Pass
         {
-            Cull Off ZWrite Off ZTest Always
-            BlendOp Min
-            Blend One One
+            Name "WIREGSDEPTH"
+            Cull Off ZWrite On ZTest LEqual ColorMask 0
             CGPROGRAM
-            #pragma vertex vert
-            #pragma fragment frag
+            #pragma vertex vertB
+            #pragma geometry geomB
+            #pragma fragment fragB
             #pragma multi_compile_instancing
-            #pragma target 4.5
+            #pragma multi_compile_local _ WIRE_CUT
+            #pragma target 5.0
+            #pragma require geometry
             sampler2D _MainTex;
             float4 _MainTex_ST;
             float _Cutoff;
-            struct appdata { float4 vertex : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; UNITY_VERTEX_INPUT_INSTANCE_ID };
-            struct v2f { float4 pos : SV_POSITION; float3 world : TEXCOORD0; float3 normal : TEXCOORD1; float2 uv : TEXCOORD2; };
-            v2f vert(appdata v)
+            struct Entry { float4x4 vp; float4 center; float4 extra; }; // center.w: slot; extra.x: count index, .y: light slot
+            StructuredBuffer<Entry> _WireEntries; float4 _WireMovingRects[24];
+            float _WireEntryStart, _WireEntryCount;
+            struct bIn { float4 vertex : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; UNITY_VERTEX_INPUT_INSTANCE_ID }; // instanced: a broken piece's chunks
+            struct v2gB { float3 offset : TEXCOORD0; float3 normal : TEXCOORD1; float2 uv : TEXCOORD4; float3 translation : TEXCOORD5; };
+            struct g2fB
             {
+                float4 pos : SV_POSITION; float3 world : TEXCOORD0; float3 normal : TEXCOORD1;
+                nointerpolation float3 center : TEXCOORD2; nointerpolation float2 count : TEXCOORD3;
+                float2 uv : TEXCOORD4;
+                nointerpolation float invRange : TEXCOORD6; nointerpolation float4 rect : TEXCOORD7; uint slice : SV_RenderTargetArrayIndex;
+            };
+            v2gB vertB(bIn v)
+            {
+                v2gB o;
                 UNITY_SETUP_INSTANCE_ID(v);
-                v2f o;
-                o.pos = UnityObjectToClipPos(v.vertex);
-                o.world = mul(unity_ObjectToWorld, v.vertex).xyz;
+                o.offset = mul((float3x3)unity_ObjectToWorld, v.vertex.xyz); o.translation = unity_ObjectToWorld._m03_m13_m23;
                 o.normal = UnityObjectToWorldNormal(v.normal);
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
                 return o;
             }
-            float4 frag(v2f i) : SV_Target
+            [maxvertexcount(18)]
+            void geomB(triangle v2gB p[3], inout TriangleStream<g2fB> stream)
             {
-                float dist = WireMovingDist(i.world, _WireLightCenter);
+                uint start = (uint)(_WireEntryStart + 0.5), count = min((uint)(_WireEntryCount + 0.5), 6u);
+                for (uint e = 0; e < count; e++)
+                {
+                    Entry en = _WireEntries[start + e];
+                    precise float3 modelToLight = p[0].translation - en.center.xyz;
+                    precise float3 r0 = p[0].offset + modelToLight;
+                    precise float3 r1 = p[1].offset + modelToLight;
+                    precise float3 r2 = p[2].offset + modelToLight;
+                    float4 c0 = mul(en.vp, float4(r0, 1));
+                    float4 c1 = mul(en.vp, float4(r1, 1));
+                    float4 c2 = mul(en.vp, float4(r2, 1));
+                    if ((c0.x > c0.w && c1.x > c1.w && c2.x > c2.w) || (c0.x < -c0.w && c1.x < -c1.w && c2.x < -c2.w) ||
+                        (c0.y > c0.w && c1.y > c1.w && c2.y > c2.w) || (c0.y < -c0.w && c1.y < -c1.w && c2.y < -c2.w))
+                        continue;
+                    g2fB o;
+                    o.slice = (uint)(en.center.w + 0.5);
+                    o.center = en.center.xyz; o.count = en.extra.xy; o.invRange = en.extra.z; o.rect = _WireMovingRects[(uint)en.extra.w];
+                    o.pos = c0; o.world = r0; o.normal = p[0].normal; o.uv = p[0].uv; stream.Append(o);
+                    o.pos = c1; o.world = r1; o.normal = p[1].normal; o.uv = p[1].uv; stream.Append(o);
+                    o.pos = c2; o.world = r2; o.normal = p[2].normal; o.uv = p[2].uv; stream.Append(o);
+                    stream.RestartStrip();
+                }
+            }
+            float fragB(g2fB i) : SV_Depth
+            {
+                float dist = WireMovingDist(i.world);
+                #ifdef WIRE_CUT
                 clip(tex2D(_MainTex, i.uv).a - max(_Cutoff, 0.01));
-                WireCount(i.world);
-                return float4(dist, 0, 0, 0);
+                #endif
+                WireCountFor(i.world, i.center, i.count.x, i.count.y);
+                if (any(i.pos.xy < i.rect.xy) || any(i.pos.xy >= i.rect.zw)) discard;
+                float depth01 = saturate(dist * i.invRange);
+                #if defined(UNITY_REVERSED_Z)
+                    return 1.0 - depth01;
+                #else
+                    return depth01;
+                #endif
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "WIRESHEETDEPTH"
+            Cull Off ZWrite On ZTest LEqual ColorMask 0
+            CGPROGRAM
+            #pragma vertex vertS
+            #pragma geometry geomS
+            #pragma fragment fragS
+            #pragma target 5.0
+            #pragma require geometry
+            sampler2D _MainTex;
+            float4 _MainTex_ST;
+            float _WireSheetCut;
+            struct Entry { float4x4 vp; float4 center; float4 extra; };
+            StructuredBuffer<Entry> _WireEntries; float4 _WireMovingRects[24];
+            float _WireEntryStart, _WireEntryCount;
+            struct sIn { float4 vertex : POSITION; float2 uv : TEXCOORD0; float4 color : COLOR; };
+            struct v2gS { float3 offset : TEXCOORD0; float2 uv : TEXCOORD1; float alpha : TEXCOORD2; float3 translation : TEXCOORD5; };
+            struct g2fS
+            {
+                float4 pos : SV_POSITION; float3 world : TEXCOORD0; float2 uv : TEXCOORD1; float alpha : TEXCOORD2;
+
+                nointerpolation float invRange : TEXCOORD6; nointerpolation float4 rect : TEXCOORD7; uint slice : SV_RenderTargetArrayIndex;
+            };
+            v2gS vertS(sIn v)
+            {
+                v2gS o;
+                o.offset = mul((float3x3)unity_ObjectToWorld, v.vertex.xyz); o.translation = unity_ObjectToWorld._m03_m13_m23;
+                o.uv = TRANSFORM_TEX(v.uv, _MainTex);
+                o.alpha = v.color.a;
+                return o;
+            }
+            [maxvertexcount(18)]
+            void geomS(triangle v2gS p[3], inout TriangleStream<g2fS> stream)
+            {
+                uint start = (uint)(_WireEntryStart + 0.5), count = min((uint)(_WireEntryCount + 0.5), 6u);
+                for (uint e = 0; e < count; e++)
+                {
+                    Entry en = _WireEntries[start + e];
+                    precise float3 modelToLight = p[0].translation - en.center.xyz;
+                    precise float3 r0 = p[0].offset + modelToLight;
+                    precise float3 r1 = p[1].offset + modelToLight;
+                    precise float3 r2 = p[2].offset + modelToLight;
+                    float4 c0 = mul(en.vp, float4(r0, 1));
+                    float4 c1 = mul(en.vp, float4(r1, 1));
+                    float4 c2 = mul(en.vp, float4(r2, 1));
+                    if ((c0.x > c0.w && c1.x > c1.w && c2.x > c2.w) || (c0.x < -c0.w && c1.x < -c1.w && c2.x < -c2.w) ||
+                        (c0.y > c0.w && c1.y > c1.w && c2.y > c2.w) || (c0.y < -c0.w && c1.y < -c1.w && c2.y < -c2.w))
+                        continue;
+                    g2fS o;
+                    o.slice = (uint)(en.center.w + 0.5); o.invRange = en.extra.z; o.rect = _WireMovingRects[(uint)en.extra.w];
+                    o.pos = c0; o.world = r0; o.uv = p[0].uv; o.alpha = p[0].alpha; stream.Append(o);
+                    o.pos = c1; o.world = r1; o.uv = p[1].uv; o.alpha = p[1].alpha; stream.Append(o);
+                    o.pos = c2; o.world = r2; o.uv = p[2].uv; o.alpha = p[2].alpha; stream.Append(o);
+                    stream.RestartStrip();
+                }
+            }
+            float fragS(g2fS i) : SV_Depth
+            {
+                float dist = WireMovingDist(i.world);
+                clip(tex2D(_MainTex, i.uv).a * i.alpha - _WireSheetCut);
+                if (any(i.pos.xy < i.rect.xy) || any(i.pos.xy >= i.rect.zw)) discard;
+                float depth01 = saturate(dist * i.invRange);
+                #if defined(UNITY_REVERSED_Z)
+                    return 1.0 - depth01;
+                #else
+                    return depth01;
+                #endif
             }
             ENDCG
         }

@@ -44,7 +44,6 @@
 #pragma kernel CSMain SAMPLE_COUNT=60 FIXED_LENGTH=60
 #pragma kernel CSMid SAMPLE_COUNT=124
 #pragma kernel CSLong SAMPLE_COUNT=188
-#pragma kernel Clear SAMPLE_COUNT=60
 
 #define WAVE_SIZE 64
 #define HARD_SHADOW_SAMPLES 4
@@ -65,6 +64,8 @@ int4 _WireContactWave;                  // xy: this dispatch's wave offset; zw: 
 float4 _WireContactDepthValues;         // x: far depth value, y: near depth value
 Texture2D<half4> _WireContactNormal;    // the G-buffer's world normal (rgb * 2 - 1)
 float4 _WireContactSun;                 // xyz: toward the sun (world), w: the game's sun shadow distance (m)
+Texture2D<float4> _WireContactMask;     // the sun's screen-space shadow mask, as Unity just made it
+float _WireContactFloor;                // at or below this the mask is in full shadow already
 float4 _WireContactEye;                 // raw depth to eye depth: 1 / (x * raw + y), as Unity's _ZBufferParams z, w
 float _WireContactLength;               // how far the trace goes (samples, at most SAMPLE_COUNT)
 float4 _WireContactRay0;                // view ray (world, 1 m along the camera's forward) through pixel (0, 0)'s centre
@@ -77,6 +78,7 @@ bool EarlyOutPixel(int2 p, float depth)
     if (depth == _WireContactDepthValues.x) return true;                          // the sky
     if (1.0 / (_WireContactEye.x * depth + _WireContactEye.y) > _WireContactSun.w) return true; // past the sun's shadows
     if (p.x < 0 || p.y < 0 || p.x >= _WireContactWave.z || p.y >= _WireContactWave.w) return true;
+    if (_WireContactMask.Load(int3(p, 0)).r <= _WireContactFloor) return true;  // already as dark as a contact shadow gets
     float3 n = _WireContactNormal.Load(int3(p, 0)).rgb * 2 - 1;
     return dot(n, _WireContactSun.xyz) <= 0;                                       // facing away from the sun
 }
@@ -174,6 +176,16 @@ void Trace(uint3 inGroupID, uint3 inGroupThreadID)
     float2 ray_step = xy_delta * direction;
     int2 along = x_axis_major ? int2(ray_step.x > 0 ? 1 : -1, 0) : int2(0, ray_step.y > 0 ? 1 : -1);
 
+    // Early out (the original's group-shared path): every pixel of this line skipped, it stops here,
+    // before reading the depths the trace would need.
+    bool skip_pixel = EarlyOutPixel((int2)write_xy, DepthAt((int2)write_xy));
+    if (inGroupThreadID.x == 0) LdsEarlyOut = 1;
+    GroupMemoryBarrierWithGroupSync();
+    [branch] if (!skip_pixel) LdsEarlyOut = 0;
+    GroupMemoryBarrierWithGroupSync();
+    [branch] if (LdsEarlyOut != 0)
+        return;
+
     [unroll] for (i = 0; i < READ_COUNT; i++)
     {
         // depth twice per pixel per sample, interpolated with an edge detect filter (minor axis only)
@@ -207,15 +219,6 @@ void Trace(uint3 inGroupID, uint3 inGroupThreadID)
         sample_distance[i] = pixel_distance + (WAVE_SIZE * i) * direction;
         pixel_xy += xy_delta * direction;
     }
-
-    // Early out (the original's group-shared path): every pixel of this line skipped, it stops here.
-    bool skip_pixel = EarlyOutPixel((int2)write_xy, sampling_depth[0]);
-    if (inGroupThreadID.x == 0) LdsEarlyOut = 1;
-    GroupMemoryBarrierWithGroupSync();
-    [branch] if (!skip_pixel) LdsEarlyOut = 0;
-    GroupMemoryBarrierWithGroupSync();
-    [branch] if (LdsEarlyOut != 0)
-        return;
 
     // the shadowing depths, perspective corrected so all light rays are parallel
     [unroll] for (i = 0; i < READ_COUNT; i++)
@@ -286,10 +289,3 @@ void CSMid(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID) { Trace(g, t); }
 [numthreads(WAVE_SIZE, 1, 1)]
 void CSLong(uint3 g : SV_GroupID, uint3 t : SV_GroupThreadID) { Trace(g, t); }
 
-// Every pixel lit first, so none keeps last frame's value (Wire's Shadows addition).
-[numthreads(8, 8, 1)]
-void Clear(uint3 id : SV_DispatchThreadID)
-{
-    if ((int)id.x < _WireContactWave.z && (int)id.y < _WireContactWave.w)
-        _WireContactOut[id.xy] = 1;
-}

@@ -11,7 +11,7 @@ namespace WiresShadows
         // Each frame's moving faces, from all lights, each in a scratch slot of its own, then every
         // moving object drawn once for all of them (WireShadowDistance "WIREGSBATCH"): a character in
         // reach of a dozen lights was a dozen draws per part, now one. The faces are then converted
-        // into each light's moving map as before. Falls back to one light at a time without the pass.
+        // into each light's moving map. Without the pass (no geometry shaders) there are no moving shadows.
         internal const int ScratchCubes = 4; // face slots per batch: 24 (picked); more lights than that: another batch
         private struct Entry { public Matrix4x4 Vp; public Vector4 Center; public Vector4 Extra; } // 96 bytes
         private struct Job { public Tracked T; public int Slice, Cube, Face; public RectInt Touched; }
@@ -21,7 +21,8 @@ namespace WiresShadows
         private static Entry[] s_entries = new Entry[512], s_sorted = new Entry[512];
         private static int s_entryCount, s_sortedCount;
         private static ComputeBuffer s_entryBuf;
-        private static readonly Dictionary<int, List<int>> s_byCaster = new Dictionary<int, List<int>>();
+        private static int[] s_casterListIndex = new int[256];
+        private static readonly List<List<int>> s_casterLists = new List<List<int>>();
         private static readonly List<int> s_casterOrder = new List<int>();
         private static readonly List<Job> s_jobs = new List<Job>();
         private static readonly int EntriesId = Shader.PropertyToID("_WireEntries"), EntryStartId = Shader.PropertyToID("_WireEntryStart"),
@@ -33,73 +34,273 @@ namespace WiresShadows
             {
                 if (s_batchPass == -2)
                 {
-                    if (_distMaterial == null && DistanceShader != null)
-                        _distMaterial = new Material(DistanceShader) { hideFlags = HideFlags.HideAndDontSave };
-                    s_batchPass = _distMaterial != null && SystemInfo.supportsGeometryShaders ? _distMaterial.FindPass("WIREGSBATCH") : -1;
-                    Plugin.Note("[moving] " + (s_batchPass >= 0 ? "every light's moving shadows in one draw per object" : "one light at a time"));
+                    if (_casterMaterial == null && CasterShader != null)
+                        _casterMaterial = new Material(CasterShader) { hideFlags = HideFlags.HideAndDontSave };
+                    s_batchPass = _casterMaterial != null && SystemInfo.supportsGeometryShaders ? _casterMaterial.FindPass("WIREGSBATCH") : -1;
                 }
-                return s_batchPass >= 0 && _movScratch != null && _movScratch.volumeDepth > 6;
+                return s_batchPass >= 0 && _movScratch != null;
             }
         }
 
-        // The scratch slice of a light's face (rectBase = its slot * 6): its batch slot, or the face of the one scratch cube.
-        private int FaceSlice(int rectBase, int f) => Batching ? _faceSlot[rectBase + f] : f;
+        // The scratch slice of a light's face (rectBase = its slot * 6): its batch slot.
+        private int FaceSlice(int rectBase, int f) => _faceSlot[rectBase + f];
 
-        private static void AddEntry(int caster, Matrix4x4 vp, Vector4 center, Vector4 extra)
+        private static Matrix4x4 s_faceVp;
+        private static Vector4 s_faceCenter;
+        private static int s_faceLight, s_faceZero;
+        private static readonly Dictionary<int,int> s_faceCounts = new Dictionary<int,int>();
+
+        // A scratch face is assigned once per flush. All entries on it
+        // differ only by their machine visibility counter.
+        private static void BeginMovingFace(Matrix4x4 vp,Vector4 center,int light)
         {
-            if (s_entryCount == s_entries.Length) System.Array.Resize(ref s_entries, s_entries.Length * 2);
-            s_entries[s_entryCount] = new Entry { Vp = vp, Center = center, Extra = extra };
-            if (!s_byCaster.TryGetValue(caster, out List<int> list)) { s_byCaster[caster] = list = new List<int>(8); s_casterOrder.Add(caster); }
-            list.Add(s_entryCount++);
+            s_faceVp=vp;s_faceCenter=center;s_faceLight=light;
+            s_faceZero=-1;s_faceCounts.Clear();
+        }
+        private static int NewFaceEntry(int count)
+        {
+            if(s_entryCount==s_entries.Length)System.Array.Resize(ref s_entries,s_entries.Length*2);
+            int id=s_entryCount++;
+            s_entries[id]=new Entry{Vp=s_faceVp,Center=s_faceCenter,Extra=new Vector4(count,s_faceLight,0,0)};
+            return id;
+        }
+        private static void AddEntry(int caster,int count)
+        {
+            int id;
+            if(count==0)
+            {
+                if(s_faceZero<0)s_faceZero=NewFaceEntry(0);
+                id=s_faceZero;
+            }
+            else if(!s_faceCounts.TryGetValue(count,out id))
+            {
+                id=NewFaceEntry(count);s_faceCounts.Add(count,id);
+            }
+            if(caster>=s_casterListIndex.Length)
+                System.Array.Resize(ref s_casterListIndex,Mathf.NextPowerOfTwo(caster+1));
+            int index=s_casterListIndex[caster]-1;
+            if(index<0)
+            {
+                index=s_casterOrder.Count;
+                if(index==s_casterLists.Count)s_casterLists.Add(new List<int>(8));
+                s_casterListIndex[caster]=index+1;s_casterOrder.Add(caster);
+            }
+            s_casterLists[index].Add(id);
+        }
+        private struct MovingClear { internal int Slice; internal RectInt Rect; }
+        private static readonly List<MovingClear> s_movingClears = new List<MovingClear>(24);
+        private static readonly Job[] s_directJobs = new Job[ScratchCubes * 6];
+        private static readonly float[] s_directInv = new float[ScratchCubes * 6];
+        private static readonly Vector4[] s_directRects = new Vector4[ScratchCubes * 6];
+        private static readonly int MovingRectsId = Shader.PropertyToID("_WireMovingRects");
+        private static int s_depthPass = -2, s_sheetDepthPass = -2, s_rippleDepthPass = -2, s_clearDepthPass = -2;
+
+        private static void QueueMovingClear(int slice, RectInt rect)
+        {
+            s_movingClears.Add(new MovingClear { Slice = slice, Rect = rect });
         }
 
-        // A particle sprite: its own pass, one face at a time (rare).
-        private void SheetFace(Caster c, RenderTexture maps, int slice, Matrix4x4 view, Matrix4x4 proj)
+        // Every scratch slot must have exactly one native destination and
+        // exactly the same published rectangle. A flush never mixes tiers.
+        // Old bundles/devices and incomplete allocations keep the old path.
+        private bool TryDirectMovingBatch(out RenderTexture target)
         {
-            if (s_sheetPass < 0) return;
-            _frameCb.SetRenderTarget(new RenderTargetIdentifier(maps, 0, CubemapFace.Unknown, slice));
-            _frameCb.SetViewProjectionMatrices(view, proj);
-            _frameCb.DrawRenderer(c.R, c.Sheet, 0, s_sheetPass);
+            target = null;
+            if (s_jobs.Count == 0 || s_jobs.Count != s_movingClears.Count ||
+                _nativeMovingFailed || !SystemInfo.usesReversedZBuffer ||
+                SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11 ||
+                _casterMaterial == null || _combine == null) return false;
+            if (s_depthPass == -2)
+            {
+                s_depthPass = _casterMaterial.FindPass("WIREGSDEPTH");
+                s_sheetDepthPass = _casterMaterial.FindPass("WIRESHEETDEPTH");
+                s_rippleDepthPass = _combine.FindPass("WIRE_MOVING_RIPPLE_DEPTH");
+                s_clearDepthPass = _combine.FindPass("WIRE_CLEAR_NATIVE_DEPTH");
+            }
+            if (s_depthPass < 0 || s_sheetDepthPass < 0 || s_rippleDepthPass < 0 || s_clearDepthPass < 0) return false;
+            bool near = s_jobs[0].T.Slot < _near;
+            RenderTexture dst = near ? _nativeMovingNear : _nativeMovingFar;
+            if (dst == null || !dst.IsCreated() || dst.depth != 16 ||
+                dst.depthStencilFormat != UnityEngine.Experimental.Rendering.GraphicsFormat.D16_UNorm ||
+                dst.dimension != TextureDimension.CubeArray || dst.width != _movScratch.width) return false;
+            int mask = 0, size = dst.width;
+            for (int index = 0; index < s_jobs.Count; index++)
+            {
+                Job j = s_jobs[index];
+                if ((j.T.Slot < _near) != near || j.Slice < 0 || j.Slice >= s_directJobs.Length ||
+                    j.Cube < 0 || j.Face < 0 || j.Face >= 6 || j.Cube * 6 + j.Face >= dst.volumeDepth ||
+                    (mask & (1 << j.Slice)) != 0) return false;
+                float range = Mathf.Max(1f, Range(j.T));
+                if (float.IsNaN(range) || float.IsInfinity(range) || range > 60000f) return false;
+                for (int prior = 0; prior < index; prior++)
+                    if (s_jobs[prior].Cube == j.Cube && s_jobs[prior].Face == j.Face) return false;
+                s_directJobs[j.Slice] = j;
+                s_directInv[j.Slice] = 1f / range;
+                Rect? only = PartialFaceRegion(j.Touched, size);
+                s_directRects[j.Slice] = only.HasValue
+                    ? new Vector4(only.Value.xMin, only.Value.yMin, only.Value.xMax, only.Value.yMax)
+                    : new Vector4(0, 0, size, size);
+                mask |= 1 << j.Slice;
+            }
+            int clearMask = 0;
+            foreach (MovingClear clear in s_movingClears)
+            {
+                if (clear.Slice < 0 || clear.Slice >= s_directJobs.Length ||
+                    (mask & (1 << clear.Slice)) == 0 || (clearMask & (1 << clear.Slice)) != 0 ||
+                    !clear.Rect.Equals(s_directJobs[clear.Slice].Touched)) return false;
+                clearMask |= 1 << clear.Slice;
+            }
+            if (clearMask != mask) return false;
+            for (int i = 0; i < s_entryCount; i++)
+            {
+                int slice = (int)s_entries[i].Center.w;
+                if (slice < 0 || slice >= s_directJobs.Length || (mask & (1 << slice)) == 0) return false;
+            }
+            foreach (RippledFace face in s_movingFaces)
+                if (face.Slice < 0 || face.Slice >= s_directJobs.Length || (mask & (1 << face.Slice)) == 0) return false;
+            target = dst;
+            return true;
+        }
+
+        private void BeginDirectMovingBatch(RenderTexture target)
+        {
+            foreach (MovingClear clear in s_movingClears)
+            {
+                Job j = s_directJobs[clear.Slice];
+                _frameCb.SetRenderTarget(new RenderTargetIdentifier(target, 0, CubemapFace.Unknown, j.Cube * 6 + j.Face));
+                Rect? only = PartialFaceRegion(clear.Rect, target.width);
+                if (only.HasValue)
+                {
+                    _frameCb.EnableScissorRect(only.Value);
+                    _frameCb.DrawProcedural(Matrix4x4.identity, _combine, s_clearDepthPass, MeshTopology.Triangles, 3);
+                    _frameCb.DisableScissorRect();
+                }
+                else _frameCb.ClearRenderTarget(true, false, Color.clear, 1f); // 1 is far: Unity turns it round for reversed depth
+            }
+            // Entries are still local to this flush; all interning/upload
+            // happens later. Preserve every caster, face, counter and order.
+            for (int i = 0; i < s_entryCount; i++)
+            {
+                Entry e = s_entries[i];
+                int slice = (int)e.Center.w;
+                Job j = s_directJobs[slice];
+                e.Center.w = j.Cube * 6 + j.Face;
+                e.Extra.z = s_directInv[slice];
+                e.Extra.w = slice;
+                s_entries[i] = e;
+            }
+            _frameCb.SetGlobalVectorArray(MovingRectsId, s_directRects);
+        }
+
+        private void ClearMovingScratch()
+        {
+            foreach (MovingClear clear in s_movingClears)
+                ClearDistanceFace(_frameCb, new RenderTargetIdentifier(_movScratch, 0, CubemapFace.Unknown, clear.Slice),
+                    PartialFaceRegion(clear.Rect, _movScratch.width));
         }
 
         // Draws what was recorded since the last flush, then converts those faces; the slots are free again.
         private void FlushBatch()
         {
+            bool direct = TryDirectMovingBatch(out RenderTexture target);
+            if (direct) BeginDirectMovingBatch(target);
+            else ClearMovingScratch();
+            int batchPass = direct ? s_depthPass : s_batchPass;
             if (s_casterOrder.Count > 0)
             {
-                _frameCb.SetRenderTarget(new RenderTargetIdentifier(_movScratch, 0, CubemapFace.Unknown, -1));
+                _frameCb.SetRenderTarget(new RenderTargetIdentifier(direct ? target : _movScratch, 0, CubemapFace.Unknown, -1));
                 bool counting = s_counting.Count > 0 && s_seenBuf != null;
                 if (counting) _frameCb.SetRandomWriteTarget(1, s_seenBuf);
-                foreach (int k in s_casterOrder)
+                s_entrySpans.Clear();
+                for (int o = 0; o < s_casterOrder.Count; o++)
                 {
-                    List<int> list = s_byCaster[k];
+                    int k = s_casterOrder[o];
+                    List<int> list = s_casterLists[o];
                     Caster c = Casters[k];
+                    // Preserve the existing restrictions on instance merging.
+                    Mesh mesh = c.Chunks == null && c.Sheet == null && c.Rippled == 0
+                        ? ShadowMesh(c.R) : null;
+                    if (mesh != null && (mesh.subMeshCount != c.Subs || c.R.HasPropertyBlock())) mesh = null;
+                    bool itemMaterials = c.Item && c.Sheet == null && c.Chunks == null;
+                    if (itemMaterials) PrepareMovingItemMaterials(c.R, c.Subs, c.Rippled, _casterMaterial);
                     for (int at = 0; at < list.Count; at += 6)
                     {
-                        int n = Mathf.Min(6, list.Count - at); // as the pass: 6 entries a draw
-                        if (s_sortedCount + n > s_sorted.Length) System.Array.Resize(ref s_sorted, Mathf.NextPowerOfTwo(s_sortedCount + n));
-                        _frameCb.SetGlobalFloat(EntryStartId, s_sortedCount);
-                        _frameCb.SetGlobalFloat(EntryCountId, n);
-                        for (int e = 0; e < n; e++) s_sorted[s_sortedCount++] = s_entries[list[at + e]];
+                        int n = Mathf.Min(6, list.Count - at);
+                        int first = InternShadowEntries(list, at, n);
+                        if (c.Sheet != null || c.Chunks != null)
+                        {
+                            BindShadowEntries(_frameCb, first, n);
+                            if (c.Sheet != null) _frameCb.DrawRenderer(c.R, c.Sheet, 0, direct ? s_sheetDepthPass : s_sheetPass);
+                            else DrawChunks(c.Chunks, batchPass);
+                            continue;
+                        }
                         for (int sub = 0; sub < c.Subs; sub++)
                             if ((c.Rippled & (1 << sub)) == 0)
-                                _frameCb.DrawRenderer(c.R, c.Item ? ItemDraw(c.R, sub, _distMaterial) : _distMaterial, sub, s_batchPass);
-                        if (_benchSampling) _benchDraws++;
+                                QueueShadowDraw(_frameCb, c.R, mesh, itemMaterials ? s_shadowPartMats[sub] : _casterMaterial, sub, batchPass, first, n);
                     }
                     list.Clear();
                 }
+                s_shadowPartMats.Clear();
+                FlushShadowDraws(_frameCb);
+                s_entrySpans.Clear();
                 if (counting) _frameCb.ClearRandomWriteTargets();
             }
-            s_byCaster.Clear();
+            foreach(int caster in s_casterOrder)s_casterListIndex[caster]=0;
             s_casterOrder.Clear();
             s_entryCount = 0;
-            DrawRippledMoving();
-            foreach (Job j in s_jobs)
-                QueueNativeMovingFace(j.T, _movScratch, j.Slice, j.Cube, j.Face, j.Touched);
+            DrawRippledMoving(direct ? target : null);
+            if (!direct)
+                foreach (Job j in s_jobs)
+                    QueueNativeMovingFace(j.T, _movScratch, j.Slice, j.Cube, j.Face, j.Touched);
             s_jobs.Clear();
+            s_movingClears.Clear();
+            System.Array.Clear(s_directJobs, 0, s_directJobs.Length);
             _slotUsed = 0;
         }
 
+        private static void PrepareMovingItemMaterials(Renderer r, int subs, int rippled, Material plain)
+        {
+            s_shadowPartMats.Clear();
+            Material[] cuts = null;
+            bool read = false;
+            for (int sub = 0; sub < subs; sub++)
+            {
+                if ((rippled & (1 << sub)) != 0) { s_shadowPartMats.Add(null); continue; }
+                if (!read) { cuts = ItemCuts(r); read = true; }
+                s_shadowPartMats.Add(cuts != null && sub < cuts.Length && cuts[sub] != null ? cuts[sub] : plain);
+            }
+        }
+        private static readonly List<Material> s_shadowPartMats = new List<Material>(8);
+
+        // Equal light-face spans share one GPU upload and draw-queue key.
+        // A hash collision can only miss sharing, never substitute geometry.
+        // Exact identity of up to six already interned face records.
+        // Unlike the old hash-only bucket, collisions cannot evict other spans.
+        private struct EntrySpan : System.IEquatable<EntrySpan>
+        {
+            private int n,a,b,c,d,e,f;
+            internal EntrySpan(List<int> list,int at,int count)
+            {
+                n=count;a=list[at];b=count>1?list[at+1]:0;c=count>2?list[at+2]:0;
+                d=count>3?list[at+3]:0;e=count>4?list[at+4]:0;f=count>5?list[at+5]:0;
+            }
+            public bool Equals(EntrySpan o)=>n==o.n&&a==o.a&&b==o.b&&c==o.c&&d==o.d&&e==o.e&&f==o.f;
+            public override int GetHashCode()
+            {
+                unchecked{return ((((((n*31+a)*31+b)*31+c)*31+d)*31+e)*31+f);}
+            }
+        }
+        private static readonly Dictionary<EntrySpan,int> s_entrySpans=new Dictionary<EntrySpan,int>();
+        private static int InternShadowEntries(List<int> list,int at,int n)
+        {
+            var key=new EntrySpan(list,at,n);
+            if(s_entrySpans.TryGetValue(key,out int first))return first;
+            int start=s_sortedCount;
+            if(start+n>s_sorted.Length)System.Array.Resize(ref s_sorted,Mathf.NextPowerOfTwo(start+n));
+            for(int i=0;i<n;i++)s_sorted[s_sortedCount++]=s_entries[list[at+i]];
+            s_entrySpans.Add(key,start);
+            return start;
+        }
         // The frame's entries to the GPU, before the frame's command buffer runs (RunFrame).
         private static void UploadEntries()
         {
@@ -116,16 +317,26 @@ namespace WiresShadows
 
 
 
-        private static readonly List<int> FaceRenderers = new List<int>();
+        private static readonly List<LightCaster> FaceRenderers = new List<LightCaster>();
         private static readonly List<RectInt> FaceRects = new List<RectInt>();
-        private const int VolatileBit = 1 << 6; // in LightCasterFaces: the caster's group is redrawn every frame
+        private const int VolatileBit = 1 << 6; // in LightCaster.Mask: the caster's group is redrawn every frame
         // Populated while computing per-light face hashes. Drawing uses the
         // EXACT same frame's membership, eliminating a second spatial pass
         // over all moving groups for every light requiring redraw.
         // Lists grow once per slot and are reused without per-frame allocation.
-        private readonly List<int>[] _groupsBySlot = new List<int>[MaxSlots];
-        private static readonly List<int> LightCasters = new List<int>();
-        private static readonly List<int> LightCasterFaces = new List<int>();
+        private struct MovingGroupFaces { internal int Group, Start, Tested; }
+        private readonly List<MovingGroupFaces>[] _groupsBySlot = new List<MovingGroupFaces>[MaxSlots];
+        private readonly List<byte>[] _masksBySlot = new List<byte>[MaxSlots];
+        // One contiguous membership record rather than parallel caster/mask lists.
+        private struct LightCaster
+        {
+            internal int Index, Mask;
+            // Low seven bits retain the original face/volatile mask.
+            // MaxPairs is 1024, so the complete machine counter fits above them.
+            internal int Counter => Mask >> 7;
+            internal LightCaster(int index, int mask, int counter) { Index = index; Mask = mask | (counter << 7); }
+        }
+        private static readonly List<LightCaster> s_lightCasters = new List<LightCaster>();
 
         // Moving casters, gathered once a frame: a group per character, loose
         // item, swinging door and the preview, with each renderer's bounds and
@@ -136,9 +347,10 @@ namespace WiresShadows
             internal Bounds B;
             internal int Subs;
             internal float Radius;
-            internal Material Sheet;     // a particle system: drawn as cut-out sprites (WIRESHEET)
+            internal Material Sheet;     // a particle system: drawn as cut-out sprites (WIRESHEETBATCH)
             internal int Rippled;        // the parts whose surface moves, a bit each: drawn apart (DrawRippledMoving)
             internal bool Item;          // an item (on a stand, dropped) or a character: its cut-out parts keep their holes (ItemDraw)
+            internal Fragment Chunks;    // a broken piece's chunks, all of them as this one caster (DrawChunks)
             // Bounding radius is identical for all lights in this frame.
             internal int Faces(Vector3 lp) => FacesFor(B.center - lp, Radius);
         }
@@ -153,155 +365,53 @@ namespace WiresShadows
             // Only these change a moving face from one frame to the next without it being redrawn
             // whole (Partial).
             internal bool Volatile;
-            // Diagnostic classification only. Does not participate in hashes,
-            // face culling, drawing, or cache invalidation.
+            // what it is: a machine's group is skipped by a light that saw it hidden (MachineHiddenFrom)
             internal int Kind;
+            internal Machine Machine;
             internal Object Owner; // the stand of a mounted item's group: its own light skips it
             internal int Start, Count;
         }
 
-        // Only used for benchmark attribution. Overlap is not proof that a
-        // particular caster CAUSED the invalidation; counters label which
-        // types are present in each dirty cubemap face.
-        internal const int KindCharacter = 1, KindSwing = 2, KindMachine = 4,
-            KindDrop = 8, KindGhost = 16, KindStand = 32;
-        private static readonly int[] FaceKindsNow = new int[6];
-        private static readonly int[] DynFaceKinds = new int[MaxSlots * 6];
-        private static readonly int[] DynFaceReasons = new int[MaxSlots * 6];
+        internal const int KindCharacter = 1, KindSwing = 2, KindMachine = 4, KindDrop = 8, KindStand = 32;
         private static readonly List<Caster> Casters = new List<Caster>();
         private static readonly List<Group> Groups = new List<Group>();
         private static int _groupCount;
 
-        // Opt-in scope timing inside the EXISTING four-mode benchmark only.
-        // It observes the hot paths without adding Update, timers, allocations
-        // or profiling overhead to normal play. GPU cost comes separately
-        // from the benchmark's full-vs-skip-moving submission comparison.
-        private static bool _benchSampling;
-        private static long _benchGatherTicks, _benchHashTicks;
-        private static int _benchSamples, _benchGroups, _benchCandidates, _benchFaces;
-        private static int _benchCharacterFaces, _benchSwingFaces, _benchMachineFaces,
-            _benchDropFaces, _benchGhostFaces, _benchStandFaces;
-        private static int _benchChangedHashFaces, _benchNewFaces, _benchMovingLightFaces,
-            _benchPickupFaces;
-        private static long _benchCpuTicks; // all of the mod's per-frame CPU work (LateUpdate + before render)
-        private static int _benchCoarseExtraFaceLinks, _benchPreciseAddedFaceLinks, _benchPartialFaces, _benchFullFaces, _benchDraws;
-        internal static void BeginBenchmarkSampling()
-        {
-            _benchSampling = true;
-            _benchGatherTicks = _benchHashTicks = 0;
-            _benchSamples = _benchGroups = _benchCandidates = _benchFaces = 0;
-            _benchCharacterFaces = _benchSwingFaces = _benchMachineFaces =
-                _benchDropFaces = _benchGhostFaces = _benchStandFaces = 0;
-            _benchChangedHashFaces = _benchNewFaces = _benchMovingLightFaces =
-                _benchPickupFaces = 0;
-            _benchCoarseExtraFaceLinks = _benchPreciseAddedFaceLinks = 0;
-            _benchPartialFaces = _benchFullFaces = _benchDraws = 0;
-            _benchCpuTicks = 0;
-        }
-        internal static double LastCpuMs; // the mod's CPU time per frame in the phase just ended (Bench)
-        internal static string EndBenchmarkSampling()
-        {
-            _benchSampling = false;
-            double scale = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            int n = System.Math.Max(1, _benchSamples);
-            LastCpuMs = _benchCpuTicks * scale / n;
-            ShadowCache c = Instance;
-            int near = c != null ? c._dynNearCapacity : 0;
-            int far = c != null ? c._dynFarCapacity : 0;
-            return "CPU gather " + (_benchGatherTicks * scale / n).ToString("F3") +
-                "ms/frame, face grouping " + (_benchHashTicks * scale / n).ToString("F3") +
-                "ms/frame, groups " + ((double)_benchGroups / n).ToString("F1") +
-                ", updated cubes " + ((double)_benchCandidates / n).ToString("F2") +
-                ", dirty faces planned " + ((double)_benchFaces / n).ToString("F2") +
-                "/frame; dirty face overlaps character/swing/machine/drop/ghost/stand " +
-                _benchCharacterFaces + "/" + _benchSwingFaces + "/" +
-                _benchMachineFaces + "/" + _benchDropFaces + "/" +
-                _benchGhostFaces + "/" + _benchStandFaces +
-                "; hash/new/light/pickup face triggers " +
-                _benchChangedHashFaces + "/" + _benchNewFaces + "/" +
-                _benchMovingLightFaces + "/" + _benchPickupFaces +
-                "; group-face links avoided/added vs coarse " +
-                _benchCoarseExtraFaceLinks + "/" + _benchPreciseAddedFaceLinks +
-                "; sparse capacities near/far " + near + "/" + far +
-                "; faces redrawn in part/whole " + _benchPartialFaces + "/" + _benchFullFaces +
-                ", caster draws " + ((double)_benchDraws / n).ToString("F1") + "/frame" +
-                ", mod CPU " + (_benchCpuTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / n).ToString("F2") + " ms/frame";
-        }
-
-        // Broadphase for dense encounters. Fixed camera-relative cells ensure
-        // long world travel cannot grow a persistent dictionary indefinitely.
-        // All lists are reused, and only touched cells are cleared each frame.
-        // Objects are bucketed by CENTER; the query widens by the largest
-        // group radius, so even huge objects remain conservatively included.
-        private const int MovingGridWidth = 16;
-        private const float MovingGridSize = 24f;
-        private const float MovingGridHalf = MovingGridWidth * MovingGridSize * 0.5f;
-        private static readonly List<int>[] MovingGrid = new List<int>[MovingGridWidth * MovingGridWidth];
-        private static readonly List<int> MovingGridTouched = new List<int>(64);
-        private static readonly List<int> MovingGridOverflow = new List<int>(16);
+        private static readonly ShadowSpatialIndex<int> s_movingIndex = new ShadowSpatialIndex<int>();
         private static readonly List<int> MovingGridQuery = new List<int>(128);
-        private static float MovingGridX, MovingGridZ, MovingGridMaxRadius;
-
-        private static void BuildMovingGroupGrid(Vector3 cameraPosition)
+        private static readonly List<int> s_orderedGroups = new List<int>(32);
+        private static bool s_gridReady, s_directReady;
+        private static void ResetMovingGroupGrid()
         {
-            if (_groupCount <= 64) return; // Linear scan wins for small encounters.
-            foreach (int index in MovingGridTouched)
-                MovingGrid[index].Clear();
-            MovingGridTouched.Clear();
-            MovingGridOverflow.Clear();
-            MovingGridX = cameraPosition.x - MovingGridHalf;
-            MovingGridZ = cameraPosition.z - MovingGridHalf;
-            MovingGridMaxRadius = 0f;
-            for (int g = 0; g < _groupCount; g++)
-            {
-                Group group = Groups[g];
-                // Oversized groups go into overflow for every light, never enlarge ordinary grid queries.
-                bool oversized = group.Radius > MovingGridSize;
-                if (!oversized) MovingGridMaxRadius = Mathf.Max(MovingGridMaxRadius, group.Radius);
-                int x = Mathf.FloorToInt((group.Center.x - MovingGridX) / MovingGridSize);
-                int z = Mathf.FloorToInt((group.Center.z - MovingGridZ) / MovingGridSize);
-                if (oversized || x < 0 || x >= MovingGridWidth || z < 0 || z >= MovingGridWidth)
-                {
-                    MovingGridOverflow.Add(g);
-                    continue;
-                }
-                int index = z * MovingGridWidth + x;
-                List<int> cell = MovingGrid[index];
-                if (cell == null) MovingGrid[index] = cell = new List<int>(8);
-                if (cell.Count == 0) MovingGridTouched.Add(index);
-                cell.Add(g);
-            }
+            s_gridReady = s_directReady = false;
         }
-
         private static List<int> MovingGroupCandidates(Vector3 lightPosition, float range)
         {
-            float radius = range + MovingGridMaxRadius;
-            int x0 = Mathf.FloorToInt((lightPosition.x - radius - MovingGridX) / MovingGridSize);
-            int x1 = Mathf.FloorToInt((lightPosition.x + radius - MovingGridX) / MovingGridSize);
-            int z0 = Mathf.FloorToInt((lightPosition.z - radius - MovingGridZ) / MovingGridSize);
-            int z1 = Mathf.FloorToInt((lightPosition.z + radius - MovingGridZ) / MovingGridSize);
-            // When nearly every cell can contribute, avoid sorting a large
-            // candidate set and just use the original sequential traversal.
-            if ((long)(x1 - x0 + 1) * (z1 - z0 + 1) >= MovingGridWidth * MovingGridWidth)
-                return null;
-            MovingGridQuery.Clear();
-            x0 = Mathf.Max(0, x0); x1 = Mathf.Min(MovingGridWidth - 1, x1);
-            z0 = Mathf.Max(0, z0); z1 = Mathf.Min(MovingGridWidth - 1, z1);
-            for (int z = z0; z <= z1; z++)
-                for (int x = x0; x <= x1; x++)
+            if (_groupCount <= 32)
+            {
+                if (!s_directReady)
                 {
-                    List<int> cell = MovingGrid[z * MovingGridWidth + x];
-                    if (cell != null)
-                        MovingGridQuery.AddRange(cell);
+                    s_orderedGroups.Clear();
+                    for(int g=0;g<_groupCount;g++) s_orderedGroups.Add(g);
+                    s_directReady=true;
                 }
-            MovingGridQuery.AddRange(MovingGridOverflow);
-            if (MovingGridQuery.Count >= _groupCount * 3 / 4)
-                return null;
-            // The exact original group order is essential: face hash = hash
-            // * 31 + group.Hash, so an unordered grid changes the hash.
+                return s_orderedGroups;
+            }
+            if (!s_gridReady)
+            {
+                s_movingIndex.Clear();
+                for(int g=0;g<_groupCount;g++)
+                {
+                    Group group=Groups[g];
+                    s_movingIndex.Add(g,group.Center,group.Radius);
+                }
+                s_gridReady=true;
+            }
+            s_movingIndex.Query(lightPosition,range,MovingGridQuery);
             MovingGridQuery.Sort();
             return MovingGridQuery;
         }
+
         private static readonly Dictionary<Renderer, int> SubCounts = new Dictionary<Renderer, int>();
 
         // Build once when a rigid, unanimated dropped item settles. The
@@ -323,13 +433,7 @@ namespace WiresShadows
             {
                 Renderer renderer = d.Renderers[i];
                 if (renderer == null) { d.CachedGeometry = null; return; }
-                if (!SubCounts.TryGetValue(renderer, out int subs))
-                {
-                    if (SubCounts.Count > 8192) SubCounts.Clear();
-                    MeshFilter mf = renderer.GetComponent<MeshFilter>();
-                    subs = mf != null && mf.sharedMesh != null ? mf.sharedMesh.subMeshCount : 1;
-                    SubCounts[renderer] = subs;
-                }
+                int subs = CachedSubCount(renderer, false);
                 Bounds b = renderer.bounds;
                 geometry[i] = new Caster { R = renderer, B = b,
                     Radius = b.extents.magnitude, Subs = subs, Item = true };
@@ -345,6 +449,23 @@ namespace WiresShadows
                 d.GeometryVisibility;
         }
 
+        // The next group, holding the casters added since start.
+        private static void NewGroup(Vector3 center, float radius, int hash, bool character, bool volatileHash, int kind, Object owner, int start)
+        {
+            if (_groupCount == Groups.Count) Groups.Add(new Group());
+            Group g = Groups[_groupCount++];
+            g.Center = center;
+            g.Radius = radius;
+            g.Hash = hash;
+            g.Character = character;
+            g.Volatile = volatileHash;
+            g.Kind = kind;
+            g.Owner = owner;
+            g.Machine = null;
+            g.Start = start;
+            g.Count = Casters.Count - start;
+        }
+
         private static void AddCachedCasterGroup(Vector3 center, float radius, int hash, Caster[] geometry, int kind = 0)
         {
             if (!LitByAny(center, radius)) return;
@@ -353,17 +474,7 @@ namespace WiresShadows
                 if (caster.R != null && caster.R.enabled && caster.R.gameObject.activeInHierarchy)
                     Casters.Add(caster);
             if (Casters.Count == start) return;
-            if (_groupCount == Groups.Count) Groups.Add(new Group());
-            Group g = Groups[_groupCount++];
-            g.Center = center;
-            g.Radius = radius;
-            g.Hash = hash;
-            g.Character = false;
-            g.Volatile = hash == Time.frameCount;
-            g.Kind = kind;
-            g.Owner = null;
-            g.Start = start;
-            g.Count = Casters.Count - start;
+            NewGroup(center, radius, hash, false, hash == Time.frameCount, kind, null, start);
         }
 
         // In reach of the light. A character only while it's well inside:
@@ -440,8 +551,11 @@ namespace WiresShadows
 
         private void GatherCasters(Vector3 cam, List<Character> characters)
         {
+            ResetRippleRanges();
+            s_movingRippleDescriptors.Clear();
             Casters.Clear();
-            System.Array.Clear(s_casterMachine, 0, s_casterMachine.Length);
+            foreach (Group group in s_machineGroups) group.Machine = null;
+            s_machineGroups.Clear();
             _groupCount = 0;
             float far = Plugin.Distance + 30f;
             float far2 = far * far;
@@ -503,8 +617,6 @@ namespace WiresShadows
                 else if (!d.Stable && Time.time - d.LastMotion >= ItemSettle)
                 {
                     d.Stable = true;
-                    d.StaticPosition = pos;
-                    d.StaticRotation = tr.rotation;
                     // Come to rest on the ground: into the cached maps like placed food, off the
                     // every-frame list (it was checked and drawn into the moving maps every frame for
                     // as long as it lay there). Its moving shadow stays till the lights in view have
@@ -542,7 +654,7 @@ namespace WiresShadows
             // just placed: still, so drawn once into the moving maps, not every frame
             foreach (Placement p in Placements)
                 if (p.Root != null && (p.Center - cam).sqrMagnitude <= far2)
-                    AddGroup(p.Center, p.Radius, p.Hash, false, p.Renderers, true, KindSwing);
+                    AddGroup(p.Center, p.Radius, p.Hash, false, p.Renderers, true, KindSwing, placement: true);
             AddParticleGroups(cam, far2);
             AddLogGroups(cam, far2);
             // A broken piece's falling chunks, for the few seconds they last: one group per piece (not
@@ -563,8 +675,7 @@ namespace WiresShadows
                     if (body != null && !body.IsSleeping()) moving = true;
                 }
                 if ((b.center - cam).sqrMagnitude > far2) continue;
-                if (fr.Array == null || fr.Array.Length != fr.Renderers.Count) fr.Array = fr.Renderers.ToArray();
-                AddGroup(b.center, b.extents.magnitude, moving ? Time.frameCount : fr.Id, false, fr.Array, true, KindDrop);
+                AddChunkGroup(fr, b, moving ? Time.frameCount : fr.Id);
             }
             AddMachineGroups(cam, far);
             // A mounted item participates in the moving map ONLY during
@@ -585,9 +696,66 @@ namespace WiresShadows
         {
             internal readonly List<Renderer> Renderers = new List<Renderer>(8);
             internal readonly List<Rigidbody> Bodies = new List<Rigidbody>(8);
-            internal Renderer[] Array;
+            internal Renderer[] Array; // null: the chunks changed, sorted by model again (SortChunks)
             internal int Frame, Id;
             internal Vector3 At;
+            // The chunks by model: one instanced draw per model and part, for up to six light faces.
+            internal readonly List<Mesh> Meshes = new List<Mesh>(4);
+            internal readonly List<List<Renderer>> ByMesh = new List<List<Renderer>>(4);
+            internal readonly List<Matrix4x4[]> Mats = new List<Matrix4x4[]>(4);
+            internal int MatFrame = -1;
+        }
+
+        // Broken piece's chunks drawn one at a time made a stone wall falling from above you dozens
+        // of draws for every light face it passed, every frame. Chunks are copies of the piece's own
+        // few models, so each model is drawn once with all its chunks (GPU instancing).
+        private static void SortChunks(Fragment fr)
+        {
+            fr.Array = fr.Renderers.ToArray();
+            fr.Meshes.Clear(); fr.ByMesh.Clear(); fr.Mats.Clear();
+            foreach (Renderer r in fr.Renderers)
+            {
+                if (r.shadowCastingMode == ShadowCastingMode.Off) continue;
+                Mesh mesh = r.GetComponent<MeshFilter>() is MeshFilter mf ? mf.sharedMesh : null;
+                if (mesh == null) continue;
+                int at = fr.Meshes.IndexOf(mesh);
+                if (at < 0) { at = fr.Meshes.Count; fr.Meshes.Add(mesh); fr.ByMesh.Add(new List<Renderer>(4)); fr.Mats.Add(null); }
+                fr.ByMesh[at].Add(r);
+            }
+            for (int i = 0; i < fr.Meshes.Count; i++) fr.Mats[i] = new Matrix4x4[fr.ByMesh[i].Count];
+            fr.MatFrame = -1;
+        }
+
+        private void AddChunkGroup(Fragment fr, Bounds b, int hash)
+        {
+            float radius = b.extents.magnitude;
+            if (!LitByAny(b.center, radius)) return;
+            if (fr.Array == null || fr.Array.Length != fr.Renderers.Count) SortChunks(fr);
+            if (fr.Meshes.Count == 0) return;
+            int start = Casters.Count;
+            Casters.Add(new Caster { R = fr.Renderers[0], B = b, Radius = radius, Chunks = fr });
+            NewGroup(b.center, radius, hash, false, hash == Time.frameCount, KindDrop, null, start);
+        }
+
+        private void DrawChunks(Fragment fr, int pass)
+        {
+            if (fr.MatFrame != Time.frameCount)
+            {
+                fr.MatFrame = Time.frameCount;
+                for (int i = 0; i < fr.Meshes.Count; i++)
+                {
+                    List<Renderer> rs = fr.ByMesh[i];
+                    Matrix4x4[] m = fr.Mats[i];
+                    for (int k = 0; k < rs.Count; k++) m[k] = rs[k] != null ? rs[k].localToWorldMatrix : Matrix4x4.zero;
+                }
+            }
+            if (!_casterMaterial.enableInstancing) _casterMaterial.enableInstancing = true;
+            for (int i = 0; i < fr.Meshes.Count; i++)
+            {
+                Mesh mesh = fr.Meshes[i];
+                for (int sub = 0; sub < mesh.subMeshCount; sub++)
+                    _frameCb.DrawMeshInstanced(mesh, sub, _casterMaterial, pass, fr.Mats[i], Mathf.Min(fr.Mats[i].Length, 1023));
+            }
         }
         private static readonly List<Fragment> Fragments = new List<Fragment>(32);
         private static readonly int EffectLayer = LayerMask.NameToLayer("effect");
@@ -607,7 +775,15 @@ namespace WiresShadows
                 Fragments.Add(last);
             }
             last.Renderers.Add(r);
+            Instancing.RigidRegisterRenderer(r);
             last.Bodies.Add(go.GetComponent<Rigidbody>());
+        }
+
+        internal static void RegisterRigidFragments()
+        {
+            foreach (Fragment fragment in Fragments)
+                foreach (Renderer r in fragment.Renderers)
+                    if (r is MeshRenderer mr) Instancing.RigidRegisterRenderer(mr);
         }
 
         private void AddStandGroup(StandCaster s)
@@ -618,26 +794,17 @@ namespace WiresShadows
                     caster.R.gameObject.activeInHierarchy)
                     Casters.Add(caster);
             if (Casters.Count == start) return;
-            if (_groupCount == Groups.Count) Groups.Add(new Group());
-            Group g = Groups[_groupCount++];
-            g.Center = s.Center;
-            g.Radius = s.Radius;
-            g.Hash = s.Version;
-            g.Character = false;
-            g.Volatile = false;
-            g.Kind = KindStand;
-            g.Owner = s.Stand;
-            g.Start = start;
-            g.Count = Casters.Count - start;
+            NewGroup(s.Center, s.Radius, s.Version, false, false, KindStand, s.Stand, start);
         }
 
         // Lights the scan below will give moving shadows this frame (same skips: not ready, tiny,
         // ultra tier, far over the cap, off screen). A group none of them reaches would be dropped
         // by Within anyway, so its renderers aren't read at all.
-        private static readonly List<Vector4> GatherLights = new List<Vector4>(64);
+        private static readonly Vector4[] s_gatherLights = new Vector4[MaxSlots];
+        private static int s_gatherLightCount;
         private void CollectGatherLights(Vector3 cam, float farMovingCut)
         {
-            GatherLights.Clear();
+            s_gatherLightCount = 0;
             for (int sl = 0; sl < _slots.Length; sl++)
             {
                 Tracked t = _slots[sl];
@@ -649,7 +816,7 @@ namespace WiresShadows
                 float range = Range(t);
                 if (!GeometryUtility.TestPlanesAABB(Frustum, new Bounds(lp, Vector3.one * (range * 2f))))
                     continue;
-                GatherLights.Add(new Vector4(lp.x, lp.y, lp.z, range));
+                s_gatherLights[s_gatherLightCount++] = new Vector4(lp.x, lp.y, lp.z, range);
             }
         }
 
@@ -682,16 +849,16 @@ namespace WiresShadows
 
         private static bool LitByAny(Vector3 c, float radius)
         {
-            for (int i = 0; i < GatherLights.Count; i++)
+            int count = s_gatherLightCount;
+            for (int i = 0; i < count; i++)
             {
-                Vector4 l = GatherLights[i];
+                Vector4 l = s_gatherLights[i];
                 float dx = c.x - l.x, dy = c.y - l.y, dz = c.z - l.z, r = l.w + radius;
                 if (dx * dx + dy * dy + dz * dz <= r * r) return true;
             }
             return false;
         }
-
-        private void AddGroup(Vector3 center, float radius, int hash, bool character, Renderer[] rs, bool checkCasting, int kind = 0)
+        private void AddGroup(Vector3 center, float radius, int hash, bool character, Renderer[] rs, bool checkCasting, int kind = 0, bool placement = false)
         {
             if (!LitByAny(center, radius))
                 return;
@@ -700,33 +867,16 @@ namespace WiresShadows
             {
                 if (r == null || !r.enabled || !r.gameObject.activeInHierarchy || checkCasting && r.shadowCastingMode == ShadowCastingMode.Off)
                     continue;
-                if (!SubCounts.TryGetValue(r, out int subs))
-                {
-                    if (SubCounts.Count > 8192)
-                        SubCounts.Clear();
-                    subs = r is SkinnedMeshRenderer smr && smr.sharedMesh != null ? smr.sharedMesh.subMeshCount
-                        : r.GetComponent<MeshFilter>() is MeshFilter mf && mf.sharedMesh != null ? mf.sharedMesh.subMeshCount : 1;
-                    SubCounts[r] = subs;
-                }
+                int subs = CachedSubCount(r, true);
                 Bounds rb = r.bounds;
-                // swinging doors and pieces just placed: drawn as the cached maps draw them
+                // Placed item visuals use the same cutout rule as the cached maps.
+                bool item = kind == KindDrop || kind == KindCharacter || (placement && DropVisuals.Contains(r));
                 Casters.Add(new Caster { R = r, B = rb, Radius = rb.extents.magnitude, Subs = subs,
-                    Rippled = kind == KindSwing ? RippledSubs(r, subs) : 0, Item = kind == KindDrop || kind == KindCharacter });
+                    Rippled = kind == KindSwing && !item ? RippledSubs(r, subs) : 0, Item = item });
             }
             if (Casters.Count == start)
                 return;
-            if (_groupCount == Groups.Count)
-                Groups.Add(new Group());
-            Group g = Groups[_groupCount++];
-            g.Center = center;
-            g.Radius = radius;
-            g.Hash = hash;
-            g.Character = character;
-            g.Volatile = hash == Time.frameCount;
-            g.Kind = kind;
-            g.Owner = null;
-            g.Start = start;
-            g.Count = Casters.Count - start;
+            NewGroup(center, radius, hash, character, hash == Time.frameCount, kind, null, start);
         }
 
         private static RectInt Union(RectInt a, RectInt b)
@@ -737,6 +887,15 @@ namespace WiresShadows
             return new RectInt(x, y, Mathf.Max(a.xMax, b.xMax) - x, Mathf.Max(a.yMax, b.yMax) - y);
         }
 
+        private static RectInt MirrorFaceRegion(RectInt rect, int size) =>
+            rect.width <= 0 ? rect : Union(rect, new RectInt(rect.x, size - rect.yMax, rect.width, rect.height));
+
+        private static Rect? PartialFaceRegion(RectInt rect, int size)
+        {
+            if (rect.width <= 0 || rect.height <= 0 || rect.x < 0 || rect.y < 0 ||
+                rect.xMax > size || rect.yMax > size || (rect.width == size && rect.height == size)) return null;
+            return new Rect(rect.x, rect.y, rect.width, rect.height);
+        }
         // Pixels of a face a box covers, 2 px padded; all of it if the box
         // reaches behind the light.
         private static RectInt ScreenRect(Matrix4x4 vp, Vector4 axisX, Vector4 axisY, Vector4 axisZ, Bounds b, int size)

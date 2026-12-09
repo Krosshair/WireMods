@@ -5,36 +5,92 @@ using UnityEngine.Rendering;
 namespace WiresShadows
 {
     // A cached face: the light's casters drawn straight into it (no camera), keeping the nearest
-    // surface's distance (min blending), by WireShadowFrontBack. Combine pass 4 copies it into the
+    // surface's distance (min blending), by WireShadowFrontBack. Combine pass 1 copies it into the
     // depth map. Pieces and rocks whose shader moves their surface go in by their own shadow pass
     // (DrawRippled).
     internal sealed partial class ShadowCache
     {
-        internal static Shader FrontBackShader;
-        private static bool OnePass => FrontBackShader != null && FrontBackShader.isSupported &&
-                                       CombineShader != null && CombineShader.passCount >= 6;
-        private readonly RenderTexture[] _tierRG = new RenderTexture[TierCount], _tierFlatRG = new RenderTexture[TierCount];
-        private readonly RenderTexture[] _tierRipple = new RenderTexture[TierCount]; // depth, for DrawRippled
-        private Material _frontBackMat;
-        private static readonly int FrontBackId = Shader.PropertyToID("_WireFrontBack");
 
-        private void MakeOnePassFaces()
+        private static bool OnePass => CasterShader != null && CasterShader.isSupported &&
+                                       CombineShader != null && CombineShader.passCount >= 3;
+        private readonly RenderTexture[] _tierFlatRG = new RenderTexture[TierCount];
+        private readonly RenderTexture[] _tierRipple = new RenderTexture[TierCount]; // depth, for DrawRippled
+
+        private static readonly int FaceDistancesId = Shader.PropertyToID("_WireFaceDistances"),
+            FaceSourceSliceId = Shader.PropertyToID("_WireFaceSourceSlice");
+        private static int CacheScratchSlice(int tier) => tier == 0 ? ScratchCubes * 6 : 0;
+        private RenderTargetIdentifier CacheScratch(int tier) =>
+            new RenderTargetIdentifier(_tierFlatRG[tier], 0, CubemapFace.Unknown, CacheScratchSlice(tier));
+
+        private static int s_cachedSurfacePass=0,s_cachedBackPass=1;
+        internal static int CachedFlatPass { get; private set; }=2;
+        private int _cacheDepthSurface=-2,_cacheDepthBack=-1,_cacheDepthFlat=-1;
+        private static readonly int CacheDepthParamsId=Shader.PropertyToID("_WireCacheDepthParams");
+        private bool _cacheDepthNoted;
+        private static void ResetCacheDepthPasses()
+        {
+            s_cachedSurfacePass=0;s_cachedBackPass=1;CachedFlatPass=2;
+        }
+
+        private void BeginCacheDepth(CommandBuffer cb,int tier,Matrix4x4 projection,float range)
+        {
+            ResetCacheDepthPasses();
+            if(Plugin.CacheDepthRejection==null || !Plugin.CacheDepthRejection.Value ||
+                SystemInfo.graphicsDeviceType!=GraphicsDeviceType.Direct3D11 ||
+                !SystemInfo.usesReversedZBuffer || SystemInfo.graphicsShaderLevel<50 ||
+                !(range<30000f) || _tierRipple[tier]==null || !_tierRipple[tier].IsCreated())return;
+            if(_cacheDepthSurface==-2)
+            {
+                if(_casterMaterial==null)_casterMaterial=new Material(CasterShader){hideFlags=HideFlags.HideAndDontSave};
+                _cacheDepthSurface=_casterMaterial.FindPass("WIRE_CACHE_DEPTH_SURFACE");
+                _cacheDepthBack=_casterMaterial.FindPass("WIRE_CACHE_DEPTH_BACK");
+                _cacheDepthFlat=_casterMaterial.FindPass("WIRE_CACHE_DEPTH_FLAT");
+            }
+            if(_cacheDepthSurface<0 || _cacheDepthBack<0 || _cacheDepthFlat<0)return;
+            float focal=Mathf.Abs(projection.m00);
+            if(!(focal>0f) || !Mathf.Abs(projection.m11).Equals(focal) ||
+                !(projection.m23>0f) || projection.m22<0f ||
+                projection.m32!=-1f || projection.m33!=0f)return;
+            // Flat color and the existing per-tier ripple depth scratch are
+            // different resources. The latter is cleared again by DrawRippled.
+            // No new persistent depth allocation and no change to publication.
+            cb.SetRenderTarget(CacheScratch(tier),new RenderTargetIdentifier(_tierRipple[tier]));
+            cb.ClearRenderTarget(true,false,Color.clear);
+            cb.SetGlobalVector(CacheDepthParamsId,new Vector4(projection.m23,projection.m22,
+                1f/_tierRipple[tier].width,1f/focal));
+            s_cachedSurfacePass=_cacheDepthSurface;s_cachedBackPass=_cacheDepthBack;CachedFlatPass=_cacheDepthFlat;
+            if(!_cacheDepthNoted)
+            {
+                _cacheDepthNoted=true;
+                Plugin.Log.LogInfo("[cache depth] conservative D3D11 depth rejection enabled; original RFloat min retained");
+            }
+        }
+
+        private bool? _sharedFacePass;
+        private bool SharedFacePass()
+        {
+            if (!_sharedFacePass.HasValue)
+            {
+                if (_combine == null) _combine = new Material(CombineShader) { hideFlags = HideFlags.HideAndDontSave };
+                _sharedFacePass = _combine.FindPass("WIRE_FACE_DEPTH") == 1;
+            }
+            return _sharedFacePass.Value;
+        }
+        private bool MakeOnePassFaces()
         {
             ReleaseOnePassFaces();
-            if (!OnePass) return;
+            if (!OnePass) return false;
             for (int k = 0; k < TierCount; k++)
             {
                 int r = TierRes(k);
-                _tierRG[k] = new RenderTexture(r, r, 16, RenderTextureFormat.RFloat)
-                { dimension = TextureDimension.Cube, useMipMap = false, filterMode = FilterMode.Point, name = "WireTierFaceRG" + k };
-                _tierRG[k].Create();
                 _tierFlatRG[k] = new RenderTexture(r, r, 0, RenderTextureFormat.RFloat)
-                { dimension = TextureDimension.Tex2D, useMipMap = false, filterMode = FilterMode.Point, name = "WireTierFlatRG" + k };
-                _tierFlatRG[k].Create();
+                { dimension = TextureDimension.Tex2DArray, volumeDepth = k == 0 ? ScratchCubes * 6 + 1 : 1, useMipMap = false, filterMode = FilterMode.Point, name = "WireFaceDistances" + k };
+                if (!_tierFlatRG[k].Create()) { ReleaseOnePassFaces(); return false; }
                 _tierRipple[k] = new RenderTexture(r, r, 32, RenderTextureFormat.Depth)
                 { filterMode = FilterMode.Point, name = "WireTierFaceRipple" + k };
-                _tierRipple[k].Create();
+                if (!_tierRipple[k].Create()) { ReleaseOnePassFaces(); return false; }
             }
+            return true;
         }
 
         // The materials and meshes made for drawing (cut-out copies, both-sided ripple copies, flattened
@@ -49,25 +105,29 @@ namespace WiresShadows
             FlatMeshes.Clear();
             WallOfRenderer.Clear();
             RippledMasks.Clear();
-            foreach (var kv in ClipMaterials)
+            s_movingPartIndices.Clear();
+            s_movingFaces.Clear();
+            s_movingRippleDescriptors.Clear();
+            s_movingClears.Clear();
+            System.Array.Clear(s_directJobs, 0, s_directJobs.Length);
+            ResetRippleRanges();
+            foreach (var kv in SharedClipMaterials)
                 if (kv.Value != null) Object.Destroy(kv.Value);
-            ClipMaterials.Clear();
+            ClipMaterials.Clear(); SharedClipMaterials.Clear();
             foreach (var kv in Sheets)
                 if (kv.Value != null) Object.Destroy(kv.Value);
             Sheets.Clear();
-            foreach (var kv in ItemCuts)
-                if (kv.Value != null) Object.Destroy(kv.Value);
-            ItemCuts.Clear();
             ItemCutsOf.Clear();
         }
 
         private void ReleaseOnePassFaces()
         {
+            _movScratch = null;
             for (int k = 0; k < TierCount; k++)
             {
-                if (_tierRG[k] != null) { _tierRG[k].Release(); _tierRG[k] = null; }
-                if (_tierFlatRG[k] != null) { _tierFlatRG[k].Release(); _tierFlatRG[k] = null; }
-                if (_tierRipple[k] != null) { _tierRipple[k].Release(); _tierRipple[k] = null; }
+
+                if (_tierFlatRG[k] != null) { _tierFlatRG[k].Release(); Destroy(_tierFlatRG[k]); _tierFlatRG[k] = null; }
+                if (_tierRipple[k] != null) { _tierRipple[k].Release(); Destroy(_tierRipple[k]); _tierRipple[k] = null; }
             }
         }
 
@@ -117,27 +177,99 @@ namespace WiresShadows
             return true;
         }
 
-        // A cached face's rippled parts.
-        private void DrawRippled(CommandBuffer cb, Tracked t, int tier, float range)
+        // ---- Batched pieces (Instancing) ----
+        // A cached face takes batched piece parts from their batches, one draw per batch (Instancing.FaceCull),
+        // all those the face's lists hold an entry of, sorted into the lists as any other. Parts whose surface
+        // moves go in by their own shadow pass (DrawRippled), the rest as DrawDirect's models (DrawFlatBatches).
+        private static readonly List<int> s_faceFlat = new List<int>(), s_faceRippled = new List<int>();
+        private static readonly List<int> s_faceBatches = new List<int>(); // both, flat first: FaceCull's order
+        private static int s_flatCount;
+        private static bool s_faceCulled;
+        private static int[] s_faceSeen = new int[64];
+        private static int s_faceStamp = 1;
+
+        private static void ClearFaceBatches()
         {
-            if (s_rippled.Count == 0) return;
+            s_faceFlat.Clear(); s_faceRippled.Clear(); s_faceBatches.Clear();
+            s_flatCount = 0; s_faceCulled = false;
+            if (++s_faceStamp == int.MaxValue) { System.Array.Clear(s_faceSeen, 0, s_faceSeen.Length); s_faceStamp = 1; }
+        }
+
+        private static void TakeBatch(int id, bool flat)
+        {
+            if (id >= s_faceSeen.Length) System.Array.Resize(ref s_faceSeen, Mathf.NextPowerOfTwo(id + 1));
+            if (s_faceSeen[id] == s_faceStamp) return;
+            s_faceSeen[id] = s_faceStamp;
+            (flat ? s_faceFlat : s_faceRippled).Add(id);
+        }
+
+        // Whether a cached face draws this part from its batch; flat: as a model (pass 1), else by its shadow pass.
+        internal static bool FromBatches(Renderer r, Material m, out bool flat)
+        {
+            flat = false;
+            if (StaticLayerMask == 0) StaticLayerMask = StaticMask();
+            if (m == null || Tessellated(m) || (StaticLayerMask & (1 << r.gameObject.layer)) == 0 ||
+                IsRug(r.transform.root.name) || Sheet(r) || FarLod(r) || FlatWall(r) != null) return false;
+            flat = RippleWay(m, out _) == null;
+            return true;
+        }
+
+        // The material DrawDirect draws a part of this material with (pass 1; the batches' pass 3).
+        internal static Material FlatCaster(Material orig) => ClipMaterial(orig, flatBatch: true);
+
+        // One cull for both kinds, then the flat ones into the face, as DrawDirect's.
+        private static void DrawFlatBatches(CommandBuffer cb, Tracked t, float range)
+        {
+            if (s_faceFlat.Count == 0 && s_faceRippled.Count == 0) return;
+            s_faceBatches.AddRange(s_faceFlat);
+            s_faceBatches.AddRange(s_faceRippled);
+            s_flatCount = s_faceFlat.Count;
+            s_faceCulled = Instancing.FaceCull(cb, s_faceBatches, t.Center, range, t.Face, OwnKey(t));
+            if (s_faceCulled && s_flatCount > 0) Instancing.FaceDraw(cb, s_faceBatches, 0, s_flatCount, true);
+        }
+
+        // The light's own piece or object, which FaceCull leaves out as End takes it out of the lists.
+        private static uint OwnKey(Tracked t)
+        {
+            if (OwnShades(t)) return 0u;
+            Component own = OwnPart(t);
+            if (own == null) return 0u;
+            Piece p = own as Piece ?? own.GetComponent<Piece>();
+            if (p != null) return Instancing.PieceKey(p);
+            // a world torch's own object, as still objects are keyed (Instancing.StillKey)
+            return Instancing.StillKey(own as ZNetView ?? own.GetComponentInParent<ZNetView>());
+        }
+
+        // A cached face's rippled parts.
+        private int _fusedCachePass=-2;
+        private int DrawRippled(CommandBuffer cb, Tracked t, int tier, float range, Rect? region)
+        {
+            bool batches = s_faceCulled && s_faceBatches.Count > s_flatCount;
+            if (s_rippled.Count == 0 && !batches) return 1;
+            if(_fusedCachePass==-2)
+            {
+                if(_combine==null)_combine=new Material(CombineShader){hideFlags=HideFlags.HideAndDontSave};
+                _fusedCachePass=SystemInfo.graphicsDeviceType==GraphicsDeviceType.Direct3D11?_combine.FindPass("WIRE_CACHE_FUSED_DEPTH"):-1;
+            }
+            bool fused=_fusedCachePass>=0;
             DrawRippledInto(cb, s_rippled, 0, s_rippled.Count, _tierRipple[tier],
-                new RenderTargetIdentifier(_tierRG[tier], 0, (CubemapFace)t.Face), t.Face, t.Center, NearPlane(t), range);
+                CacheScratch(tier), t.Face, t.Center, NearPlane(t), range, region, batches,fused);
+            return fused?_fusedCachePass:1;
         }
 
         // Rippled parts, drawn into a depth buffer with the slope bias done by the card (as the rest do
-        // it in their shaders), then put into the face as distances where nearer (combine pass 5).
+        // it in their shaders), then put into the face as distances where nearer (combine pass 2).
         private void DrawRippledInto(CommandBuffer cb, List<Rippled> parts, int start, int count, RenderTexture depth,
-            RenderTargetIdentifier target, int face, Vector3 light, float nearCut, float range, Rect? only = null)
+            RenderTargetIdentifier target, int face, Vector3 light, float nearCut, float range, Rect? only = null, bool fromBatches = false,bool deferCombine=false,List<int> indices=null)
         {
             if (_combine == null)
                 _combine = new Material(CombineShader) { hideFlags = HideFlags.HideAndDontSave };
             // The near cut is a distance, which a projection can't clip: it clips what is surely inside it
-            // (a face's corners reach root 3 times its depth), pass 5 drops the rest.
+            // (a face's corners reach root 3 times its depth), combine pass 2 drops the rest.
             float near = Mathf.Max(.05f, nearCut / 1.7320508f);
             // SetViewProjectionMatrices converts to the card's depth itself, flipping y as it does for a
             // render texture: handed this, each pixel looks the same way as the rest of the face's do. The
-            // converted matrix is what the depth buffer holds, for pass 5 to undo.
+            // converted matrix is what the depth buffer holds, for combine pass 2 to undo.
             Matrix4x4 proj = Matrix4x4.Scale(new Vector3(-1f, 1f, 1f)) * Matrix4x4.Perspective(90f, 1f, near, range);
             Matrix4x4 held = GL.GetGPUProjectionMatrix(proj, true);
             cb.SetRenderTarget(depth);
@@ -148,27 +280,37 @@ namespace WiresShadows
             // the filter's reach is 1.5 texels (WireFiltered); the card counts only the larger of the two
             // steps the shaders add up, so twice that
             cb.SetGlobalDepthBias(0f, 3f);
+            if (only.HasValue) cb.EnableScissorRect(only.Value);
             for (int i = start; i < start + count; i++)
             {
-                Renderer r = parts[i].Renderer;
-                Mesh flat = FlatWall(r) ?? Lowered(r, parts[i].Material);
-                if (flat != null && parts[i].Sub < flat.subMeshCount)
+                Rippled part = parts[indices != null ? indices[i] : i];
+                Renderer r = part.Renderer;
+                Mesh flat = FlatWall(r) ?? Lowered(r, part.Material);
+                if (flat != null && part.Sub < flat.subMeshCount)
                 {
                     // the renderer's own settings too (the ground's hide distance, Heightmap.ApplySettings)
                     r.GetPropertyBlock(s_ownProps);
-                    cb.DrawMesh(flat, r.localToWorldMatrix, parts[i].Material, parts[i].Sub, parts[i].Pass, s_ownProps);
+                    cb.DrawMesh(flat, r.localToWorldMatrix, part.Material, part.Sub, part.Pass, s_ownProps);
                 }
-                else cb.DrawRenderer(r, parts[i].Material, parts[i].Sub, parts[i].Pass);
+                else cb.DrawRenderer(r, part.Material, part.Sub, part.Pass);
             }
+            if (fromBatches) Instancing.FaceDraw(cb, s_faceBatches, s_flatCount, s_faceBatches.Count - s_flatCount, false);
+            if (only.HasValue) cb.DisableScissorRect();
             cb.SetGlobalDepthBias(0f, 0f);
             cb.DisableShaderKeyword("SHADOWS_DEPTH");
-            cb.SetRenderTarget(target);
-            if (only.HasValue) cb.EnableScissorRect(only.Value);
-            cb.SetGlobalTexture(RippleDepthId, depth, RenderTextureSubElement.Depth); // the depth, not the colour it has none of
+            if(!deferCombine)
+            {
+                cb.SetRenderTarget(target);
+                if (only.HasValue) cb.EnableScissorRect(only.Value);
+            }
+            if(!deferCombine)cb.SetGlobalTexture(RippleDepthId, depth, RenderTextureSubElement.Depth); // the depth, not the colour it has none of
             cb.SetGlobalVector(RippleParamsId, new Vector4(held.m23, held.m22, depth.width, 0f));
             cb.SetGlobalFloat(NearCutId, nearCut);
-            cb.DrawProcedural(Matrix4x4.identity, _combine, 5, MeshTopology.Triangles, 3);
-            if (only.HasValue) cb.DisableScissorRect();
+            if(!deferCombine)
+            {
+                cb.DrawProcedural(Matrix4x4.identity, _combine, 2, MeshTopology.Triangles, 3);
+                if (only.HasValue) cb.DisableScissorRect();
+            }
         }
 
         // ---- Stone walls cast flat ----
@@ -239,7 +381,8 @@ namespace WiresShadows
         {
             if (m == null || !Tessellated(m) || r.isPartOfStaticBatch) return null;
             float depth = m.GetFloat(DisplacementId);
-            if (!r.TryGetComponent(out MeshFilter filter)) return null;
+            MeshFilter filter = RendererFilter(r);
+            if (filter == null) return null;
             Mesh mesh = filter.sharedMesh;
             if (mesh == null || !mesh.isReadable) return null;
             if (LoweredMeshes.TryGetValue(mesh, out Mesh low) && low != null) return low;
@@ -281,10 +424,11 @@ namespace WiresShadows
 
         // ---- The same for moving maps: a swinging door, a piece just placed ----
         private struct RippledFace { internal int Slice, Face, Start, Count; internal Vector3 Light; internal float Near, Range; internal Rect Rect; }
-        private static readonly List<Rippled> s_movingParts = new List<Rippled>();
+         // Each face stores indices into the per-frame shared descriptors, never copied object references.
+        private static readonly List<int> s_movingPartIndices = new List<int>();
         private static readonly List<RippledFace> s_movingFaces = new List<RippledFace>();
         private static readonly Dictionary<Renderer, int> RippledMasks = new Dictionary<Renderer, int>();
-        private RenderTexture _movRipple; // depth, the moving maps' size
+
 
         // Which of a renderer's parts move their surface, a bit each.
         private static int RippledSubs(Renderer r, int subs)
@@ -299,78 +443,180 @@ namespace WiresShadows
         }
 
         // Notes a moving face's rippled parts (from FaceRenderers) for DrawRippledMoving.
+        private struct RippleRange
+        {
+            internal int Epoch, Start, Count;
+        }
+        private static RippleRange[] s_movingRippleRanges = new RippleRange[256];
+        private static int s_rippleRangeEpoch = 1;
+
+        private static void ResetRippleRanges()
+        {
+            if (++s_rippleRangeEpoch == int.MaxValue)
+            {
+                System.Array.Clear(s_movingRippleRanges, 0, s_movingRippleRanges.Length);
+                s_rippleRangeEpoch = 1;
+            }
+        }
+
+        private static bool TryRippleRange(int k, out RippleRange range)
+        {
+            if (k >= s_movingRippleRanges.Length)
+                System.Array.Resize(ref s_movingRippleRanges, Mathf.NextPowerOfTwo(k + 1));
+            range = s_movingRippleRanges[k];
+            return range.Epoch == s_rippleRangeEpoch;
+        }
+
+        private static RippleRange SaveRippleRange(int k, int start, int count)
+        {
+            var range = new RippleRange { Epoch = s_rippleRangeEpoch, Start = start, Count = count };
+            s_movingRippleRanges[k] = range;
+            return range;
+        }
+        private static readonly List<Rippled> s_movingRippleDescriptors = new List<Rippled>();
+
         private static void QueueRippledFace(int slice, int face, Vector3 light, float near, float range, RectInt rect)
         {
-            int start = s_movingParts.Count;
-            foreach (int k in FaceRenderers)
+            int start = s_movingPartIndices.Count;
+            foreach (LightCaster entry in FaceRenderers)
             {
+                int k = entry.Index;
                 Caster c = Casters[k];
                 if (c.Rippled == 0) continue;
-                c.R.GetSharedMaterials(Materials);
-                for (int sub = 0; sub < c.Subs && sub < Materials.Count; sub++)
+                if (!TryRippleRange(k, out var span))
                 {
-                    if ((c.Rippled & (1 << sub)) == 0 || Materials[sub] == null) continue;
-                    Material draw = RippleWay(Materials[sub], out int pass);
-                    if (draw != null) s_movingParts.Add(new Rippled { Renderer = c.R, Material = draw, Sub = sub, Pass = pass });
+                    int first = s_movingRippleDescriptors.Count;
+                    c.R.GetSharedMaterials(Materials);
+                    for (int sub = 0; sub < c.Subs && sub < Materials.Count; sub++)
+                    {
+                        if ((c.Rippled & (1 << sub)) == 0 || Materials[sub] == null) continue;
+                        Material draw = RippleWay(Materials[sub], out int pass);
+                        if (draw != null) s_movingRippleDescriptors.Add(new Rippled { Renderer = c.R, Material = draw, Sub = sub, Pass = pass });
+                    }
+                    span = SaveRippleRange(k, first, s_movingRippleDescriptors.Count - first);
                 }
+                for (int i = 0; i < span.Count; i++) s_movingPartIndices.Add(span.Start + i);
             }
-            if (s_movingParts.Count > start)
-                s_movingFaces.Add(new RippledFace { Slice = slice, Face = face, Start = start, Count = s_movingParts.Count - start,
+            if (s_movingPartIndices.Count > start)
+                s_movingFaces.Add(new RippledFace { Slice = slice, Face = face, Start = start, Count = s_movingPartIndices.Count - start,
                     Light = light, Near = near, Range = range, Rect = new Rect(rect.x, rect.y, rect.width, rect.height) });
         }
 
         // The queued faces into the moving scratch cube, after the rest of them is drawn there.
-        private void DrawRippledMoving()
+        private void DrawRippledMoving(RenderTexture direct = null)
         {
             if (s_movingFaces.Count == 0) return;
-            if (_movRipple == null || _movRipple.width != _movScratch.width)
-            {
-                if (_movRipple != null) _movRipple.Release();
-                _movRipple = new RenderTexture(_movScratch.width, _movScratch.width, 32, RenderTextureFormat.Depth)
-                { filterMode = FilterMode.Point, name = "WireMovingFaceRipple" };
-                _movRipple.Create();
-            }
             foreach (RippledFace f in s_movingFaces)
-                DrawRippledInto(_frameCb, s_movingParts, f.Start, f.Count, _movRipple,
-                    new RenderTargetIdentifier(_movScratch, 0, CubemapFace.Unknown, f.Slice), f.Face, f.Light, f.Near, f.Range, f.Rect);
+            {
+                if (direct == null)
+                    DrawRippledInto(_frameCb, s_movingRippleDescriptors, f.Start, f.Count, _tierRipple[0],
+                        new RenderTargetIdentifier(_movScratch, 0, CubemapFace.Unknown, f.Slice), f.Face, f.Light, f.Near, f.Range, f.Rect, indices: s_movingPartIndices);
+                else
+                {
+                    Job j = s_directJobs[f.Slice];
+                    var target = new RenderTargetIdentifier(direct, 0, CubemapFace.Unknown, j.Cube * 6 + j.Face);
+                    DrawRippledInto(_frameCb, s_movingRippleDescriptors, f.Start, f.Count, _tierRipple[0],
+                        target, f.Face, f.Light, f.Near, f.Range, f.Rect, deferCombine: true, indices: s_movingPartIndices);
+                    _frameCb.SetRenderTarget(target);
+                    _frameCb.SetGlobalTexture(RippleDepthId, _tierRipple[0], RenderTextureSubElement.Depth);
+                    _frameCb.SetGlobalFloat(NativeInvRangeId, s_directInv[f.Slice]);
+                    _frameCb.EnableScissorRect(f.Rect);
+                    _frameCb.DrawProcedural(Matrix4x4.identity, _combine, s_rippleDepthPass, MeshTopology.Triangles, 3);
+                    _frameCb.DisableScissorRect();
+                }
+            }
             _frameCb.SetGlobalFloat(NearCutId, 0f);
             s_movingFaces.Clear();
-            s_movingParts.Clear();
+            s_movingPartIndices.Clear();
         }
 
         // Everything a camera with the replacement shader drew, from the light's own list: each
         // renderer still on and reaching this face, one draw per part (pass 1). The game's passing
         // effects (dust, chips) are never part of a stored map.
         private static readonly HashSet<Renderer> s_effectSkip = new HashSet<Renderer>();
+        private static readonly List<Material> s_directSnapshot = new List<Material>();
+        private static readonly List<int> s_nearIds = new List<int>();
+        private static readonly List<bool> s_nearFlats = new List<bool>();
+        private static readonly List<Bounds> s_nearBoxes = new List<Bounds>();
+        private static readonly List<int> s_nearMasks = new List<int>();
+        private static bool s_nearReusable;
+        private static Vector3 s_nearCenter;
+        private static float s_nearRange;
+        private static ulong s_nearRevision;
+
+        private static void GatherFaceBatches(Tracked t, float range, int bit)
+        {
+            ulong revision = Instancing.FaceMembershipRevision;
+            if (!_renderingNow || !s_nearReusable || revision != s_nearRevision ||
+                !s_nearCenter.Equals(t.Center) || !s_nearRange.Equals(range))
+            {
+                s_nearIds.Clear(); s_nearFlats.Clear(); s_nearBoxes.Clear(); s_nearMasks.Clear();
+                // The scheduler normally drains a selected light's pending
+                // faces in priority order. Reuse its neighborhood until the
+                // final face; revision and live face-only checks still apply.
+                bool moreFaces = (t.DoorFaces & (t.DoorFaces - 1)) != 0;
+                Instancing.NearBatches(t.Center, range, s_nearIds, s_nearFlats, s_nearBoxes, t.RenderCube >= 0 || moreFaces);
+                for (int k = 0; k < s_nearIds.Count; k++)
+                {
+                    Bounds nb = s_nearBoxes[k];
+                    s_nearMasks.Add(FacesFor(nb.center - t.Center, nb.extents.magnitude));
+                }
+                s_nearRevision = Instancing.FaceMembershipRevision;
+                s_nearReusable = _renderingNow && revision == s_nearRevision;
+                s_nearCenter = t.Center;
+                s_nearRange = range;
+            }
+            for (int k = 0; k < s_nearIds.Count; k++)
+                if ((s_nearMasks[k] & bit) != 0) TakeBatch(s_nearIds[k], s_nearFlats[k]);
+        }
         private static void DrawDirect(CommandBuffer cb, Tracked t, float range)
         {
             s_effectSkip.Clear();
             foreach (Renderer r in Effects) if (r != null) s_effectSkip.Add(r);
             int bit = 1 << t.Face;
             float range2 = range * range;
+            // batched pieces by the light's reach, not one by one from its lists (AddUntagged leaves them out)
+            if (Instancing.FacesByReach)
+            {
+                GatherFaceBatches(t, range, bit);
+            }
+            Renderer lastDirect = null;
+            bool directVisible = false;
+            Mesh directMesh = null;
             for (int i = 0; i < t.Direct.Count; i++)
             {
                 Renderer r = t.Direct[i];
-                if (r == null || !r.enabled || r.forceRenderingOff || !r.gameObject.activeInHierarchy || s_effectSkip.Contains(r))
-                    continue;
-                Bounds b = r.bounds;
-                if (b.SqrDistance(t.Center) > range2 || (FacesFor(b.center - t.Center, b.extents.magnitude) & bit) == 0)
-                    continue;
-                r.GetSharedMaterials(Materials);
+                int batch = Instancing.FaceBatch(r, t.DirectSub[i], out bool flat);
+                if (batch >= 0) { TakeBatch(batch, flat); continue; }
+                if (r != lastDirect)
+                {
+                    lastDirect = r;
+                    directVisible = r != null && r.enabled && (!r.forceRenderingOff || Instancing.Owns(r) && !FarLandsLink.Hides(r)) &&
+                        r.gameObject.activeInHierarchy && !s_effectSkip.Contains(r);
+                    if (directVisible)
+                    {
+                        Bounds b = r.bounds;
+                        directVisible = b.SqrDistance(t.Center) <= range2 && (FacesFor(b.center - t.Center, b.extents.magnitude) & bit) != 0;
+                        if (directVisible) { r.GetSharedMaterials(s_directSnapshot); directMesh = r.HasPropertyBlock() ? null : ShadowMesh(r); }
+                    }
+                }
+                if (!directVisible) continue;
                 int sub = t.DirectSub[i];
-                if (sub >= Materials.Count || Materials[sub] == null || TakeRippled(r, Materials[sub], sub)) continue;
-                cb.DrawRenderer(r, ClipMaterial(Materials[sub], FrontBackShader), sub, 1);
+                if (sub >= s_directSnapshot.Count || s_directSnapshot[sub] == null || TakeRippled(r, s_directSnapshot[sub], sub)) continue;
+                QueueShadowDraw(cb, r, directMesh, ClipMaterial(s_directSnapshot[sub], flatBatch: directMesh != null), sub, s_cachedSurfacePass);
             }
+
         }
 
-        // The rest of a face: renderers without a RenderType tag (pass 1), two-sided sheets (pass 0),
-        // colliders only as backs (pass 2).
+        // The rest of a face: renderers without a RenderType tag and sheets (pass 0),
+        // colliders only as backs (pass 1).
+        private static readonly List<Material> s_explicitSnapshot = new List<Material>(4);
         private void DrawUntaggedOnePass(CommandBuffer cb, Tracked t)
         {
             if (t.Explicit.Count == 0 && t.ProxyMeshes.Count == 0 && t.Sheets.Count == 0)
                 return;
-            if (_frontBackMat == null)
-                _frontBackMat = new Material(FrontBackShader) { hideFlags = HideFlags.HideAndDontSave };
+            if (_casterMaterial == null)
+                _casterMaterial = new Material(CasterShader) { hideFlags = HideFlags.HideAndDontSave };
             if (_proxyProps == null)
             {
                 _proxyProps = new MaterialPropertyBlock();
@@ -383,8 +629,9 @@ namespace WiresShadows
                 if (r == null || !r.enabled || !r.gameObject.activeInHierarchy)
                     continue;
                 r.GetSharedMaterials(Materials);
-                Mesh clothMesh = IsClothRenderer(r) && !r.isPartOfStaticBatch && r.GetComponent<MeshFilter>() is MeshFilter mf
+                Mesh clothMesh = IsClothRenderer(r) && !r.isPartOfStaticBatch && RendererFilter(r) is MeshFilter mf
                     ? mf.sharedMesh : null;
+                Mesh sheetMesh = clothMesh == null && !r.HasPropertyBlock() ? ShadowMesh(r) : null;
                 Matrix4x4 pushed = clothMesh != null
                     ? Matrix4x4.Translate((r.bounds.center - t.Center).normalized * ClothPush) * r.localToWorldMatrix
                     : default;
@@ -392,44 +639,53 @@ namespace WiresShadows
                     if (Materials[sub] != null)
                     {
                         if (clothMesh != null && sub < clothMesh.subMeshCount)
-                            cb.DrawMesh(clothMesh, pushed, ClipMaterial(Materials[sub], FrontBackShader), sub, 0);
+                            cb.DrawMesh(clothMesh, pushed, ClipMaterial(Materials[sub], flatBatch: true), sub, s_cachedSurfacePass);
                         else
-                            cb.DrawRenderer(r, ClipMaterial(Materials[sub], FrontBackShader), sub, 0);
+                            QueueShadowDraw(cb, r, sheetMesh, ClipMaterial(Materials[sub], flatBatch: sheetMesh != null), sub, s_cachedSurfacePass);
                     }
             }
             for (int i = 0; i < t.ProxyMeshes.Count; i++)
-                cb.DrawMesh(t.ProxyMeshes[i], t.ProxyMatrices[i], _frontBackMat, 0, 2, i < t.NearProxies ? _proxyProps : _structProps);
+                cb.DrawMesh(t.ProxyMeshes[i], t.ProxyMatrices[i], _casterMaterial, 0, s_cachedBackPass, i < t.NearProxies ? _proxyProps : _structProps);
+            Renderer lastExplicit = null;
+            bool explicitVisible = false, explicitItem = false;
+            Mesh explicitMesh = null;
             for (int i = 0; i < t.Explicit.Count; i++)
             {
                 Renderer r = t.Explicit[i];
-                if (r == null || !r.enabled || !r.gameObject.activeInHierarchy)
-                    continue;
-                r.GetSharedMaterials(Materials);
+                int batch = Instancing.FaceBatch(r, t.ExplicitSub[i], out bool flat);
+                if (batch >= 0) { TakeBatch(batch, flat); continue; }
+                if (r != lastExplicit)
+                {
+                    lastExplicit = r;
+                    explicitVisible = r != null && r.enabled && r.gameObject.activeInHierarchy;
+                    if (explicitVisible)
+                    {
+                        r.GetSharedMaterials(s_explicitSnapshot);
+                        explicitMesh = r.HasPropertyBlock() ? null : ShadowMesh(r);
+                        explicitItem = StandVisuals.Contains(r) || DropVisuals.Contains(r);
+                    }
+                }
+                if (!explicitVisible) continue;
                 int sub = t.ExplicitSub[i];
-                Material orig = sub < Materials.Count ? Materials[sub] : null;
-                bool item = StandVisuals.Contains(r) || DropVisuals.Contains(r);
+                Material orig = sub < s_explicitSnapshot.Count ? s_explicitSnapshot[sub] : null;
+                bool item = explicitItem;
                 if (!item && orig != null && TakeRippled(r, orig, sub)) continue;
-                Material m = orig != null ? ClipMaterial(orig, FrontBackShader, item) : _frontBackMat;
-                cb.DrawRenderer(r, m, sub, 1);
+                Material m = orig != null ? ClipMaterial(orig, item, flatBatch: explicitMesh != null) : _casterMaterial;
+                QueueShadowDraw(cb, r, explicitMesh, m, sub, s_cachedSurfacePass);
             }
         }
 
-        // The face from the one render into the light's cube (combine pass 4).
-        private void TierFaceOnePass(Tracked t, int face, bool rendering)
+        // The face from the one render into the light's cube (combine pass 1).
+        private void TierFaceOnePass(CommandBuffer cb, Tracked t, int face, bool rendering, Rect? region = null,int publishPass=1)
         {
             int tier = rendering ? t.RenderTier : (int)_mapTier[t.Slot];
             int cube = rendering ? t.RenderCube : (int)_mapCube[t.Slot];
             if (tier < 0 || cube < 0) return;
             if (_combine == null)
                 _combine = new Material(CombineShader) { hideFlags = HideFlags.HideAndDontSave };
-            if (_nativeCopyCb == null)
-                _nativeCopyCb = new CommandBuffer { name = "Wire's Shadows native depth conversion" };
-            _nativeCopyCb.Clear();
-            _nativeCopyCb.SetRenderTarget(new RenderTargetIdentifier(_pool[tier], 0, CubemapFace.Unknown, cube * 6 + face));
-            _nativeCopyCb.SetGlobalFloat(NativeInvRangeId, 1f / (rendering ? t.RenderRange : t.NativeCacheRange));
-            _nativeCopyCb.SetGlobalTexture(FrontBackId, _tierFlatRG[tier]);
-            _nativeCopyCb.DrawProcedural(Matrix4x4.identity, _combine, 4, MeshTopology.Triangles, 3);
-            Graphics.ExecuteCommandBuffer(_nativeCopyCb);
+
+            PublishFaceDepth(cb, _pool[tier], cube * 6 + face, 1f / (rendering ? t.RenderRange : t.NativeCacheRange), _tierFlatRG[tier], CacheScratchSlice(tier), region,publishPass,publishPass==1?null:_tierRipple[tier]);
+
         }
     }
 }

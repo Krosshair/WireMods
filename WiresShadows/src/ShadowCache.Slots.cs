@@ -14,14 +14,16 @@ namespace WiresShadows
         // individual Release is quadratic in the number of changed slots.
         private bool _batchingReassign;
 
-        private void Reassign() { long t0 = Timing.Start(); ReassignCore(); Timing.Stop(Timing.Part.Reassign, t0); }
+        private void Reassign() { ReassignCore(); }
+        // The benchmark runs this ranking at each phase, so a phase doesn't wait for the next one.
+        internal static void ReassignNow() { if (Instance != null) Instance.Reassign(); }
         private void ReassignCore()
         {
             bool off = Plugin.Shadows.Value == Plugin.ShadowMode.Off;
-            if (!Plugin.CachedShadows || !Plugin.UseShader.Value || DistanceShader == null || off || !EnsureResources())
+            if (!Plugin.CachedShadows || !Plugin.UseShader.Value || CasterShader == null || off || !EnsureResources())
             {
                 SetActive(false);
-                ReleaseAll();
+                if (!Plugin.BenchKeepMaps) ReleaseAll();
                 // Shadows Off: no point-light shadows at all, the game's own included. Anything else
                 // that stops the mod (Enabled off, the benchmark's vanilla run): the game's own.
                 bool none = off && Plugin.CachedShadows && Plugin.UseShader.Value;
@@ -198,7 +200,6 @@ namespace WiresShadows
                         if (t.NearEligibleSince < 0f)
                         {
                             t.NearEligibleSince = Time.time;
-                            Timing.Count(Timing.Part.NearPromotionDeferred);
                         }
                         if (Time.time - t.NearEligibleSince < NearPromotionStableSeconds)
                             continue;
@@ -275,7 +276,6 @@ namespace WiresShadows
                     {
                         t.Dirty = false;
                         t.SizeOnly = false;
-                        Timing.Count(Timing.Part.ResizeCanceled);
                     }
 
                     if (!upgrade || !t.Ready || t.Dirty || t.Face >= 0 ||
@@ -284,13 +284,9 @@ namespace WiresShadows
                     t.Dirty = true;
                     t.DirtyAt = Time.time;
                     t.SizeOnly = true;
-                    Timing.Count(Timing.Part.SizeChange);
-                    Timing.Count(Timing.Part.ResizeUpgrade);
                 }
-                long tp = Timing.Start();
-                SizePoolsForWaiting();
                 CompactPools();
-                Timing.Stop(Timing.Part.Pools, tp);
+                SizePoolsForWaiting();
             }
             }
             finally
@@ -298,6 +294,7 @@ namespace WiresShadows
                 _batchingReassign = false;
                 UpdateGlobals(); // One upload for the whole reassignment.
             }
+            PrimeNextSearch(null);
             WakeAt(Time.frameCount + 1); // the renders start next frame (Update): started here, StartCoroutine ran the first face inside the ranking (up to 10 ms on top of it, measured)
         }
 
@@ -355,6 +352,7 @@ namespace WiresShadows
                 Sconce = original.Sconce,
                 FakeFlame = original.FakeFlame,
                 WantTier = original.WantTier,
+                Center = RestingPosition(original.Light),
                 PromotionFrom = original,
                 Dirty = true,
                 DirtyAt = Time.time
@@ -362,9 +360,7 @@ namespace WiresShadows
             original.PromotionTo = candidate;
             _slots[nearSlot] = candidate;
             if (Time.time - original.LastNearPromotionAt < 15f)
-                Timing.Count(Timing.Part.NearPromotionRepeat);
             original.LastNearPromotionAt = Time.time;
-            Timing.Count(Timing.Part.NearPromoted);
             WakeRenders();
         }
 
@@ -408,7 +404,7 @@ namespace WiresShadows
             original.Ready = true;
             original.Face = -1;
             original.Staged = false;
-            original.DoorFaces = 0;
+            ClearDirtyFaces(original);
             original.DoorPrepared = false;
             original.Dirty = refresh;
             original.DirtyAt = Time.time;
@@ -567,7 +563,6 @@ namespace WiresShadows
 
         private void Take(Tracked t, int slot)
         {
-            Timing.Count(Timing.Part.SlotTaken);
             t.Slot = slot;
             _slots[slot] = t;
             Suppress(t);
@@ -585,26 +580,26 @@ namespace WiresShadows
                 t.AnimatorModes.Add(a.cullingMode);
                 a.cullingMode = AnimatorCullingMode.AlwaysAnimate;
             }
-            t.DoorFaces = 0;
+            ClearDirtyFaces(t);
             t.DoorPrepared = false;
             t.NearEligibleSince = -1f;
-            t.SnapOnFirstMap = Loading() || Time.time < _fillUntil;
+
             t.Interact = false;
             t.Face = -1;
             if (ReuseKept(t, slot))
             {
-                Timing.Count(Timing.Part.KeptMapReused);
-                // its map from before it lost the slot: on screen at once, nothing to draw
+                t.Instant = false;
+                // its map is already prepared: fade in immediately, without a new capture
                 t.Dirty = false;
                 t.Ready = true;
-                t.Fade = 1f;
+                t.Fade = ScreenOpaque() || !t.Light.enabled ? 1f : 0f;
                 // ReassignCore batches all slot uploads at its end. A dense
                 // base can reuse dozens of kept maps during one pass; doing
                 // a full upload for each reuse defeats that batching.
                 if (!_batchingReassign) UpdateGlobals();
-                else Timing.Count(Timing.Part.ReusedUploadBatched);
                 return;
             }
+            t.Center = RestingPosition(t.Light);
             t.Dirty = true;
             t.DirtyAt = Time.time;
             t.Ready = false;
@@ -627,7 +622,8 @@ namespace WiresShadows
                 t.PromotionFrom = null;
             }
             if (t.Slot < 0) return;
-            Timing.Count(Timing.Part.SlotReleased);
+            CancelSearch(t);
+            CancelPrep(t);
             if (t.Slot < _slots.Length && _slots[t.Slot] == t)
                 _slots[t.Slot] = null;
             if (t.Slot >= 0 && t.Slot < MaxSlots)
@@ -642,12 +638,13 @@ namespace WiresShadows
             AbortStage(t);
             t.Slot = -1;
             t.Face = -1;
-            t.DoorFaces = 0;
+            ClearDirtyFaces(t);
             t.DoorPrepared = false;
             t.Ready = false;
             t.Fade = 0f;
             t.Interact = false;
-            t.SnapOnFirstMap = false;
+
+            t.Instant = false;
             if (t.Light != null)
             {
                 for (int i = 0; i < t.Animators.Count; i++)
