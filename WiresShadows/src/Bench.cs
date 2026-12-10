@@ -6,11 +6,13 @@ namespace WiresShadows
     // The benchmark (Testing -> Benchmark): frame time where you stand with the mod on, then off, off, on.
     // The world keeps running, so stand still and keep the same view. The two halves show how far to
     // trust the result.
+    // The 1% low is the average of the slowest 1% of frames.
     internal sealed class Bench : MonoBehaviour
     {
         private enum Step { Full, Vanilla }
 
         private const float Window = 1.2f, Settle = .4f;
+        private const int MinFrames = 500; // a run: on and off then have 1000 each, so 1% is 10 frames
         private const float CachedSettle = 1.5f; // lights take a change of shadows at the next 1 s ranking (Reassign), then a little
         private const float MaxWait = 30f; // s a phase waits for batching or shadow maps at most
         private const float Quiet = 1.25f; // no map drawn for longer than one 1 s ranking: all drawn
@@ -20,7 +22,8 @@ namespace WiresShadows
         private int _phase;
         private Step[] _steps;
         private double[] _ms;
-        private readonly List<float> _frameMs = new List<float>(512);
+        private readonly List<float> _frameMs = new List<float>(1024);
+        private readonly List<float> _on = new List<float>(2048), _off = new List<float>(2048); // every frame measured
         private string _result;
         private GUIStyle _style;
         private bool _restored, _waitMaps, _waitBatches, _sampling;
@@ -90,7 +93,8 @@ namespace WiresShadows
             }
             if (!_sampling) { _sampling = true; _sampleStart = t; }
             _frameMs.Add(Time.unscaledDeltaTime * 1000f);
-            if (t < _sampleStart + Window) return;
+            if (t < _sampleStart + Window || _frameMs.Count < MinFrames) return;
+            (Now == Step.Full ? _on : _off).AddRange(_frameMs);
             _frameMs.Sort();
             _ms[_phase] = _frameMs[_frameMs.Count / 2];
             if (_phase < _steps.Length - 1) { Begin(_phase + 1); return; }
@@ -99,12 +103,29 @@ namespace WiresShadows
 
         private static string Ms(double ms) => ms.ToString("0.00") + " ms (" + (1000 / ms).ToString("0") + " fps)";
 
+        // fps over the slowest share of the frames; sorted: fastest first
+        private static string Low(List<float> sorted, float share)
+        {
+            int n = Mathf.Max(1, Mathf.CeilToInt(sorted.Count * share));
+            double sum = 0;
+            for (int i = sorted.Count - n; i < sorted.Count; i++) sum += sorted[i];
+            return (1000 * n / sum).ToString("0") + " fps";
+        }
+
+        private static string Lows(List<float> frames)
+        {
+            frames.Sort();
+            return ", 1% low " + Low(frames, .01f);
+        }
+
         // the mod on (first and last run) against off (the two in the middle)
         private string Result()
         {
             double on = (_ms[0] + _ms[3]) / 2, off = (_ms[1] + _ms[2]) / 2, saved = off - on;
             string verdict = System.Math.Abs(saved) < 0.05 ? "no difference" : saved > 0 ? "the mod saves " + saved.ToString("0.00") + " ms" : "the mod costs " + (-saved).ToString("0.00") + " ms";
-            return "Shadows ON " + Ms(on) + ", Shadows OFF " + Ms(off) + ": " + verdict +
+            return "Shadows ON: " + Ms(on) + Lows(_on) +
+                "\nShadows OFF: " + Ms(off) + Lows(_off) +
+                "\nOn average " + verdict +
                 "\nRuns: " + _ms[0].ToString("0.00") + ", " + _ms[1].ToString("0.00") + ", " + _ms[2].ToString("0.00") + ", " + _ms[3].ToString("0.00") + " ms (on, off, off, on)";
         }
 
@@ -130,11 +151,13 @@ namespace WiresShadows
             {
                 float t = Time.realtimeSinceStartup - _start;
                 string stage = !_sampling ? "settling" : "measuring";
-                float remaining = Mathf.Max(0f, _settleNow + Window - t) + (_steps.Length - _phase - 1) * (Settle + Window + .3f);
+                float frame = Time.smoothDeltaTime, run = Mathf.Max(Window, MinFrames * frame);
+                float here = _sampling ? Mathf.Max(_sampleStart + Window - t, (MinFrames - _frameMs.Count) * frame) : Mathf.Max(0f, _settleNow - t) + run;
+                float remaining = Mathf.Max(0f, here) + (_steps.Length - _phase - 1) * (Settle + run + .3f);
                 text = "Wire's Shadows benchmark: " + PhaseName + " (run " + (_phase + 1) + "/" + _steps.Length + "), " + stage +
                        "\nAbout " + Mathf.CeilToInt(remaining) + " s left. Keep the same view and position.";
             }
-            GUI.Box(new Rect(20, 20, 760, _result != null ? 170 : 95), text, _style);
+            GUI.Box(new Rect(20, 20, 760, _result != null ? 200 : 95), text, _style);
         }
     }
 }

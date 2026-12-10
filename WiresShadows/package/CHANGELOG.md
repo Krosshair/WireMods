@@ -1,3 +1,18 @@
+## 0.8.3
+
+* Improved: flickering lights cost less processor time. They look the same.
+* Fixed: sun shadow culling skipped nothing outside your view.
+* Improved: sun shadows are no longer drawn for things whose shadow falls on nothing you can see, such as behind a wall.
+* Fixed: a short stutter once a second in big bases, from the rain and snow mask.
+* Added: the benchmark shows 1% lows. It runs longer to measure them.
+* Fixed: snow-covered pieces weren't drawn with GPU instancing.
+* Fixed: pieces damaged by fire, ash or lava stayed out of GPU instancing after they stopped glowing.
+* Improved: trees and plants are drawn nearest first, which takes load off the graphics card in forests.
+* Improved: most serving tray food and other pieces using Unity's Standard material are now drawn with GPU instancing.
+* Improved: armor stands, obliterators, blast furnaces, eitr refineries, artisan tables and lava lanterns are partly drawn with GPU instancing; their moving parts aren't.
+* Improved: barley, flax, turf roofs and the liquid in black forges, spinning wheels and wisp fountains are now drawn with GPU instancing.
+* Fixed: Grausten roof corners could look inside out.
+
 ## 0.8.2
 
 * Changed: the Shadows setting "Performance" is now "Limited (not recommended)". It only saves fps with many creatures in your lights' reach, and saves video memory. A config set to Performance falls back to All.

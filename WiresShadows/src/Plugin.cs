@@ -19,7 +19,7 @@ namespace WiresShadows
     {
         public const string Guid = "wire.valheim.shadows";
         public const string Name = "Wire's Shadows";
-        public const string Version = "0.8.2";
+        public const string Version = "0.8.3";
 
         private const string BundleResource = "wiresshadows.bundle"; // the shaders, built into the DLL
 
@@ -182,7 +182,7 @@ namespace WiresShadows
             BatchTrees.SettingChanged += rebatch;
 
             Benchmark = Setting(Testing, "Benchmark", false,
-                "Measures your frame rate with the mod on and with it off where you stand (about 15 seconds). Stand still and keep the same view meanwhile. Resets itself.");
+                "Measures your frame rate with the mod on and with it off where you stand, with the 1% low (under a minute at 40 fps or more). Stand still and keep the same view meanwhile. Resets itself.");
             SunCascadeSelection = DevSetting(Speed, "Sun cascade selection", true, "D3D11 per-cascade indirect selection: each sun cascade draws only the casters that can shadow the view. Keeps original range, resolution, LODs, fades and shader cascade guard. Benchmark each part tests the opposite setting.");
             SunCascadeSelection.SettingChanged += (_, __) => Instancing.SunSettingChanged();
             Benchmark.SettingChanged += (_, __) => { if (Benchmark.Value && GetComponent<Bench>() == null) gameObject.AddComponent<Bench>(); };
@@ -213,8 +213,11 @@ namespace WiresShadows
                     else if (s.name == "Hidden/WireCreature") Instancing.CreatureShader = s;
                     else if (s.name == "Hidden/WireRug") Instancing.RugShader = s;
                     else if (s.name == "Hidden/WireTwoSided") Instancing.TwoSidedShader = s;
+                    else if (s.name == "Hidden/WireGrass") Instancing.GrassShader = s;
+                    else if (s.name == "Hidden/WireFlow") Instancing.FlowShader = s;
                     else if (s.name == "Hidden/WireOcclusionMask") Occlusion.MaskShader = s;
                     else if (s.name == "Hidden/WireSunProjection") Instancing.SunProjectionShader = s;
+                    else if (s.name == "Hidden/WireRainMask") Instancing.RainMaskShader = s;
                 }
                 foreach (ComputeShader cs in bundle.LoadAllAssets<ComputeShader>())
                     if (cs.name == "WireTiledLights") ShadowCache.TiledCompute = cs;

@@ -71,7 +71,12 @@ namespace WiresShadows
             draw.CopyPropertiesFromMaterial(original);
             if (shader == RockShader) draw.SetFloat("_WireNoInst", original.enableInstancing ? 0f : 1f);
             if (shader == RugShader) draw.renderQueue = original.renderQueue; // the second fur layers sit at 2201
-            if (shader == TwoSidedShader) draw.renderQueue = original.renderQueue;
+            if (shader == TwoSidedShader)
+            {
+                draw.renderQueue = original.renderQueue;
+                draw.SetFloat("_WireOneSided", IsStandard(original.shader.name) ? 1f : 0f);
+                draw.SetFloat("_WireSpecular", original.shader.name == SpecularName ? 1f : 0f);
+            }
             if (varied) draw.EnableKeyword("WIRE_UV_INSTANCE");
             return draw;
         }

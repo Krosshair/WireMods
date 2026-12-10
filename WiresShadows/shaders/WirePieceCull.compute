@@ -13,6 +13,8 @@
 #pragma kernel SunRestore
 #pragma kernel SunTiles
 #pragma kernel SunPack
+#pragma kernel SunDepthTiles
+#pragma kernel SunSeen
 
 // One per piece part. flags: 1 drawn on screen, 2 casts, 8 has a LOD group, 16 drawn into point lights'
 // cached maps from here, 32 its LOD group crossfades. pad0: its piece, for a light to leave out its own;
@@ -433,6 +435,103 @@ bool SunUnseen(Item it)
     }
     return false;
 }
+// Where something on screen can take a shadow. The screen's depth is cut into 16 pixel tiles
+// (nearest and farthest pixel of each), and each cascade gets a 128 x 128 map of the places in it
+// that those tiles' surfaces look at. A caster that falls only elsewhere shadows nothing you see.
+Texture2D<float> _WireSunDepth;
+RWStructuredBuffer<uint> _WireSunDepthTiles; // per tile: smallest and largest depth, as bits
+RWStructuredBuffer<uint> _WireSunSeen;       // 128 rows of 4 words, then 1: the screen had surfaces
+float4x4 _WireSunInvVP;
+uint4 _WireSunScreen; // the screen's size, then how many tiles across and down
+groupshared uint SunZMin,SunZMax;
+
+[numthreads(16,16,1)]
+void SunDepthTiles(uint3 g:SV_GroupID,uint3 gt:SV_GroupThreadID,uint t:SV_GroupIndex)
+{
+    if(t==0){SunZMin=0xffffffff;SunZMax=0;}
+    GroupMemoryBarrierWithGroupSync();
+    uint w,h;_WireSunDepth.GetDimensions(w,h);
+    uint2 p=g.xy*16+gt.xy;
+    if(all(p<uint2(w,h)))
+    {
+        float z=_WireSunDepth.Load(int3(p,0));
+        if(z>0){InterlockedMin(SunZMin,asuint(z));InterlockedMax(SunZMax,asuint(z));} // 0: sky
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if(t==0)
+    {
+        // a depth of another size than expected: say nothing, so nothing is skipped
+        bool ok=w==_WireSunScreen.x&&h==_WireSunScreen.y;
+        uint at=(g.y*_WireSunScreen.z+g.x)*2;
+        _WireSunDepthTiles[at]=ok?SunZMin:0xffffffff;
+        _WireSunDepthTiles[at+1]=ok?SunZMax:0;
+    }
+}
+uint SunWordMask(uint word,uint x0,uint x1)
+{
+    uint lo=max(x0,word*32),hi=min(x1,word*32+31);
+    return (0xffffffffu>>(31-(hi-lo)))<<(lo&31);
+}
+// the cells a box in the cascade's clip space touches
+bool SunCells(float2 lo,float2 hi,out uint2 a,out uint2 b)
+{
+    a=(uint2)clamp(floor((lo*.5+.5)*128),0,127);
+    b=(uint2)clamp(floor((hi*.5+.5)*128),0,127);
+    return !(any(hi<-1)||any(lo>1));
+}
+[numthreads(64,1,1)]
+void SunSeen(uint id:SV_DispatchThreadID)
+{
+    if(id>=_WireSunScreen.z*_WireSunScreen.w||_WireSunCapture[0]!=1)return;
+    uint zmin=_WireSunDepthTiles[id*2],zmax=_WireSunDepthTiles[id*2+1];
+    if(zmax==0)return;
+    InterlockedOr(_WireSunSeen[512],1);
+    float4 r0=SunRow(1),r1=SunRow(5);
+    uint2 tile=uint2(id%_WireSunScreen.z,id/_WireSunScreen.z);
+    float2 size=_WireSunScreen.xy;
+    float2 uv0=tile*16/size,uv1=min(tile*16+16,size)/size;
+    float3 near[4],far[4];
+    [unroll] for(uint c=0;c<4;c++)
+    {
+        float2 ndc=float2(c&1?uv1.x:uv0.x,c&2?uv1.y:uv0.y)*2-1;
+        float4 n=mul(_WireSunInvVP,float4(ndc,asfloat(zmax),1)); // reversed depth: largest is nearest
+        float4 f=mul(_WireSunInvVP,float4(ndc,asfloat(zmin),1));
+        near[c]=n.xyz/n.w;far[c]=f.xyz/f.w;
+    }
+    // in eight lengths, so a tile reaching far back doesn't mark one huge square
+    uint lengths=zmin==zmax?1:8;
+    for(uint s=0;s<lengths;s++)
+    {
+        float2 lo=1e30,hi=-1e30;
+        [unroll] for(uint c=0;c<4;c++)
+        {
+            float3 p=lerp(near[c],far[c],(float)s/lengths),q=lerp(near[c],far[c],(float)(s+1)/lengths);
+            float2 a=float2(dot(r0.xyz,p)+r0.w,dot(r1.xyz,p)+r1.w);
+            float2 b=float2(dot(r0.xyz,q)+r0.w,dot(r1.xyz,q)+r1.w);
+            lo=min(lo,min(a,b));hi=max(hi,max(a,b));
+        }
+        uint2 a,b;
+        if(!SunCells(lo,hi,a,b))continue;
+        for(uint y=a.y;y<=b.y;y++)
+            for(uint word=a.x>>5;word<=(b.x>>5);word++)
+                InterlockedOr(_WireSunSeen[y*4+word],SunWordMask(word,a.x,b.x));
+    }
+}
+groupshared uint SunReceivers;
+groupshared float2 SunClipMargin;
+bool SunNoReceiver(Item it)
+{
+    if(SunReceivers==0)return false;
+    float2 c=float2(dot(SunRow0.xyz,it.center)+SunRow0.w,dot(SunRow1.xyz,it.center)+SunRow1.w);
+    float2 e=float2(dot(abs(SunRow0.xyz),it.extents),dot(abs(SunRow1.xyz),it.extents))+SunClipMargin;
+    if(!all(isfinite(c))||!all(isfinite(e)))return false;
+    uint2 a,b;
+    if(!SunCells(c-e,c+e,a,b))return false; // off the map: SunOff's to decide
+    for(uint y=a.y;y<=b.y;y++)
+        for(uint word=a.x>>5;word<=(b.x>>5);word++)
+            if(_WireSunSeen[y*4+word]&SunWordMask(word,a.x,b.x))return false;
+    return true;
+}
 [numthreads(64,1,1)]
 void SunInit(uint3 g:SV_GroupID,uint t:SV_GroupIndex)
 {
@@ -492,6 +591,8 @@ void SunTiles(uint3 g:SV_GroupID,uint t:SV_GroupIndex)
         SunMargin=-1;
         if(SunValid!=0 && all(isfinite(clip)) && all(clip>0))
             SunMargin=2*_WireSunMarginTexels*max(clip.x/length(SunRow0.xyz),clip.y/length(SunRow1.xyz));
+        SunReceivers=SunMargin>=0&&_WireSunSeen[512]!=0?1:0;
+        SunClipMargin=2*_WireSunMarginTexels*clip;
     }
     GroupMemoryBarrierWithGroupSync();
     uint slots[4],keep[4],n=0;
@@ -503,7 +604,8 @@ void SunTiles(uint3 g:SV_GroupID,uint t:SV_GroupIndex)
         if(at<SunTotal)
         {
             slots[j]=_WireSunSource[b.shadow+at];
-            keep[j]=SunValid==0||!(SunOff(_WireItems[slots[j]])||SunUnseen(_WireItems[slots[j]]))?1:0;
+            Item it=_WireItems[slots[j]];
+            keep[j]=SunValid==0||!(SunOff(it)||SunUnseen(it)||SunNoReceiver(it))?1:0;
             n+=keep[j];
         }
     }

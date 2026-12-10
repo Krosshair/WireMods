@@ -54,7 +54,7 @@ Results depend on the scene. Large crowds near many lights and initial shadow-ma
 * **Shadows:** All (default), Limited, not recommended (only the lights Valheim already gives shadows; saves video memory, and fps only with many creatures in your lights' reach), Off (no placed-light shadows).
 * **Look:** Enhanced shading, Improved AO, Contact shadows, Cloud shadows and Weather catches light are on by default. Smooth shading is off by default.
 * **Performance:** Flicker culling (on), Flicker distance (15 m).
-* **Benchmark:** compares the mod on and off in about 15 seconds. Stand still and keep the same view.
+* **Benchmark:** compares the mod on and off, with the 1% low. Takes under a minute at 40 fps or more. Stand still and keep the same view.
 
 ## Compatibility
 

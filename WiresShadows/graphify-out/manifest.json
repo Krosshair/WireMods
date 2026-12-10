@@ -1,0 +1,482 @@
+{
+  "shaders/BuildWireLightBundle.cs": {
+    "mtime": 1796832275.2857387,
+    "seen": 1796844387.7137973,
+    "ast_hash": "65a479507a8725718809d7091eaf5015",
+    "semantic_hash": "65a479507a8725718809d7091eaf5015"
+  },
+  "src/AmbientOcclusion.cs": {
+    "mtime": 1796828647.7230134,
+    "seen": 1796844387.7138016,
+    "ast_hash": "929587c60c154782d9535c1e3375170b",
+    "semantic_hash": "929587c60c154782d9535c1e3375170b"
+  },
+  "src/AreaWait.cs": {
+    "mtime": 1796828647.724016,
+    "seen": 1796844387.7138035,
+    "ast_hash": "1f565f6204ec81417251f7f4d366d5e6",
+    "semantic_hash": "1f565f6204ec81417251f7f4d366d5e6"
+  },
+  "src/BatchUploadRanges.cs": {
+    "mtime": 1796828647.7335775,
+    "seen": 1796844387.7138047,
+    "ast_hash": "31709eeab7a78967820e9233f4f6a383",
+    "semantic_hash": "31709eeab7a78967820e9233f4f6a383"
+  },
+  "src/Bench.cs": {
+    "mtime": 1796833838.6438253,
+    "seen": 1796844387.7138057,
+    "ast_hash": "be34cc7a511a968a9d671000d950ae22",
+    "semantic_hash": "be34cc7a511a968a9d671000d950ae22"
+  },
+  "src/ContactShadows.cs": {
+    "mtime": 1796828647.7697287,
+    "seen": 1796844387.7138062,
+    "ast_hash": "5bd37d5c6351e9c7797e1be22c52af67",
+    "semantic_hash": "5bd37d5c6351e9c7797e1be22c52af67"
+  },
+  "src/DistantLightFlicker.cs": {
+    "mtime": 1796828647.778747,
+    "seen": 1796844387.713807,
+    "ast_hash": "a74babff4f867cf87ef7475b63c0d07c",
+    "semantic_hash": "a74babff4f867cf87ef7475b63c0d07c"
+  },
+  "src/EquipmentEvents.cs": {
+    "mtime": 1796828647.780751,
+    "seen": 1796844387.7138078,
+    "ast_hash": "cdc4c77c932e4fdb3206ee5f03bd2b8a",
+    "semantic_hash": "cdc4c77c932e4fdb3206ee5f03bd2b8a"
+  },
+  "src/FarLandsLink.cs": {
+    "mtime": 1796828647.7824497,
+    "seen": 1796844387.7138085,
+    "ast_hash": "5ec2d67ceaef0cca620134d0bcd219e0",
+    "semantic_hash": "5ec2d67ceaef0cca620134d0bcd219e0"
+  },
+  "src/GpuBench.cs": {
+    "mtime": 1796828647.7834542,
+    "seen": 1796844387.7138093,
+    "ast_hash": "416424ca5ae4ac979ba69f49e24c6999",
+    "semantic_hash": "416424ca5ae4ac979ba69f49e24c6999"
+  },
+  "src/Hooks.cs": {
+    "mtime": 1796832248.9282205,
+    "seen": 1796844387.71381,
+    "ast_hash": "b7ffdff52b5469a4e22331bd9fd2bc83",
+    "semantic_hash": "b7ffdff52b5469a4e22331bd9fd2bc83"
+  },
+  "src/Instancing.Compact.cs": {
+    "mtime": 1796828647.7975235,
+    "seen": 1796844387.7138107,
+    "ast_hash": "f6e5d84f342725ecb59939c736e0760b",
+    "semantic_hash": "f6e5d84f342725ecb59939c736e0760b"
+  },
+  "src/Instancing.Doors.cs": {
+    "mtime": 1796832248.9282205,
+    "seen": 1796844387.7138112,
+    "ast_hash": "28d4b3877094c89248b1b0eddf94c11b",
+    "semantic_hash": "28d4b3877094c89248b1b0eddf94c11b"
+  },
+  "src/Instancing.Dynamic.cs": {
+    "mtime": 1796828647.8050556,
+    "seen": 1796844387.7138119,
+    "ast_hash": "55176b608d8fc0cbe5f7d5602da85e89",
+    "semantic_hash": "55176b608d8fc0cbe5f7d5602da85e89"
+  },
+  "src/Instancing.Materials.cs": {
+    "mtime": 1796832265.756595,
+    "seen": 1796844387.7138126,
+    "ast_hash": "f6e74bb3a6f72dafbb5242a2f6360286",
+    "semantic_hash": "f6e74bb3a6f72dafbb5242a2f6360286"
+  },
+  "src/Instancing.Ore.cs": {
+    "mtime": 1796828647.8292713,
+    "seen": 1796844387.7138133,
+    "ast_hash": "1bddda95cb9d17b05ce6c2a002630a48",
+    "semantic_hash": "1bddda95cb9d17b05ce6c2a002630a48"
+  },
+  "src/Instancing.Rigid.cs": {
+    "mtime": 1796828647.8426008,
+    "seen": 1796844387.713814,
+    "ast_hash": "7de202cc8cffd1ee3f5b030d0068aea9",
+    "semantic_hash": "7de202cc8cffd1ee3f5b030d0068aea9"
+  },
+  "src/Instancing.Still.cs": {
+    "mtime": 1796828647.8511546,
+    "seen": 1796844387.7138145,
+    "ast_hash": "27224e21503a516735d68c0b73fb635a",
+    "semantic_hash": "27224e21503a516735d68c0b73fb635a"
+  },
+  "src/Instancing.Sun.cs": {
+    "mtime": 1796828647.861175,
+    "seen": 1796844387.713815,
+    "ast_hash": "495d556334c97afd97e96b3e809a0e29",
+    "semantic_hash": "495d556334c97afd97e96b3e809a0e29"
+  },
+  "src/Instancing.TextureArrays.cs": {
+    "mtime": 1796831690.4979925,
+    "seen": 1796844387.7138157,
+    "ast_hash": "54cafb5c7b1df08a48a9568e8ed5b32b",
+    "semantic_hash": "54cafb5c7b1df08a48a9568e8ed5b32b"
+  },
+  "src/Instancing.cs": {
+    "mtime": 1796832985.616254,
+    "seen": 1796844387.7138166,
+    "ast_hash": "3172af6825377b136acb9599abd5444c",
+    "semantic_hash": "3172af6825377b136acb9599abd5444c"
+  },
+  "src/KeptMaps.cs": {
+    "mtime": 1796828647.9027927,
+    "seen": 1796844387.7138171,
+    "ast_hash": "ba87786297d2e66971554294964b0b30",
+    "semantic_hash": "ba87786297d2e66971554294964b0b30"
+  },
+  "src/Machines.cs": {
+    "mtime": 1796828647.9043012,
+    "seen": 1796844387.7138178,
+    "ast_hash": "8dec939d8a6e7b60f3924ae3dbea0961",
+    "semantic_hash": "8dec939d8a6e7b60f3924ae3dbea0961"
+  },
+  "src/MeshWaitQueue.cs": {
+    "mtime": 1796828647.9175,
+    "seen": 1796844387.7138186,
+    "ast_hash": "9bd13f799e6f8444e7d8015111c2b26b",
+    "semantic_hash": "9bd13f799e6f8444e7d8015111c2b26b"
+  },
+  "src/Occlusion.cs": {
+    "mtime": 1796828647.928203,
+    "seen": 1796844387.713819,
+    "ast_hash": "6e432586d7f188c6120a828b9ad3615b",
+    "semantic_hash": "6e432586d7f188c6120a828b9ad3615b"
+  },
+  "src/OnePass.cs": {
+    "mtime": 1796828647.9427333,
+    "seen": 1796844387.71382,
+    "ast_hash": "d445d86b7084af9b662594152223c7e4",
+    "semantic_hash": "d445d86b7084af9b662594152223c7e4"
+  },
+  "src/Plugin.cs": {
+    "mtime": 1796835013.793342,
+    "seen": 1796844387.7138205,
+    "ast_hash": "6fc7284078537f442fbe33eb8935c9c1",
+    "semantic_hash": "6fc7284078537f442fbe33eb8935c9c1"
+  },
+  "src/ReceiverProjection.cs": {
+    "mtime": 1796828647.9633138,
+    "seen": 1796844387.713821,
+    "ast_hash": "bf3aaa6f47523572e479c8bde4a41d47",
+    "semantic_hash": "bf3aaa6f47523572e479c8bde4a41d47"
+  },
+  "src/Scenery.cs": {
+    "mtime": 1796828647.964317,
+    "seen": 1796844387.7138216,
+    "ast_hash": "34402977e52dcae254a4297908dbe231",
+    "semantic_hash": "34402977e52dcae254a4297908dbe231"
+  },
+  "src/ShadowCache.Changes.cs": {
+    "mtime": 1796828647.9733436,
+    "seen": 1796844387.7138221,
+    "ast_hash": "39bc67de18b1f4c5e969d68748c58533",
+    "semantic_hash": "39bc67de18b1f4c5e969d68748c58533"
+  },
+  "src/ShadowCache.Damage.cs": {
+    "mtime": 1796828647.9853814,
+    "seen": 1796844387.713823,
+    "ast_hash": "14abe079591b234702464d596d5fd6d5",
+    "semantic_hash": "14abe079591b234702464d596d5fd6d5"
+  },
+  "src/ShadowCache.DrawQueue.cs": {
+    "mtime": 1796828647.9874048,
+    "seen": 1796844387.7138236,
+    "ast_hash": "e22b5224e49e0a2828e76b70a3d33104",
+    "semantic_hash": "e22b5224e49e0a2828e76b70a3d33104"
+  },
+  "src/ShadowCache.Jobs.cs": {
+    "mtime": 1796828647.9949656,
+    "seen": 1796844387.7138243,
+    "ast_hash": "1a7d0db9f2159aea807ca0193f15d93a",
+    "semantic_hash": "1a7d0db9f2159aea807ca0193f15d93a"
+  },
+  "src/ShadowCache.Lights.cs": {
+    "mtime": 1796828648.0039785,
+    "seen": 1796844387.713825,
+    "ast_hash": "fe1f825a7e8dafab9a5c40e741d0b315",
+    "semantic_hash": "fe1f825a7e8dafab9a5c40e741d0b315"
+  },
+  "src/ShadowCache.MovingBatch.cs": {
+    "mtime": 1796828648.0201652,
+    "seen": 1796844387.7138255,
+    "ast_hash": "49da1922bb55273c270330d32e63ea36",
+    "semantic_hash": "49da1922bb55273c270330d32e63ea36"
+  },
+  "src/ShadowCache.MovingCasters.cs": {
+    "mtime": 1796833844.9679084,
+    "seen": 1796844387.7138264,
+    "ast_hash": "eba6094dcbc19aa617ffcbd914174d5e",
+    "semantic_hash": "eba6094dcbc19aa617ffcbd914174d5e"
+  },
+  "src/ShadowCache.Particles.cs": {
+    "mtime": 1796828648.0432196,
+    "seen": 1796844387.713827,
+    "ast_hash": "bccbba57d799e42cf19212c099de9f49",
+    "semantic_hash": "bccbba57d799e42cf19212c099de9f49"
+  },
+  "src/ShadowCache.Rendering.cs": {
+    "mtime": 1796828648.050745,
+    "seen": 1796844387.7138276,
+    "ast_hash": "63cd66ec0209f1e5ab24c65b6d12f106",
+    "semantic_hash": "63cd66ec0209f1e5ab24c65b6d12f106"
+  },
+  "src/ShadowCache.Slots.cs": {
+    "mtime": 1796828648.0663314,
+    "seen": 1796844387.713828,
+    "ast_hash": "8cf06921fd9784c1630d2a63e745d06f",
+    "semantic_hash": "8cf06921fd9784c1630d2a63e745d06f"
+  },
+  "src/ShadowCache.Tiled.cs": {
+    "mtime": 1796828648.0753512,
+    "seen": 1796844387.7138288,
+    "ast_hash": "e2fc38afdda026b23c72ae2727bd1634",
+    "semantic_hash": "e2fc38afdda026b23c72ae2727bd1634"
+  },
+  "src/ShadowCache.cs": {
+    "mtime": 1796828648.0855305,
+    "seen": 1796844387.7138293,
+    "ast_hash": "8192245cab9306f2a423ba1332ffffea",
+    "semantic_hash": "8192245cab9306f2a423ba1332ffffea"
+  },
+  "src/ShadowSpatialIndex.cs": {
+    "mtime": 1796828648.094051,
+    "seen": 1796844387.71383,
+    "ast_hash": "d79f7ffccdf7ead7d08bdb23f855cc8a",
+    "semantic_hash": "d79f7ffccdf7ead7d08bdb23f855cc8a"
+  },
+  "src/StationaryFireFlicker.cs": {
+    "mtime": 1796828648.1041656,
+    "seen": 1796844387.7138307,
+    "ast_hash": "ed510191ba39c86832a8480861b3ee36",
+    "semantic_hash": "ed510191ba39c86832a8480861b3ee36"
+  },
+  "src/Swapped.cs": {
+    "mtime": 1796828648.1116893,
+    "seen": 1796844387.7138314,
+    "ast_hash": "6cfb6e34f89a7b34fb19c701907651c2",
+    "semantic_hash": "6cfb6e34f89a7b34fb19c701907651c2"
+  },
+  "src/Tiers.cs": {
+    "mtime": 1796828648.1212888,
+    "seen": 1796844387.7138321,
+    "ast_hash": "fec96812d224f8c7ed19215e84c2482d",
+    "semantic_hash": "fec96812d224f8c7ed19215e84c2482d"
+  },
+  "src/VideoMemory.cs": {
+    "mtime": 1796828648.1293337,
+    "seen": 1796844387.7138326,
+    "ast_hash": "b8bdab530ab0d01375c45094d31885cf",
+    "semantic_hash": "b8bdab530ab0d01375c45094d31885cf"
+  },
+  "src/WiresShadows.csproj": {
+    "mtime": 1796824478.3476315,
+    "seen": 1796844387.7138336,
+    "ast_hash": "607772d30d59d4a22ffc65449fde1cdf",
+    "semantic_hash": "607772d30d59d4a22ffc65449fde1cdf"
+  },
+  "AUDIT_20261107.md": {
+    "mtime": 1794060440.3402352,
+    "seen": 1796844387.713834,
+    "ast_hash": "1ccaeaf0098919f378bcac5da01ddbd3",
+    "semantic_hash": "1ccaeaf0098919f378bcac5da01ddbd3"
+  },
+  "CHATGPT_TASK_20261205.md": {
+    "mtime": 1796455072.0074074,
+    "seen": 1796844387.7138348,
+    "ast_hash": "a48acb8937d232620f64923b30bac898",
+    "semantic_hash": "a48acb8937d232620f64923b30bac898"
+  },
+  "DENSITY_16M_TEST_20261120.md": {
+    "mtime": 1795205566.763924,
+    "seen": 1796844387.7138352,
+    "ast_hash": "c1bc91acef321f58290e9afa865fc114",
+    "semantic_hash": "c1bc91acef321f58290e9afa865fc114"
+  },
+  "GEOMETRY_FIX_20261108.md": {
+    "mtime": 1794158445.9381647,
+    "seen": 1796844387.7138357,
+    "ast_hash": "1a59c7ae87e2d8f24c8aedb1cb078f7f",
+    "semantic_hash": "1a59c7ae87e2d8f24c8aedb1cb078f7f"
+  },
+  "GLOBAL_NO_VANILLA_SELF_SHADOW_RULE_20261108.md": {
+    "mtime": 1794161097.1154041,
+    "seen": 1796844387.7138364,
+    "ast_hash": "9f49212fffd3d2d386f7164f065686fa",
+    "semantic_hash": "9f49212fffd3d2d386f7164f065686fa"
+  },
+  "HANDOFF_CHATGPT.md": {
+    "mtime": 1796676585.5276902,
+    "seen": 1796844387.7138371,
+    "ast_hash": "1220053b8873bc760ff92dc81ca3a738",
+    "semantic_hash": "1220053b8873bc760ff92dc81ca3a738"
+  },
+  "MACHINERY_HANDOFF_WORKLOG_20261109.md": {
+    "mtime": 1794321495.2647052,
+    "seen": 1796844387.7138379,
+    "ast_hash": "ceeb82612f7f6341ca53e1900d658a95",
+    "semantic_hash": "ceeb82612f7f6341ca53e1900d658a95"
+  },
+  "MOD_CONTEXT.md": {
+    "mtime": 1796843656.945707,
+    "seen": 1796844387.7138383,
+    "ast_hash": "e71017c12aebe279fb702810919b299c",
+    "semantic_hash": "e71017c12aebe279fb702810919b299c"
+  },
+  "NEXUS_DESCRIPTION.txt": {
+    "mtime": 1796828656.8406568,
+    "seen": 1796844387.7138388,
+    "ast_hash": "2f6580acab7019655ad9dd7b6c559d55",
+    "semantic_hash": "2f6580acab7019655ad9dd7b6c559d55"
+  },
+  "PARTICLE_MATERIALS.txt": {
+    "mtime": 1795015667.9653878,
+    "seen": 1796844387.7138395,
+    "ast_hash": "fdd1f7ba3781a8da891c5c9befebecf7",
+    "semantic_hash": "fdd1f7ba3781a8da891c5c9befebecf7"
+  },
+  "PENUMBRA_RESEARCH.md": {
+    "mtime": 1794124743.3994207,
+    "seen": 1796844387.7138402,
+    "ast_hash": "9aebe0434401ff005c42c130500592e5",
+    "semantic_hash": "9aebe0434401ff005c42c130500592e5"
+  },
+  "PERFORMANCE_AND_LINKAGE_AUDIT_20261108.md": {
+    "mtime": 1794171496.518039,
+    "seen": 1796844387.7138407,
+    "ast_hash": "9fee61cde4119f40e383eff39636c36d",
+    "semantic_hash": "9fee61cde4119f40e383eff39636c36d"
+  },
+  "PLAN_DEFERRED_PARTICLES.md": {
+    "mtime": 1795018731.6997995,
+    "seen": 1796844387.7138414,
+    "ast_hash": "68bc6912d06b9a3cb5e3795dfb6fc080",
+    "semantic_hash": "68bc6912d06b9a3cb5e3795dfb6fc080"
+  },
+  "POINTLIGHT_GI_FEASIBILITY.md": {
+    "mtime": 1794126005.842439,
+    "seen": 1796844387.713842,
+    "ast_hash": "3197fcf7604af180830b5ac051e1d56a",
+    "semantic_hash": "3197fcf7604af180830b5ac051e1d56a"
+  },
+  "REFINERY_SHADOW_TIMING_20261108.md": {
+    "mtime": 1794162098.5886416,
+    "seen": 1796844387.7138426,
+    "ast_hash": "98131ce9d2080ba3af98834c64898db3",
+    "semantic_hash": "98131ce9d2080ba3af98834c64898db3"
+  },
+  "ROOT_CAUSE_WRONG_VARIANT_20261108.md": {
+    "mtime": 1794159879.4229546,
+    "seen": 1796844387.713843,
+    "ast_hash": "30ce90b53ef54705966e3dec4ed3e63b",
+    "semantic_hash": "30ce90b53ef54705966e3dec4ed3e63b"
+  },
+  "SHADOWS_0112_FOOD_LOAD_FIX_NOTES.md": {
+    "mtime": 1794840376.179107,
+    "seen": 1796844387.7138438,
+    "ast_hash": "132232991ec6e1adb04256ae016795bf",
+    "semantic_hash": "132232991ec6e1adb04256ae016795bf"
+  },
+  "STATIC_CHUNKS_TEST_20261120.md": {
+    "mtime": 1795192827.5563846,
+    "seen": 1796844387.7138445,
+    "ast_hash": "329d3fd0fd114c96c77bc9b92ad9c252",
+    "semantic_hash": "329d3fd0fd114c96c77bc9b92ad9c252"
+  },
+  "STATUS.txt": {
+    "mtime": 1795718558.2689033,
+    "seen": 1796844387.7138453,
+    "ast_hash": "a1b01401a94227d453f1727651e8c846",
+    "semantic_hash": "a1b01401a94227d453f1727651e8c846"
+  },
+  "SUN_SHADOW_OPT_FEASIBILITY.md": {
+    "mtime": 1794125579.6312723,
+    "seen": 1796844387.713846,
+    "ast_hash": "eb937f2045c56534a96a5aaad0f84723",
+    "semantic_hash": "eb937f2045c56534a96a5aaad0f84723"
+  },
+  "plans/CLOUD_SHADOWS.md": {
+    "mtime": 1796738672.6015346,
+    "seen": 1796844387.7138464,
+    "ast_hash": "0e335a7338b601c874848737db9d21b9",
+    "semantic_hash": "0e335a7338b601c874848737db9d21b9"
+  },
+  "plans/MASTER_PLAN.md": {
+    "mtime": 1796829813.1664975,
+    "seen": 1796844387.713847,
+    "ast_hash": "6e7f242da536a48e108902a20f370189",
+    "semantic_hash": "6e7f242da536a48e108902a20f370189"
+  },
+  "plans/SUN_SHADOW_LIST.md": {
+    "mtime": 1796736563.674326,
+    "seen": 1796844387.7138479,
+    "ast_hash": "0b45f31a59210013444704c61d4e06da",
+    "semantic_hash": "0b45f31a59210013444704c61d4e06da"
+  },
+  "plans/UNBATCHED.md": {
+    "mtime": 1796832293.8560696,
+    "seen": 1796844387.7138484,
+    "ast_hash": "a4de4e0cb4fe3cc8de43eeeb0be760ee",
+    "semantic_hash": "a4de4e0cb4fe3cc8de43eeeb0be760ee"
+  },
+  "plans/VBAO.md": {
+    "mtime": 1796741931.56785,
+    "seen": 1796844387.713849,
+    "ast_hash": "0e9fca12275276ace3504bf0c8f534fd",
+    "semantic_hash": "0e9fca12275276ace3504bf0c8f534fd"
+  },
+  "plans/WireGpuCost.cs.txt": {
+    "mtime": 1796834527.5483623,
+    "seen": 1796844387.7138495,
+    "ast_hash": "a83e1f52951a464b577eb667a0c284ba",
+    "semantic_hash": "a83e1f52951a464b577eb667a0c284ba"
+  },
+  "plans/batching_gpu_cost.md": {
+    "mtime": 1796834600.4914582,
+    "seen": 1796844387.7138503,
+    "ast_hash": "1167e9bb6975be6ebd806ab6db87c88b",
+    "semantic_hash": "1167e9bb6975be6ebd806ab6db87c88b"
+  },
+  "plans/hybrid_ao_cost.txt": {
+    "mtime": 1796829813.143953,
+    "seen": 1796844387.7138512,
+    "ast_hash": "d51788cfb9d5f2ad92bf27791b9eb554",
+    "semantic_hash": "d51788cfb9d5f2ad92bf27791b9eb554"
+  },
+  "plans/hybrid_ao_report.txt": {
+    "mtime": 1796829672.3224437,
+    "seen": 1796844387.713852,
+    "ast_hash": "8dc1c9389804a64d43475380089f68cb",
+    "semantic_hash": "8dc1c9389804a64d43475380089f68cb"
+  },
+  "shaders/WireAO/LICENSE_AmplifyOcclusion.txt": {
+    "mtime": 1795621554.3875194,
+    "seen": 1796844387.7138524,
+    "ast_hash": "5c7cbc82c65c9367f6be59c4cddf3722",
+    "semantic_hash": "5c7cbc82c65c9367f6be59c4cddf3722"
+  },
+  "src/LICENSE_AmplifyOcclusion.txt": {
+    "mtime": 1794563377.8114758,
+    "seen": 1796844387.7138531,
+    "ast_hash": "5c7cbc82c65c9367f6be59c4cddf3722",
+    "semantic_hash": "5c7cbc82c65c9367f6be59c4cddf3722"
+  },
+  "src/LICENSE_BendSSS.txt": {
+    "mtime": 1795549472.31503,
+    "seen": 1796844387.7138536,
+    "ast_hash": "91701781c45cffe147b3ab138ed3fb8b",
+    "semantic_hash": "91701781c45cffe147b3ab138ed3fb8b"
+  },
+  "workflow.md": {
+    "mtime": 1796807255.1972141,
+    "seen": 1796844387.7138546,
+    "ast_hash": "3eee4f55f85b2b81755b5faa006a799e",
+    "semantic_hash": "3eee4f55f85b2b81755b5faa006a799e"
+  }
+}

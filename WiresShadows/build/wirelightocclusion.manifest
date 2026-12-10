@@ -1,16 +1,16 @@
 ManifestFileVersion: 0
 UnityVersion: 6000.0.75f1
-CRC: 2265241556
+CRC: 159187747
 Hashes:
   AssetFileHash:
     serializedVersion: 2
-    Hash: 90bf1c175261073322fe86ea638ce5c8
+    Hash: f78efd2f4892a7bfd57e966085f858f8
   TypeTreeHash:
     serializedVersion: 2
     Hash: 8d1d92437860ef1e6eac6eb62fc95ba0
   IncrementalBuildHash:
     serializedVersion: 2
-    Hash: daa6b6e65c134bc80cfd84db8957d422
+    Hash: a23900f6f4d8837a1b08b7408d4a495e
 HashAppended: 0
 ClassTypes:
 - Class: 21
@@ -27,8 +27,11 @@ Assets:
 - Assets/Shaders/WireTiledLights.shader
 - Assets/Shaders/WireShadowCombine.shader
 - Assets/Shaders/WireToonDeferredShading.shader
+- Assets/Shaders/WireGrass.shader
 - Assets/Shaders/WireAO/WireAOApply.shader
 - Assets/Shaders/WireCreature.shader
+- Assets/Shaders/WireFlow.shader
+- Assets/Shaders/WireRainMask.shader
 - Assets/Shaders/WireOcclusion.compute
 - Assets/Shaders/WirePiece.shader
 - Assets/Shaders/WireShadowFrontBackInstanced.mat

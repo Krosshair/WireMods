@@ -1,0 +1,703 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.Profiling;
+using UnityEngine.Rendering;
+
+// Would drawing the batches front to back help? His Enngard house and an Enngard forest, rebuilt from the
+// world save with the real prefabs and materials, drawn with our packed shaders at 3440x1440. Parts outside
+// the view or hidden behind others are left out first, as the mod's cull does. GPU time of the G-buffer pass.
+public static class WireSortCost
+{
+    const string BundlePath = @"D:\SteamLibrary\steamapps\common\Valheim\valheim_Data\StreamingAssets\SoftRef\Bundles\c4210710";
+    const string Dir = @"C:\Users\kajet\AppData\Local\Temp\WireLive";
+    const string OutDir = Dir + @"\sort_cost";
+    const int W = 3440, H = 1440;
+    const float Fov = 65, LodBias = 5; // Valheim's camera, highest LOD setting
+
+    class Model { public List<(Matrix4x4 rel, Mesh mesh, Material[] mats, int lod)> Parts = new(); public bool HasLod; public Vector3 LodRef; public float LodSize; public float[] Heights; public Vector3 Scale; }
+    class Item { public int Batch; public Matrix4x4 O2W; public Bounds Box; public Model Model; public int Lod; public Vector3 LodPoint; public float LodWorld; }
+    class Batch { public Mesh Mesh; public int Sub; public Material Source, Mat; public GraphicsBuffer Args; }
+
+    static StringBuilder Log = new StringBuilder();
+    static Stack<IEnumerator> Stack = new Stack<IEnumerator>();
+    static Camera Cam; static RenderTexture Rt, DepthRt;
+    static CustomSampler Samp; static Recorder Rec;
+    static AssetBundle Bundle;
+    static Dictionary<string, string> Paths;
+    static Dictionary<string, Model> Models = new();
+
+    static void Say(string s) { Log.AppendLine(s); File.WriteAllText(OutDir + @"\result.txt", Log.ToString()); }
+
+    public static void Run() { Directory.CreateDirectory(OutDir); Stack.Push(Main()); EditorApplication.update += Step; EditorApplication.QueuePlayerLoopUpdate(); }
+    static void Step()
+    {
+        try
+        {
+            while (Stack.Count > 0)
+            {
+                var top = Stack.Peek();
+                if (!top.MoveNext()) { Stack.Pop(); continue; }
+                if (top.Current is IEnumerator sub) { Stack.Push(sub); continue; }
+                EditorApplication.QueuePlayerLoopUpdate();
+                return;
+            }
+        }
+        catch (Exception e) { Say("EXCEPTION " + e); Stack.Clear(); }
+        EditorApplication.update -= Step;
+        Say("done");
+        EditorApplication.Exit(0);
+    }
+
+    static Shader Ours(Material m)
+    {
+        if (m == null || m.shader == null) return null;
+        string n = m.shader.name;
+        if (n == "Custom/Piece") return Shader.Find("Hidden/WirePiece");
+        if (n == "Custom/StaticRock" && !m.IsKeywordEnabled("_FRESNEL_ON")) return Shader.Find("Hidden/WireRock");
+        if (n == "Custom/Vegetation" && !m.IsKeywordEnabled("_USEMETALMAP_ON")) return Shader.Find("Hidden/WireVegetation");
+        return null;
+    }
+
+    static Model ModelOf(string name)
+    {
+        if (Models.TryGetValue(name, out var model)) return model;
+        GameObject pf = Paths.TryGetValue(name.ToLowerInvariant(), out var path) ? Bundle.LoadAsset<GameObject>(path) : null;
+        if (pf == null) return Models[name] = null;
+        model = new Model { Scale = pf.transform.localScale };
+        var root = pf.transform;
+        var inRoot = Matrix4x4.TRS(root.position, root.rotation, root.localScale).inverse;
+        var lodOf = new Dictionary<Renderer, int>();
+        var group = pf.GetComponentInChildren<LODGroup>(true);
+        if (group != null)
+        {
+            var lods = group.GetLODs();
+            for (int l = lods.Length - 1; l >= 0; l--) foreach (var r in lods[l].renderers) if (r) lodOf[r] = l;
+            model.HasLod = true;
+            model.LodRef = (inRoot * group.transform.localToWorldMatrix).MultiplyPoint3x4(group.localReferencePoint);
+            var s = (inRoot * group.transform.localToWorldMatrix).lossyScale;
+            model.LodSize = group.size * Mathf.Max(Mathf.Abs(s.x), Mathf.Abs(s.y), Mathf.Abs(s.z));
+            model.Heights = lods.Select(l => l.screenRelativeTransitionHeight).ToArray();
+        }
+        foreach (var r in pf.GetComponentsInChildren<MeshRenderer>(true))
+        {
+            bool on = r.enabled;
+            for (var t = r.transform; t != root && t != null; t = t.parent) on &= t.gameObject.activeSelf;
+            var mf = r.GetComponent<MeshFilter>();
+            if (!on || mf == null || mf.sharedMesh == null) continue;
+            var mats = r.sharedMaterials;
+            if (mats.Length == 0 || mats.Length > mf.sharedMesh.subMeshCount || mats.Any(m => Ours(m) == null)) continue;
+            model.Parts.Add((inRoot * r.transform.localToWorldMatrix, mf.sharedMesh, mats, lodOf.TryGetValue(r, out var l) ? l : -1));
+        }
+        return Models[name] = model;
+    }
+
+    class Scene { public List<Item> Items = new(); public List<Batch> Batches = new(); public GraphicsBuffer Inst, List; public List<(string, Vector3, Vector3, bool built)> Objects = new(); }
+
+    static Scene Load(string csv)
+    {
+        var sc = new Scene();
+        var ids = new Dictionary<(Mesh, int, Material), int>();
+        var made = new Dictionary<Material, Material>();
+        int missing = 0, total = 0;
+        foreach (var line in File.ReadLines(Dir + "\\" + csv))
+        {
+            var c = line.Split(';');
+            float F(int i) => float.Parse(c[i], CultureInfo.InvariantCulture);
+            var pos = new Vector3(F(1), F(2), F(3));
+            var rot = new Vector3(F(4), F(5), F(6));
+            var scale = new Vector3(F(7), F(8), F(9));
+            sc.Objects.Add((c[0], pos, rot, c[10] == "1"));
+            total++;
+            var model = ModelOf(c[0]);
+            if (model == null) { missing++; continue; }
+            var root = Matrix4x4.TRS(pos, Quaternion.Euler(rot), scale == Vector3.zero ? model.Scale : scale);
+            var rs = root.lossyScale;
+            foreach (var p in model.Parts)
+            {
+                var m = root * p.rel;
+                for (int s = 0; s < p.mats.Length; s++)
+                {
+                    var key = (p.mesh, s, p.mats[s]);
+                    if (!ids.TryGetValue(key, out int id))
+                    {
+                        if (!made.TryGetValue(p.mats[s], out var mine))
+                        {
+                            var shader = Ours(p.mats[s]);
+                            mine = new Material(shader); mine.CopyPropertiesFromMaterial(p.mats[s]);
+                            if (shader.name == "Hidden/WireRock") mine.SetFloat("_WireNoInst", p.mats[s].enableInstancing ? 0 : 1);
+                            made[p.mats[s]] = mine;
+                        }
+                        ids[key] = id = sc.Batches.Count;
+                        sc.Batches.Add(new Batch { Mesh = p.mesh, Sub = s, Source = p.mats[s], Mat = new Material(mine), Args = new GraphicsBuffer(GraphicsBuffer.Target.IndirectArguments, 1, GraphicsBuffer.IndirectDrawIndexedArgs.size) });
+                    }
+                    var local = p.mesh.GetSubMesh(s).bounds;
+                    var box = new Bounds(m.MultiplyPoint3x4(local.center), Vector3.zero);
+                    for (int k = 0; k < 8; k++)
+                        box.Encapsulate(m.MultiplyPoint3x4(local.center + Vector3.Scale(local.extents, new Vector3((k & 1) * 2 - 1, (k >> 1 & 1) * 2 - 1, (k >> 2 & 1) * 2 - 1))));
+                    sc.Items.Add(new Item { Batch = id, O2W = m, Box = box, Model = model, Lod = p.lod,
+                        LodPoint = root.MultiplyPoint3x4(model.LodRef), LodWorld = model.LodSize * Mathf.Max(Mathf.Abs(rs.x), Mathf.Abs(rs.y), Mathf.Abs(rs.z)) });
+                }
+            }
+        }
+        var data = new Vector4[sc.Items.Count * 8];
+        for (int i = 0; i < sc.Items.Count; i++)
+        {
+            var o = sc.Items[i].O2W; var w = o.inverse;
+            for (int k = 0; k < 4; k++) { data[i * 8 + k] = o.GetColumn(k); data[i * 8 + 4 + k] = w.GetColumn(k); }
+            data[i * 8 + 7].w = o.determinant < 0 ? -1 : 1;
+        }
+        sc.Inst = new GraphicsBuffer(GraphicsBuffer.Target.Structured, sc.Items.Count, 128); sc.Inst.SetData(data);
+        sc.List = new GraphicsBuffer(GraphicsBuffer.Target.Structured, sc.Items.Count, 4);
+        Say($"{csv}: {total} objects ({missing} without a model in the bundle), {sc.Items.Count} batched parts, {sc.Batches.Count} batches");
+        return sc;
+    }
+
+    static bool LodShows(Item it, Vector3 eye)
+    {
+        if (!it.Model.HasLod || it.Lod < 0) return true;
+        float h = it.LodWorld * LodBias / (2 * Vector3.Distance(eye, it.LodPoint) * Mathf.Tan(Fov * .5f * Mathf.Deg2Rad));
+        for (int l = 0; l < it.Model.Heights.Length; l++)
+            if (h >= it.Model.Heights[l]) return l == it.Lod;
+        return false;
+    }
+
+    // Within a batch, nearest first by distance to where the camera was when sorted (stale: metres from here).
+    // only: the shader of the batches that get sorted; null: none, the mod as it is.
+    static void Arrange(Scene sc, List<int> shown, string only = null, float stale = 0)
+    {
+        var per = new List<int>[sc.Batches.Count];
+        foreach (int i in shown) (per[sc.Items[i].Batch] ??= new List<int>()).Add(i);
+        var eye = Cam.transform.position + new Vector3(.6f, 0, .8f) * stale;
+        float Far(int i) => (sc.Items[i].Box.center - eye).sqrMagnitude;
+        var list = new List<uint>(shown.Count);
+        for (int b = 0; b < per.Length; b++)
+        {
+            var batch = sc.Batches[b];
+            int start = list.Count;
+            if (per[b] != null)
+            {
+                if (only != null && (only == "all" || batch.Source.shader.name == only)) per[b].Sort((x, y) => { int c = Rank(Far(x)).CompareTo(Rank(Far(y))); return c != 0 ? c : x.CompareTo(y); });
+                foreach (int i in per[b]) list.Add((uint)i);
+            }
+            batch.Args.SetData(new[] { new GraphicsBuffer.IndirectDrawIndexedArgs {
+                indexCountPerInstance = batch.Mesh.GetIndexCount(batch.Sub), instanceCount = (uint)(list.Count - start),
+                startIndex = batch.Mesh.GetIndexStart(batch.Sub), baseVertexIndex = batch.Mesh.GetBaseVertex(batch.Sub), startInstance = (uint)start } });
+        }
+        if (list.Count > 0) sc.List.SetData(list);
+    }
+
+    static int FloatBits(float f) => BitConverter.ToInt32(BitConverter.GetBytes(f), 0);
+    static Func<float, float> Rank = d => d;
+    static Func<float, float> Near(float m) => d => d < m * m ? 0 : 1;
+    static readonly (string name, string only, float stale, Func<float, float> rank)[] Modes = {
+        ("now", null, 0, d => d), ("full sort", "Custom/Vegetation", 0, d => d),
+        ("distance steps of 19%", "Custom/Vegetation", 0, d => FloatBits(d) >> 21), ("distance steps of 41%", "Custom/Vegetation", 0, d => FloatBits(d) >> 23),
+        ("only: nearer than 8 m first", "Custom/Vegetation", 0, Near(8)), ("only: nearer than 16 m first", "Custom/Vegetation", 0, Near(16)),
+        ("only: nearer than 32 m first", "Custom/Vegetation", 0, Near(32)), ("only: nearer than 64 m first", "Custom/Vegetation", 0, Near(64)) };
+
+    static void Draw(Scene sc, HashSet<int> used)
+    {
+        Shader.SetGlobalBuffer("_WireInst", sc.Inst); Shader.SetGlobalBuffer("_WireList", sc.List);
+        var all = new Bounds(Cam.transform.position, Vector3.one * 2000);
+        foreach (int b in used)
+        {
+            var batch = sc.Batches[b];
+            var rp = new RenderParams(batch.Mat) { camera = Cam, shadowCastingMode = ShadowCastingMode.Off, receiveShadows = true, worldBounds = all, lightProbeUsage = LightProbeUsage.BlendProbes };
+            Graphics.RenderMeshIndirect(rp, batch.Mesh, batch.Args);
+        }
+    }
+
+    static Color32[] Picture(Scene sc, HashSet<int> used, string save, int shrink = 4)
+    {
+        int pw = W / shrink, ph = H / shrink;
+        Draw(sc, used); Cam.Render();
+        var small = new RenderTexture(pw, ph, 0, RenderTextureFormat.ARGB32);
+        Graphics.Blit(Rt, small);
+        RenderTexture.active = small;
+        var t = new Texture2D(pw, ph, TextureFormat.RGBA32, false); t.ReadPixels(new Rect(0, 0, pw, ph), 0, 0); t.Apply();
+        RenderTexture.active = null;
+        if (save != null) File.WriteAllBytes(OutDir + "\\" + save + ".png", t.EncodeToPNG());
+        var px = t.GetPixels32();
+        UnityEngine.Object.DestroyImmediate(t); small.Release();
+        return px;
+    }
+
+    // Leaves out what is wholly behind something else, from this view's own depth (what Hi-Z does in the mod)
+    static List<int> Unhidden(Scene sc, List<int> inView)
+    {
+        var used = new HashSet<int>(inView.Select(i => sc.Items[i].Batch));
+        Arrange(sc, inView);
+        Draw(sc, used); Cam.Render();
+        var t = new Texture2D(W, H, TextureFormat.RFloat, false, true);
+        RenderTexture.active = DepthRt; t.ReadPixels(new Rect(0, 0, W, H), 0, 0); t.Apply(); RenderTexture.active = null;
+        var levels = new List<(float[] d, int w, int h)> { (t.GetRawTextureData<float>().ToArray(), W, H) };
+        UnityEngine.Object.DestroyImmediate(t);
+        while (levels[^1].w > 4)
+        {
+            var (d, w, h) = levels[^1]; int nw = (w + 1) / 2, nh = (h + 1) / 2; var n = new float[nw * nh];
+            for (int y = 0; y < nh; y++) for (int x = 0; x < nw; x++)
+            {
+                int x1 = Math.Min(w - 1, x * 2 + 1), y1 = Math.Min(h - 1, y * 2 + 1);
+                n[y * nw + x] = Math.Min(Math.Min(d[y * 2 * w + x * 2], d[y * 2 * w + x1]), Math.Min(d[y1 * w + x * 2], d[y1 * w + x1]));
+            }
+            levels.Add((n, nw, nh));
+        }
+        var vp = GL.GetGPUProjectionMatrix(Cam.projectionMatrix, false) * Cam.worldToCameraMatrix;
+        var keep = new List<int>();
+        foreach (int i in inView)
+        {
+            var b = sc.Items[i].Box;
+            float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f, near = 0; bool behind = false;
+            for (int k = 0; k < 8 && !behind; k++)
+            {
+                var p = b.center + Vector3.Scale(b.extents, new Vector3((k & 1) * 2 - 1, (k >> 1 & 1) * 2 - 1, (k >> 2 & 1) * 2 - 1));
+                var c = vp * new Vector4(p.x, p.y, p.z, 1);
+                if (c.w <= Cam.nearClipPlane) { behind = true; break; }
+                float x = (c.x / c.w * .5f + .5f) * W, y = (c.y / c.w * .5f + .5f) * H;
+                x0 = Math.Min(x0, x); x1 = Math.Max(x1, x); y0 = Math.Min(y0, y); y1 = Math.Max(y1, y); near = Math.Max(near, c.z / c.w);
+            }
+            if (behind) { keep.Add(i); continue; }
+            int ax = Mathf.Clamp((int)x0, 0, W - 1), bx = Mathf.Clamp((int)x1, 0, W - 1), ay = Mathf.Clamp((int)y0, 0, H - 1), by = Mathf.Clamp((int)y1, 0, H - 1);
+            int l = 0; while (l < levels.Count - 1 && ((bx >> l) - (ax >> l) > 3 || (by >> l) - (ay >> l) > 3)) l++;
+            var lv = levels[l]; float far = 1;
+            for (int y = ay >> l; y <= by >> l; y++) for (int x = ax >> l; x <= bx >> l; x++) far = Math.Min(far, lv.d[y * lv.w + x]);
+            if (near >= far) keep.Add(i); // reversed depth: bigger is nearer
+        }
+        return keep;
+    }
+
+    static double Median(List<double> v) { var s = v.OrderBy(x => x).ToList(); return s[s.Count / 2]; }
+
+    static IEnumerator Time(Scene sc, HashSet<int> used, List<double> res)
+    {
+        for (int i = 0; i < 8 + 20; i++)
+        {
+            if (used != null) Draw(sc, used);
+            Cam.Render();
+            yield return null;
+            if (i >= 8) res.Add(Rec.gpuElapsedNanoseconds / 1e6);
+        }
+    }
+
+    static IEnumerator View(Scene sc, string name, Vector3 eye, Vector3 look, double[] sums)
+    {
+        Cam.transform.position = eye; Cam.transform.rotation = Quaternion.LookRotation(look);
+        var planes = GeometryUtility.CalculateFrustumPlanes(Cam);
+        var inView = new List<int>();
+        for (int i = 0; i < sc.Items.Count; i++)
+            if (LodShows(sc.Items[i], eye) && GeometryUtility.TestPlanesAABB(planes, sc.Items[i].Box)) inView.Add(i);
+        if (inView.Count == 0) yield break;
+        var shown = Unhidden(sc, inView);
+        var used = new HashSet<int>(shown.Select(i => sc.Items[i].Batch));
+        // leaving the hidden ones out must not change the picture
+        Arrange(sc, inView); var full = Picture(sc, new HashSet<int>(inView.Select(i => sc.Items[i].Batch)), null);
+        Arrange(sc, shown); var cut = Picture(sc, used, name);
+        int differ = 0; for (int i = 0; i < full.Length; i++) if (Math.Abs(full[i].r - cut[i].r) + Math.Abs(full[i].g - cut[i].g) + Math.Abs(full[i].b - cut[i].b) > 12) differ++;
+
+        if (Environment.GetEnvironmentVariable("WIRE_PIXELS") == "1")
+        {
+            // every pixel, the order as now against trees and plants nearest first
+            Arrange(sc, shown); var a = Picture(sc, used, null, 1);
+            Arrange(sc, shown); var again = Picture(sc, used, null, 1);
+            Arrange(sc, shown, "Custom/Vegetation"); var b = Picture(sc, used, null, 1);
+            int Count(Color32[] x, Color32[] y) { int c = 0; for (int i = 0; i < x.Length; i++) if (x[i].r != y[i].r || x[i].g != y[i].g || x[i].b != y[i].b) c++; return c; }
+            Say($"{name}: of {a.Length} pixels, sorted differs in {Count(a, b)} (drawing the same order twice: {Count(a, again)})");
+            yield break;
+        }
+        int n = Modes.Length;
+        var t = new List<double>[n]; for (int o = 0; o < n; o++) t[o] = new();
+        var empty = new List<double>();
+        for (int rep = 0; rep < 4; rep++)
+        {
+            yield return Time(sc, null, empty);
+            for (int o = 0; o < n; o++) { Rank = Modes[o].rank; Arrange(sc, shown, Modes[o].only, Modes[o].stale); yield return Time(sc, used, t[o]); }
+        }
+        double e = Median(empty);
+        for (int o = 0; o < n; o++) sums[o] += Median(t[o]) - e;
+        sums[n]++;
+        Say($"{name}: {shown.Count} parts ({100.0 * differ / full.Length:F2}% pixels differ from drawing all), now {Median(t[0]) - e:F3} ms");
+    }
+
+    // The processor's side, written as the mod does it: each batch of trees and plants reordered nearest
+    // first (keys, Array.Sort, the new indices) and its member list uploaded.
+    class Member { public Vector3 Centre; public int Index, Slot; }
+    public static void Cpu()
+    {
+        Directory.CreateDirectory(OutDir);
+        var sb = new StringBuilder();
+        try
+        {
+            Bundle = AssetBundle.GetAllLoadedAssetBundles().FirstOrDefault(b => b.name.Contains("c4210710")) ?? AssetBundle.LoadFromFile(BundlePath);
+            Paths = new Dictionary<string, string>();
+            foreach (var n in Bundle.GetAllAssetNames()) if (n.EndsWith(".prefab")) Paths[Path.GetFileNameWithoutExtension(n).ToLowerInvariant()] = n;
+            foreach (var csv in new[] { "sort_forest.csv", "sort_house.csv" })
+            {
+                var sc = Load(csv);
+                var batches = new List<List<Member>>();
+                for (int b = 0; b < sc.Batches.Count; b++)
+                    if (sc.Batches[b].Source.shader.name == "Custom/Vegetation")
+                        batches.Add(Enumerable.Range(0, sc.Items.Count).Where(i => sc.Items[i].Batch == b).Select((i, k) => new Member { Centre = sc.Items[i].Box.center, Index = k, Slot = i }).ToList());
+                var buffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, sc.Items.Count, 4);
+                var members = new uint[sc.Items.Count];
+                float[] keys = new float[16]; Member[] sorted = new Member[16];
+                var rnd = new System.Random(1);
+                var centre = sc.Items[0].Box.center;
+                var totals = new List<double>(); double worst = 0;
+                for (int run = 0; run < 40; run++)
+                {
+                    var eye = centre + new Vector3((float)rnd.NextDouble() * 100 - 50, 2, (float)rnd.NextDouble() * 100 - 50);
+                    double total = 0, runWorst = 0; int at = 0;
+                    foreach (var list in batches)
+                    {
+                        var w = System.Diagnostics.Stopwatch.StartNew();
+                        int n = list.Count;
+                        if (keys.Length < n) { keys = new float[Mathf.NextPowerOfTwo(n)]; sorted = new Member[keys.Length]; }
+                        for (int i = 0; i < n; i++) { sorted[i] = list[i]; keys[i] = (list[i].Centre - eye).sqrMagnitude; }
+                        Array.Sort(keys, sorted, 0, n);
+                        for (int i = 0; i < n; i++) { list[i] = sorted[i]; sorted[i].Index = i; members[at + i] = (uint)sorted[i].Slot; }
+                        buffer.SetData(members, at, at, n);
+                        double ms = w.Elapsed.TotalMilliseconds;
+                        total += ms; runWorst = Math.Max(runWorst, ms); at += n;
+                    }
+                    if (run >= 5) { totals.Add(total); worst = Math.Max(worst, runWorst); }
+                }
+                sb.AppendLine($"{csv}: {batches.Count} tree and plant batches, {batches.Sum(l => l.Count)} parts, largest {batches.Max(l => l.Count)} | all of them {Median(totals):F3} ms, one batch on average {Median(totals) / batches.Count:F4} ms, slowest batch {worst:F3} ms");
+                buffer.Release();
+            }
+        }
+        catch (Exception e) { sb.AppendLine("FAIL " + e); }
+        File.WriteAllText(OutDir + @"\cpu.txt", sb.ToString());
+        EditorApplication.Exit(0);
+    }
+
+    // Where the sort's time goes, and a radix sort (two passes over the top 16 bits of the distance) instead.
+    class Part { public Bounds Box; public int Index, Slot; }
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit)]
+    struct Bits { [System.Runtime.InteropServices.FieldOffset(0)] public float F; [System.Runtime.InteropServices.FieldOffset(0)] public uint U; }
+    public static void Parts()
+    {
+        Directory.CreateDirectory(OutDir);
+        var sb = new StringBuilder();
+        try
+        {
+            Bundle = AssetBundle.GetAllLoadedAssetBundles().FirstOrDefault(b => b.name.Contains("c4210710")) ?? AssetBundle.LoadFromFile(BundlePath);
+            Paths = new Dictionary<string, string>();
+            foreach (var n in Bundle.GetAllAssetNames()) if (n.EndsWith(".prefab")) Paths[Path.GetFileNameWithoutExtension(n).ToLowerInvariant()] = n;
+            var sc = Load("sort_forest.csv");
+            var source = new List<List<Part>>();
+            for (int b = 0; b < sc.Batches.Count; b++)
+                if (sc.Batches[b].Source.shader.name == "Custom/Vegetation")
+                    source.Add(Enumerable.Range(0, sc.Items.Count).Where(i => sc.Items[i].Batch == b).Select((i, k) => new Part { Box = sc.Items[i].Box, Index = k, Slot = i }).ToList());
+            var buffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, sc.Items.Count, 4);
+            var members = new uint[sc.Items.Count];
+            int max = source.Max(l => l.Count);
+            var keys = new float[max]; var sorted = new Part[max];
+            var key16 = new ushort[max]; var tmpKey = new ushort[max]; var tmp = new Part[max]; var count = new int[256];
+            var centre = sc.Items[0].Box.center;
+            foreach (bool radix in new[] { false, true })
+            {
+                var lists = source.Select(l => new List<Part>(l)).ToList();
+                var rnd = new System.Random(1);
+                var sums = new List<double[]>(); double worst = 0;
+                for (int run = 0; run < 60; run++)
+                {
+                    // a walk, 8 m between sorts, as in the game
+                    var eye = centre + new Vector3(run * 8 % 160 - 80, 2, (run / 20) * 30 - 30);
+                    var t = new double[4]; int at = 0;
+                    foreach (var list in lists)
+                    {
+                        int n = list.Count;
+                        var w = System.Diagnostics.Stopwatch.StartNew();
+                        for (int i = 0; i < n; i++) { var m = list[i]; sorted[i] = m; keys[i] = (m.Box.center - eye).sqrMagnitude; }
+                        double t0 = w.Elapsed.TotalMilliseconds;
+                        if (!radix) Array.Sort(keys, sorted, 0, n);
+                        else
+                        {
+                            Bits bits = default;
+                            for (int i = 0; i < n; i++) { bits.F = keys[i]; key16[i] = (ushort)(bits.U >> 15); }
+                            Array.Clear(count, 0, 256);
+                            for (int i = 0; i < n; i++) count[key16[i] & 255]++;
+                            for (int i = 0, sum = 0; i < 256; i++) { int c = count[i]; count[i] = sum; sum += c; }
+                            for (int i = 0; i < n; i++) { int d = count[key16[i] & 255]++; tmp[d] = sorted[i]; tmpKey[d] = key16[i]; }
+                            Array.Clear(count, 0, 256);
+                            for (int i = 0; i < n; i++) count[tmpKey[i] >> 8]++;
+                            for (int i = 0, sum = 0; i < 256; i++) { int c = count[i]; count[i] = sum; sum += c; }
+                            for (int i = 0; i < n; i++) sorted[count[tmpKey[i] >> 8]++] = tmp[i];
+                        }
+                        double t1 = w.Elapsed.TotalMilliseconds;
+                        for (int i = 0; i < n; i++) { var m = sorted[i]; if (list[i] == m) continue; list[i] = m; m.Index = i; }
+                        for (int i = 0; i < n; i++) members[at + i] = (uint)list[i].Slot;
+                        double t2 = w.Elapsed.TotalMilliseconds;
+                        buffer.SetData(members, at, at, n);
+                        double t3 = w.Elapsed.TotalMilliseconds;
+                        t[0] += t0; t[1] += t1 - t0; t[2] += t2 - t1; t[3] += t3 - t2;
+                        if (run >= 10) worst = Math.Max(worst, t3);
+                        at += n;
+                    }
+                    if (run >= 10) sums.Add(t);
+                }
+                double M(int k) => Median(sums.Select(x => x[k]).ToList());
+                sb.AppendLine($"{(radix ? "radix sort" : "as built")}: distances {M(0):F3}, sorting {M(1):F3}, writing back {M(2):F3}, upload {M(3):F3}, total {M(0) + M(1) + M(2) + M(3):F3} ms for {source.Sum(l => l.Count)} parts; slowest batch ({max} parts) {worst:F3} ms");
+            }
+            buffer.Release();
+        }
+        catch (Exception e) { sb.AppendLine("FAIL " + e); }
+        File.WriteAllText(OutDir + @"\parts.txt", sb.ToString());
+        EditorApplication.Exit(0);
+    }
+
+    public static void Cheap()
+    {
+        Directory.CreateDirectory(OutDir);
+        var sb = new StringBuilder();
+        try
+        {
+            Bundle = AssetBundle.GetAllLoadedAssetBundles().FirstOrDefault(b => b.name.Contains("c4210710")) ?? AssetBundle.LoadFromFile(BundlePath);
+            Paths = new Dictionary<string, string>();
+            foreach (var n in Bundle.GetAllAssetNames()) if (n.EndsWith(".prefab")) Paths[Path.GetFileNameWithoutExtension(n).ToLowerInvariant()] = n;
+            var sc = Load("sort_forest.csv");
+            var source = new List<List<Part>>();
+            for (int b = 0; b < sc.Batches.Count; b++)
+                if (sc.Batches[b].Source.shader.name == "Custom/Vegetation")
+                    source.Add(Enumerable.Range(0, sc.Items.Count).Where(i => sc.Items[i].Batch == b).Select((i, k) => new Part { Box = sc.Items[i].Box, Index = k, Slot = i }).ToList());
+            var buffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, sc.Items.Count, 4);
+            var members = new uint[sc.Items.Count];
+            int max = source.Max(l => l.Count);
+            var key = new byte[max]; var from = new Part[max]; var sorted = new Part[max]; var count = new int[256];
+            var centre = sc.Items[0].Box.center;
+            foreach (var (name, shift, near) in new[] { ("distance steps of 19%", 21, 0f), ("distance steps of 41%", 23, 0f), ("nearer than 8 m first", 0, 8f), ("nearer than 16 m first", 0, 16f), ("nearer than 32 m first", 0, 32f), ("nearer than 64 m first", 0, 64f) })
+            {
+                var lists = source.Select(l => new List<Part>(l)).ToList();
+                var totals = new List<double>(); double worst = 0;
+                for (int run = 0; run < 60; run++)
+                {
+                    var eye = centre + new Vector3(run * 8 % 160 - 80, 2, (run / 20) * 30 - 30);
+                    double total = 0; int at = 0;
+                    foreach (var list in lists)
+                    {
+                        int n = list.Count;
+                        var w = System.Diagnostics.Stopwatch.StartNew();
+                        if (near > 0)
+                        {
+                            float limit = near * near; int front = 0, back = 0;
+                            for (int i = 0; i < n; i++) { var m = list[i]; if ((m.Box.center - eye).sqrMagnitude < limit) sorted[front++] = m; else from[back++] = m; }
+                            Array.Copy(from, 0, sorted, front, back);
+                        }
+                        else
+                        {
+                            Array.Clear(count, 0, 256);
+                            Bits bits = default;
+                            for (int i = 0; i < n; i++)
+                            {
+                                var m = list[i]; from[i] = m; bits.F = (m.Box.center - eye).sqrMagnitude;
+                                int k = (int)(bits.U >> shift) - (shift == 21 ? 508 : 0);
+                                k = k < 0 ? 0 : k > 255 ? 255 : k;
+                                key[i] = (byte)k; count[k]++;
+                            }
+                            for (int i = 0, sum = 0; i < 256; i++) { int c = count[i]; count[i] = sum; sum += c; }
+                            for (int i = 0; i < n; i++) sorted[count[key[i]]++] = from[i];
+                        }
+                        int first = n, last = -1;
+                        for (int i = 0; i < n; i++) { var m = sorted[i]; if (list[i] == m) continue; list[i] = m; m.Index = i; if (i < first) first = i; last = i; }
+                        if (last >= first) { for (int i = first; i <= last; i++) members[at + i] = (uint)list[i].Slot; buffer.SetData(members, at + first, at + first, last - first + 1); }
+                        double ms = w.Elapsed.TotalMilliseconds;
+                        total += ms; if (run >= 10) worst = Math.Max(worst, ms); at += n;
+                    }
+                    if (run >= 10) totals.Add(total);
+                }
+                sb.AppendLine($"{name}: whole forest {Median(totals):F3} ms, slowest batch {worst:F3} ms");
+            }
+            buffer.Release();
+        }
+        catch (Exception e) { sb.AppendLine("FAIL " + e); }
+        File.WriteAllText(OutDir + @"\cheap.txt", sb.ToString());
+        EditorApplication.Exit(0);
+    }
+
+    // The sun's shadow maps (Valheim's highest: 4 cascades to 150 m) with trees and plants in different orders.
+    public static void Sun() { Directory.CreateDirectory(OutDir); Stack.Push(SunMain()); EditorApplication.update += Step; EditorApplication.QueuePlayerLoopUpdate(); }
+
+    static void ArrangeBy(Scene sc, List<int> shown, Func<int, float> key)
+    {
+        var per = new List<int>[sc.Batches.Count];
+        foreach (int i in shown) (per[sc.Items[i].Batch] ??= new List<int>()).Add(i);
+        var list = new List<uint>(shown.Count);
+        for (int b = 0; b < per.Length; b++)
+        {
+            var batch = sc.Batches[b];
+            int start = list.Count;
+            if (per[b] != null)
+            {
+                if (key != null && batch.Source.shader.name == "Custom/Vegetation") per[b].Sort((x, y) => key(x).CompareTo(key(y)));
+                foreach (int i in per[b]) list.Add((uint)i);
+            }
+            batch.Args.SetData(new[] { new GraphicsBuffer.IndirectDrawIndexedArgs {
+                indexCountPerInstance = batch.Mesh.GetIndexCount(batch.Sub), instanceCount = (uint)(list.Count - start),
+                startIndex = batch.Mesh.GetIndexStart(batch.Sub), baseVertexIndex = batch.Mesh.GetBaseVertex(batch.Sub), startInstance = (uint)start } });
+        }
+        sc.List.SetData(list);
+    }
+
+    static IEnumerator SunMain()
+    {
+        Say($"{SystemInfo.graphicsDeviceName}, sun shadow maps");
+        Bundle = AssetBundle.GetAllLoadedAssetBundles().FirstOrDefault(b => b.name.Contains("c4210710")) ?? AssetBundle.LoadFromFile(BundlePath);
+        Paths = new Dictionary<string, string>();
+        foreach (var n in Bundle.GetAllAssetNames()) if (n.EndsWith(".prefab")) Paths[Path.GetFileNameWithoutExtension(n).ToLowerInvariant()] = n;
+        GraphicsSettings.SetShaderMode(BuiltinShaderType.DeferredShading, BuiltinShaderMode.UseBuiltin);
+        RenderSettings.ambientMode = AmbientMode.Flat; RenderSettings.ambientLight = new Color(.4f, .4f, .4f); RenderSettings.fog = false; RenderSettings.skybox = null;
+        QualitySettings.shadows = UnityEngine.ShadowQuality.All; QualitySettings.shadowDistance = 150; QualitySettings.shadowCascades = 4;
+        QualitySettings.shadowCascade4Split = new Vector3(.06666667f, .2f, .46666667f); QualitySettings.shadowResolution = UnityEngine.ShadowResolution.High; QualitySettings.shadowProjection = ShadowProjection.StableFit;
+        var sun = new GameObject("sun").AddComponent<Light>(); sun.type = LightType.Directional; sun.intensity = 1.2f; sun.shadows = LightShadows.Soft;
+        Cam = new GameObject("cam").AddComponent<Camera>();
+        Cam.renderingPath = RenderingPath.DeferredShading; Cam.allowHDR = true; Cam.allowMSAA = false; Cam.enabled = false;
+        Cam.clearFlags = CameraClearFlags.SolidColor; Cam.backgroundColor = Color.black; Cam.fieldOfView = Fov; Cam.nearClipPlane = .1f; Cam.farClipPlane = 1000;
+        Rt = new RenderTexture(W, H, 24, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear); Cam.targetTexture = Rt;
+        Samp = CustomSampler.Create("WireSunSort", true); Rec = Samp.GetRecorder(); Rec.enabled = true;
+        var b0 = new CommandBuffer(); b0.BeginSample(Samp); Cam.AddCommandBuffer(CameraEvent.AfterGBuffer, b0);
+        var b1 = new CommandBuffer(); b1.EndSample(Samp); Cam.AddCommandBuffer(CameraEvent.AfterLighting, b1);
+        var flat = new Texture2D(1, 1, TextureFormat.RGBAFloat, false); flat.SetPixel(0, 0, Color.black); flat.Apply();
+        Shader.SetGlobalTexture("_SkyAlphaTexture", flat); Shader.SetGlobalTexture("_NoiseTex", Texture2D.grayTexture);
+        Shader.SetGlobalVector("_GlobalWind1", new Vector4(.6f, 0, .8f, .3f)); Shader.SetGlobalVector("_GlobalWind2", new Vector4(-.3f, .1f, .95f, .2f)); Shader.SetGlobalFloat("_GlobalWindAlpha", .35f);
+        Shader.SetGlobalVector("_PlayerPosition", Vector3.one * 999999); Shader.SetGlobalVector("_PlayerOldPosition", Vector3.one * 999999);
+        var fade = new GraphicsBuffer(GraphicsBuffer.Target.Structured, 262144, 4); fade.SetData(new float[262144]);
+        Shader.SetGlobalBuffer("_WireFade", fade); Shader.SetGlobalFloat("_WireNoFade", 1);
+        yield return null;
+
+        var sc = Load("sort_forest.csv");
+        var trees = sc.Objects.Where(o => o.Item1.StartsWith("Beech") || o.Item1.StartsWith("Fir")).Select(o => o.Item2).ToList();
+        var mean = trees.Aggregate(Vector3.zero, (x, q) => x + q) / trees.Count;
+        var names = new[] { "as saved", "nearest to you first (the mod now)", "nearest to the sun first", "farthest from the sun first (check)", "no shadows cast (check)" };
+        foreach (float height in new[] { 45f, 20f })
+        {
+            sun.transform.rotation = Quaternion.Euler(height, 150, 0);
+            var forward = sun.transform.forward;
+            var sums = new double[names.Length]; int views = 0;
+            foreach (var offset in new[] { Vector3.zero, new Vector3(40, 0, 40) })
+            {
+                var at = mean + offset;
+                var tree = trees.OrderBy(q => new Vector2(q.x - at.x, q.z - at.z).sqrMagnitude).First();
+                var eye = new Vector3(tree.x + 2, tree.y + 2, tree.z + 2);
+                for (int k = 0; k < 4; k++)
+                {
+                    Cam.transform.position = eye; Cam.transform.rotation = Quaternion.Euler(0, k * 90 + 20, 0);
+                    var shown = new List<int>();
+                    for (int i = 0; i < sc.Items.Count; i++)
+                        if (LodShows(sc.Items[i], eye) && (sc.Items[i].Box.center - eye).magnitude < 150) shown.Add(i);
+                    var used = new HashSet<int>(shown.Select(i => sc.Items[i].Batch));
+                    var keys = new Func<int, float>[] { null, i => (sc.Items[i].Box.center - eye).sqrMagnitude, i => Vector3.Dot(sc.Items[i].Box.center, forward), i => -Vector3.Dot(sc.Items[i].Box.center, forward), null };
+                    var t = keys.Select(_ => new List<double>()).ToArray();
+                    var empty = new List<double>();
+                    for (int rep = 0; rep < 4; rep++)
+                        for (int o = 0; o < keys.Length; o++)
+                        {
+                            ArrangeBy(sc, shown, keys[o]);
+                            for (int f = 0; f < 28; f++)
+                            {
+                                var all = new Bounds(eye, Vector3.one * 2000);
+                                Shader.SetGlobalBuffer("_WireInst", sc.Inst); Shader.SetGlobalBuffer("_WireList", sc.List);
+                                foreach (int b in used)
+                                    Graphics.RenderMeshIndirect(new RenderParams(sc.Batches[b].Mat) { camera = Cam, shadowCastingMode = o == 4 ? ShadowCastingMode.Off : ShadowCastingMode.On, receiveShadows = true, worldBounds = all }, sc.Batches[b].Mesh, sc.Batches[b].Args);
+                                Cam.Render();
+                                yield return null;
+                                if (f >= 8) t[o].Add(Rec.gpuElapsedNanoseconds / 1e6);
+                            }
+                            if (rep == 0 && k == 0 && offset == Vector3.zero && (o == 2 || o == 4))
+                            {
+                                Shader.SetGlobalBuffer("_WireInst", sc.Inst); Shader.SetGlobalBuffer("_WireList", sc.List);
+                                foreach (int b in used)
+                                    Graphics.RenderMeshIndirect(new RenderParams(sc.Batches[b].Mat) { camera = Cam, shadowCastingMode = o == 4 ? ShadowCastingMode.Off : ShadowCastingMode.On, receiveShadows = true, worldBounds = new Bounds(eye, Vector3.one * 2000) }, sc.Batches[b].Mesh, sc.Batches[b].Args);
+                                Cam.Render();
+                                var small = new RenderTexture(W / 4, H / 4, 0, RenderTextureFormat.ARGB32); Graphics.Blit(Rt, small); RenderTexture.active = small;
+                                var pic = new Texture2D(W / 4, H / 4, TextureFormat.RGBA32, false); pic.ReadPixels(new Rect(0, 0, W / 4, H / 4), 0, 0); pic.Apply(); RenderTexture.active = null; small.Release();
+                                File.WriteAllBytes(OutDir + "\\sun_" + height + (o == 4 ? "_noshadow" : "_shadow") + ".png", pic.EncodeToPNG());
+                            }
+                        }
+                    for (int o = 0; o < keys.Length; o++) sums[o] += Median(t[o]);
+                    views++;
+                }
+            }
+            Say($"== forest, sun {height} degrees up, average of {views} views, shadow maps and lighting ms:");
+            for (int o = 0; o < names.Length; o++) Say($"   {names[o]}: {sums[o] / views:F3} (saves {(sums[0] - sums[o]) / views:F3})");
+        }
+    }
+
+    static IEnumerator Main()
+    {
+        Say($"{SystemInfo.graphicsDeviceName}, {SystemInfo.graphicsDeviceType}, {W}x{H}");
+        Bundle = AssetBundle.GetAllLoadedAssetBundles().FirstOrDefault(b => b.name.Contains("c4210710")) ?? AssetBundle.LoadFromFile(BundlePath);
+        Paths = new Dictionary<string, string>();
+        foreach (var n in Bundle.GetAllAssetNames()) if (n.EndsWith(".prefab")) Paths[Path.GetFileNameWithoutExtension(n).ToLowerInvariant()] = n;
+
+        GraphicsSettings.SetShaderMode(BuiltinShaderType.DeferredShading, BuiltinShaderMode.UseBuiltin);
+        RenderSettings.ambientMode = AmbientMode.Flat; RenderSettings.ambientLight = new Color(.4f, .4f, .4f); RenderSettings.fog = false; RenderSettings.skybox = null;
+        QualitySettings.shadows = UnityEngine.ShadowQuality.Disable;
+        var sun = new GameObject("sun").AddComponent<Light>(); sun.type = LightType.Directional; sun.intensity = 1.2f; sun.transform.rotation = Quaternion.Euler(45, 150, 0);
+        Cam = new GameObject("cam").AddComponent<Camera>();
+        Cam.renderingPath = RenderingPath.DeferredShading; Cam.allowHDR = true; Cam.allowMSAA = false; Cam.enabled = false;
+        Cam.clearFlags = CameraClearFlags.SolidColor; Cam.backgroundColor = Color.black; Cam.fieldOfView = Fov; Cam.nearClipPlane = .1f; Cam.farClipPlane = 1000;
+        Rt = new RenderTexture(W, H, 24, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear); Cam.targetTexture = Rt;
+        DepthRt = new RenderTexture(W, H, 0, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear) { filterMode = FilterMode.Point };
+        Samp = CustomSampler.Create("WireSort", true); Rec = Samp.GetRecorder(); Rec.enabled = true;
+        var b0 = new CommandBuffer(); b0.BeginSample(Samp); Cam.AddCommandBuffer(CameraEvent.BeforeGBuffer, b0);
+        var b1 = new CommandBuffer(); b1.EndSample(Samp); Cam.AddCommandBuffer(CameraEvent.AfterGBuffer, b1);
+        var b2 = new CommandBuffer(); b2.Blit(BuiltinRenderTextureType.ResolvedDepth, DepthRt); Cam.AddCommandBuffer(CameraEvent.AfterLighting, b2);
+
+        // wind, sky and snow globals the shaders read
+        var flat = new Texture2D(1, 1, TextureFormat.RGBAFloat, false); flat.SetPixel(0, 0, Color.black); flat.Apply();
+        Shader.SetGlobalTexture("_SkyAlphaTexture", flat); Shader.SetGlobalTexture("_NoiseTex", Texture2D.grayTexture);
+        Shader.SetGlobalVector("_GlobalWind1", new Vector4(.6f, 0, .8f, .3f)); Shader.SetGlobalVector("_GlobalWind2", new Vector4(-.3f, .1f, .95f, .2f)); Shader.SetGlobalFloat("_GlobalWindAlpha", .35f);
+        Shader.SetGlobalVector("_PlayerPosition", Vector3.one * 999999); Shader.SetGlobalVector("_PlayerOldPosition", Vector3.one * 999999);
+        var fade = new GraphicsBuffer(GraphicsBuffer.Target.Structured, 262144, 4); fade.SetData(new float[262144]);
+        Shader.SetGlobalBuffer("_WireFade", fade); Shader.SetGlobalFloat("_WireNoFade", 1);
+        yield return null;
+
+        foreach (var (label, csv) in new[] { ("house", "sort_house.csv"), ("forest", "sort_forest.csv") })
+        {
+            var sc = Load(csv);
+            var sums = new double[Modes.Length + 1];
+            if (label == "house")
+            {
+                // the middle of what he built, in its densest 64 m
+                var built = sc.Objects.Where(o => o.built).Select(o => o.Item2).ToList();
+                var densest = built.GroupBy(p => (Mathf.FloorToInt((p.x + 32) / 64), Mathf.FloorToInt((p.z + 32) / 64))).OrderByDescending(g => g.Count()).First().ToList();
+                float Mid(Func<Vector3, float> f, float q) { var s = densest.Select(f).OrderBy(x => x).ToList(); return s[(int)(q * (s.Count - 1))]; }
+                var centre = new Vector3(Mid(p => p.x, .5f), Mid(p => p.y, .1f), Mid(p => p.z, .5f));
+                var dist = densest.Select(p => new Vector2(p.x - centre.x, p.z - centre.z).magnitude).OrderBy(x => x).ToList();
+                float radius = dist[(int)(.9f * (dist.Count - 1))];
+                for (int k = 0; k < 4; k++)
+                {
+                    var dir = Quaternion.Euler(0, k * 90 + 20, 0) * Vector3.forward;
+                    var eye = centre - dir * (radius + 10) + Vector3.up * 8;
+                    yield return View(sc, "house_outside_" + k, eye, centre + Vector3.up * 3 - eye, sums);
+                }
+                for (int k = 0; k < 4; k++)
+                    yield return View(sc, "house_inside_" + k, centre + Vector3.up * 2.5f, Quaternion.Euler(5, k * 90 + 20, 0) * Vector3.forward, sums);
+            }
+            else
+            {
+                var trees = sc.Objects.Where(o => o.Item1.StartsWith("Beech") || o.Item1.StartsWith("Fir")).Select(o => o.Item2).ToList();
+                var mean = trees.Aggregate(Vector3.zero, (a, p) => a + p) / trees.Count;
+                foreach (var (offset, tag) in new[] { (Vector3.zero, "a"), (new Vector3(40, 0, 40), "b") })
+                {
+                    var at = mean + offset;
+                    var tree = trees.OrderBy(p => new Vector2(p.x - at.x, p.z - at.z).sqrMagnitude).First();
+                    var eye = new Vector3(tree.x + 2, tree.y + 2, tree.z + 2);
+                    for (int k = 0; k < 4; k++)
+                        yield return View(sc, "forest_" + tag + k, eye, Quaternion.Euler(0, k * 90 + 20, 0) * Vector3.forward, sums);
+                }
+            }
+            double count = Math.Max(1, sums[Modes.Length]);
+            Say($"== {label}, average of {count} views, G-buffer ms:");
+            for (int o = 0; o < Modes.Length; o++) Say($"   {Modes[o].name}: {sums[o] / count:F3} (saves {(sums[0] - sums[o]) / count:F3})");
+            sc.Inst.Release(); sc.List.Release(); foreach (var b in sc.Batches) b.Args.Release();
+        }
+    }
+}

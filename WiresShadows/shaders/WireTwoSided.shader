@@ -1,9 +1,10 @@
-// Valheim's Standard TwoSided (Unity's Standard shader with both sides drawn): the deferred pass and
-// the shadow caster, for the cutout look it is used with (alpha test, optional normal map and emission),
-// rewritten to read each piece's matrices from a buffer so pieces can be drawn with GPU-culled indirect
-// draws. Written to follow the compiled programs op for op, so the result matches its pixels.
-// What isn't here (and stays on Valheim's renderer, see Instancing.BatchShader): metallic/gloss map,
-// parallax, detail maps, smoothness from the albedo alpha, blended modes.
+// Unity's Standard shader as Valheim uses it, opaque and cutout, and Valheim's "Standard TwoSided" (the
+// same with both sides drawn): the deferred pass and the shadow caster, rewritten to read each piece's
+// matrices from a buffer so pieces can be drawn with GPU-culled indirect draws. Written to follow the
+// compiled programs op for op, so the result matches its pixels.
+// The specular setup is _WireSpecular. What isn't here (and stays on Valheim's renderer, see
+// Instancing.BatchShader): parallax, specular/gloss maps, blended modes, highlights or reflections
+// switched off, detail maps on the second UVs.
 Shader "Hidden/WireTwoSided" {
 	Properties {
 		_Color ("Color", Vector) = (1,1,1,1)
@@ -17,6 +18,15 @@ Shader "Hidden/WireTwoSided" {
 		_OcclusionMap ("Occlusion", 2D) = "white" {}
 		_EmissionColor ("Color", Vector) = (0,0,0,1)
 		_EmissionMap ("Emission", 2D) = "white" {}
+		_MetallicGlossMap ("Metallic", 2D) = "white" {}
+		_GlossMapScale ("Smoothness Scale", Range(0, 1)) = 1
+		_WireOneSided ("Back faces left out", Float) = 0
+		_WireSpecular ("Specular setup", Float) = 0
+		_SpecColor ("Specular", Color) = (0.2,0.2,0.2,1)
+		_DetailMask ("Detail Mask", 2D) = "white" {}
+		_DetailAlbedoMap ("Detail Albedo x2", 2D) = "grey" {}
+		_DetailNormalMapScale ("Scale", Float) = 1
+		_DetailNormalMap ("Detail Normal Map", 2D) = "bump" {}
 	}
 
 	CGINCLUDE
@@ -24,6 +34,15 @@ Shader "Hidden/WireTwoSided" {
 	float4 _MainTex_ST;
 	float4 _Color;
 	float _Cutoff;
+	// what the cutout tests: with smoothness kept in the albedo's alpha, only the tint's
+	float WireAlpha(float texAlpha)
+	{
+	#ifdef _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
+		return _Color.a;
+	#else
+		return texAlpha * _Color.a;
+	#endif
+	}
 	ENDCG
 
 	SubShader {
@@ -38,6 +57,10 @@ Shader "Hidden/WireTwoSided" {
 			#pragma target 4.5
 			#pragma multi_compile_local _ _NORMALMAP
 			#pragma multi_compile_local _ _EMISSION
+			#pragma multi_compile_local _ _ALPHATEST_ON
+			#pragma multi_compile_local _ _METALLICGLOSSMAP
+			#pragma multi_compile_local _ _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
+			#pragma multi_compile_local _ _DETAIL_MULX2
 			#pragma vertex vert
 			#pragma fragment frag
 			#pragma exclude_renderers nomrt
@@ -84,20 +107,63 @@ Shader "Hidden/WireTwoSided" {
 			float _BumpScale;
 			float _OcclusionStrength;
 			float4 _EmissionColor;
+			float _GlossMapScale;
+			float _WireOneSided;
+			float _WireSpecular;
+			float4 _SpecColor; // not declared by an include here
+			float4 _DetailAlbedoMap_ST;
+			float _DetailNormalMapScale;
 
 			Texture2D _MainTex; SamplerState sampler_MainTex;
 			Texture2D _BumpMap; SamplerState sampler_BumpMap;
 			Texture2D _OcclusionMap; SamplerState sampler_OcclusionMap;
 			Texture2D _EmissionMap; SamplerState sampler_EmissionMap;
+			Texture2D _MetallicGlossMap; SamplerState sampler_MetallicGlossMap;
+			Texture2D _DetailMask; SamplerState sampler_DetailMask;
+			Texture2D _DetailAlbedoMap; SamplerState sampler_DetailAlbedoMap;
+			Texture2D _DetailNormalMap; SamplerState sampler_DetailNormalMap;
 
-			void frag(v2f i, out half4 outGBuffer0 : SV_Target0, out half4 outGBuffer1 : SV_Target1, out half4 outGBuffer2 : SV_Target2, out half4 outEmission : SV_Target3)
+			void frag(v2f i, bool front : SV_IsFrontFace, out half4 outGBuffer0 : SV_Target0, out half4 outGBuffer1 : SV_Target1, out half4 outGBuffer2 : SV_Target2, out half4 outEmission : SV_Target3)
 			{
 				float4 tex = _MainTex.Sample(sampler_MainTex, i.uv);
+				// the mesh winding, as Unity culls it: a mirrored part draws it flipped
+				if (_WireOneSided > 0.5 && front == (_WireInst[i.piece].w2o[3].w < 0)) discard;
 				WireFadeClip(i.piece, i.pos.xy);
-				clip(tex.a * _Color.a - _Cutoff);
+				#ifdef _ALPHATEST_ON
+				clip(WireAlpha(tex.a) - _Cutoff);
+				#endif
+				float metallic, smoothness;
+				#ifdef _METALLICGLOSSMAP
+				float4 mg = _MetallicGlossMap.Sample(sampler_MetallicGlossMap, i.uv);
+				metallic = mg.r;
+				#ifdef _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
+				smoothness = tex.a * _GlossMapScale;
+				#else
+				smoothness = mg.a * _GlossMapScale;
+				#endif
+				#else
+				metallic = _Metallic;
+				#ifdef _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
+				smoothness = tex.a * _GlossMapScale;
+				#else
+				smoothness = _Glossiness;
+				#endif
+				#endif
 				float3 albedo = tex.rgb * _Color.rgb;
-				float3 specular = _Metallic * (albedo - 0.04) + 0.04;
-				float3 diffuse = (-_Metallic * 0.96 + 0.96) * albedo;
+				#ifdef _DETAIL_MULX2
+				// the same UVs as the main maps, with the detail map's own tiling
+				float2 uv0 = (i.uv - _MainTex_ST.zw) / _MainTex_ST.xy;
+				float2 detailUv = uv0 * _DetailAlbedoMap_ST.xy + _DetailAlbedoMap_ST.zw;
+				float detailMask = _DetailMask.Sample(sampler_DetailMask, i.uv).a;
+				albedo *= lerp(1, _DetailAlbedoMap.Sample(sampler_DetailAlbedoMap, detailUv).rgb * 4.59479380, detailMask);
+				#endif
+				float3 specular = metallic * (albedo - 0.04) + 0.04;
+				float3 diffuse = (-metallic * 0.96 + 0.96) * albedo;
+				if (_WireSpecular > 0.5)
+				{
+					specular = _SpecColor.rgb;
+					diffuse = albedo * (1 - max(max(specular.r, specular.g), specular.b));
+				}
 				float occlusion = _OcclusionMap.Sample(sampler_OcclusionMap, i.uv).g * _OcclusionStrength + (1.0 - _OcclusionStrength);
 
 				float3 n;
@@ -106,6 +172,13 @@ Shader "Hidden/WireTwoSided" {
 				float2 nxy = float2(nm.w * nm.x, nm.y) * 2 - 1;
 				nxy = nxy * _BumpScale;
 				float nz = sqrt(1 - min(dot(nxy, nxy), 1));
+				#ifdef _DETAIL_MULX2
+				float4 dm = _DetailNormalMap.Sample(sampler_DetailNormalMap, detailUv);
+				float2 dxy = (float2(dm.w * dm.x, dm.y) * 2 - 1) * _DetailNormalMapScale;
+				float3 blended = normalize(float3(nxy + dxy, nz * sqrt(1 - min(dot(dxy, dxy), 1))));
+				float3 tn = lerp(float3(nxy, nz), blended, detailMask);
+				nxy = tn.xy; nz = tn.z;
+				#endif
 				n = i.t2 * nz + (i.t0 * nxy.x + i.t1 * nxy.y);
 				#else
 				n = i.t2;
@@ -120,7 +193,7 @@ Shader "Hidden/WireTwoSided" {
 				#endif
 
 				outGBuffer0 = float4(diffuse, occlusion);
-				outGBuffer1 = float4(specular, _Glossiness);
+				outGBuffer1 = float4(specular, smoothness);
 				outGBuffer2 = float4(n * 0.5 + 0.5, 1);
 				outEmission = float4(emission, 1);
 			}
@@ -136,6 +209,8 @@ Shader "Hidden/WireTwoSided" {
 			#pragma vertex vert
 			#pragma fragment frag
 			#pragma multi_compile_shadowcaster
+			#pragma multi_compile_local _ _ALPHATEST_ON
+			#pragma multi_compile_local _ _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
 
 			struct appdata { float4 vertex : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; uint id : SV_InstanceID; };
 			struct v2f {
@@ -179,9 +254,11 @@ Shader "Hidden/WireTwoSided" {
 			{
 				// the mesh winding, as Unity culls it: a mirrored part draws it flipped
 				if (front == (_WireInst[i.piece].w2o[3].w < 0)) discard;
-				float a = _MainTex.Sample(sampler_MainTex, i.uv).a * _Color.a;
+				float a = WireAlpha(_MainTex.Sample(sampler_MainTex, i.uv).a);
 				WireFadeClip(i.piece, i.pos.xy);
+				#ifdef _ALPHATEST_ON
 				clip(a - _Cutoff);
+				#endif
 				return 0;
 			}
 			ENDCG

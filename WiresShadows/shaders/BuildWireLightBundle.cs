@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using UnityEditor;
 using UnityEngine;
 
@@ -7,9 +7,7 @@ public static class BuildWireLightBundle
     private static readonly string[] ShaderPaths =
     {
         "Assets/Shaders/WireToonDeferredShading.shader",
-        "Assets/Shaders/WireShadowDistance.shader",
         "Assets/Shaders/WireShadowCombine.shader",
-        "Assets/Shaders/WireShadowNativeDepthCopy.shader",
         "Assets/Shaders/WireAO/WireAOApply.shader",
         "Assets/Shaders/WireShadowFrontBack.shader",
         "Assets/Shaders/WireTiledLights.shader",
@@ -20,10 +18,14 @@ public static class BuildWireLightBundle
         "Assets/Shaders/WirePiece.shader",
         "Assets/Shaders/WireRock.shader",
         "Assets/Shaders/WireVegetation.shader",
+        "Assets/Shaders/WireCreature.shader",
         "Assets/Shaders/WireRug.shader",
         "Assets/Shaders/WireTwoSided.shader",
-        "Assets/Shaders/WireCreature.shader",
+        "Assets/Shaders/WireGrass.shader",
+        "Assets/Shaders/WireFlow.shader",
         "Assets/Shaders/WirePieceCull.compute",
+        "Assets/Shaders/WireSunProjection.shader",
+        "Assets/Shaders/WireRainMask.shader",
         "Assets/Shaders/WireOcclusion.compute",
         "Assets/Shaders/WireOcclusionMask.shader",
     };
@@ -31,7 +33,6 @@ public static class BuildWireLightBundle
     // (it's stripped when no material in the bundle uses it).
     private static readonly string[] Instanced =
     {
-        "Assets/Shaders/WireShadowDistance.shader",
         "Assets/Shaders/WireShadowFrontBack.shader",
     };
     private const string BundleName = "wirelightocclusion";
@@ -40,6 +41,9 @@ public static class BuildWireLightBundle
     [MenuItem("Wire/Build Light Occlusion bundle")]
     public static void Build()
     {
+        string validated = Path.Combine(OutDir, BundleName + ".validated");
+        if (File.Exists(validated)) File.Delete(validated);
+        Debug.Log("Wire: begin validated light bundle build");
         // Anything still marked for this bundle that the lists above no longer name (shaders and
         // their instancing materials the mod stopped using) is taken out of it.
         var keep = new System.Collections.Generic.HashSet<string>(ShaderPaths);
@@ -68,7 +72,20 @@ public static class BuildWireLightBundle
         }
         AssetDatabase.SaveAssets();
         Directory.CreateDirectory(OutDir);
-        BuildPipeline.BuildAssetBundles(OutDir, BuildAssetBundleOptions.ChunkBasedCompression | BuildAssetBundleOptions.ForceRebuildAssetBundle, BuildTarget.StandaloneWindows64);
+        var result = BuildPipeline.BuildAssetBundles(OutDir, BuildAssetBundleOptions.ChunkBasedCompression | BuildAssetBundleOptions.ForceRebuildAssetBundle, BuildTarget.StandaloneWindows64);
+        if (result == null) throw new System.InvalidOperationException("Wire bundle build failed.");
+        foreach (string path in ShaderPaths)
+        {
+            if (!path.EndsWith(".shader", System.StringComparison.Ordinal)) continue;
+            Shader shader = AssetDatabase.LoadAssetAtPath<Shader>(path);
+            if (shader == null) throw new System.InvalidOperationException("Missing shader " + path);
+            foreach (var message in ShaderUtil.GetShaderMessages(shader))
+                if (message.severity.ToString() == "Error")
+                    throw new System.InvalidOperationException(path + ": " + message.message);
+        }
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+        using (var stream = File.OpenRead(Path.Combine(OutDir, BundleName)))
+            File.WriteAllText(validated, System.BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", ""));
         Debug.Log("Wire: built " + Path.Combine(OutDir, BundleName));
     }
 }

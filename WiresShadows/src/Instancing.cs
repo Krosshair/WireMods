@@ -25,10 +25,10 @@ namespace WiresShadows
     // - Valheim's rain and snow mask camera and its reflection probe see the originals: they are
     //   switched back on for those renders only.
     // Left as they are: anything that moves or swaps parts we aren't told about, pieces with a
-    // property block (highlighted, snowy, Ashlands damage), two-sided shadow casters.
+    // property block that changes their look (highlighted, burning), two-sided shadow casters.
     internal static partial class Instancing
     {
-        internal static Shader PieceShader, RockShader, VegShader, CreatureShader, RugShader, TwoSidedShader;
+        internal static Shader PieceShader, RockShader, VegShader, CreatureShader, RugShader, TwoSidedShader, GrassShader, FlowShader;
         internal static ComputeShader CullCompute;
 
         private static bool Wanted =>
@@ -562,6 +562,7 @@ namespace WiresShadows
             if (s_pending.Count > 0) RegisterPending();
             RigidFrame(cam);
             if (s_swinging.Count > 0) DoorsFollow();
+            if (!s_paused) SortFrame(cam.transform.position);
             for (int i = 0; i < s_boundsDirty.Count; i++) SetBounds(s_boundsDirty[i]);
             s_boundsDirty.Clear();
 
@@ -886,6 +887,7 @@ namespace WiresShadows
             if (!s_active) return;
             SunShutdown();
             RigidDisable();
+            SortReset();
             if (FacesByReach) ShadowCache.BatchesGone();
             foreach (Owned o in new List<Owned>(s_byPiece.Values)) Release(o);
             s_byPiece.Clear(); s_byRenderer.Clear(); s_faceBy.Clear(); StillOff();
@@ -908,6 +910,8 @@ namespace WiresShadows
             s_instBuf = s_itemBuf = s_argsBuf = s_batchBuf = s_listBuf = s_lodBuf = s_visBuf = s_memberBuf = s_faceIdBuf = s_faceArgsBuf = s_faceListBuf = null;
             foreach (Material m in s_faceMats.Values) if (m != null) Object.Destroy(m);
             s_faceMats.Clear(); s_faceCount = 0; s_kFace = s_castPass = -1;
+            foreach (Material m in s_maskMats.Values) if (m != null) Object.Destroy(m);
+            s_maskMats.Clear(); s_maskGroups.Clear(); s_maskCb?.Release(); s_maskCb = null;
             s_faceJobsBuf?.Release(); s_faceCountsBuf?.Release(); s_faceTempBuf?.Release();
             s_faceJobsBuf = s_faceCountsBuf = s_faceTempBuf = null;
             s_faceTilesUploaded = s_faceTilesRecorded = false;
@@ -1362,9 +1366,12 @@ namespace WiresShadows
                 s = name == "Custom/Piece" ? (Plugin.BatchPieces.Value ? PieceShader : null)
                     : name == "Custom/StaticRock" ? (Plugin.BatchRocks.Value && RockShader != null && RockShader.isSupported && !m.IsKeywordEnabled("_FRESNEL_ON") ? RockShader : null)
                     : name == "Custom/Vegetation" ? (Plugin.BatchTrees.Value && VegShader != null && VegShader.isSupported && !m.IsKeywordEnabled("_USEMETALMAP_ON") ? VegShader : null)
+                    : name == "Custom/Grass" ? (Plugin.BatchTrees.Value && GrassShader != null && GrassShader.isSupported ? GrassShader : null)
+                    : name == "Custom/FlowOpaque" ? (Plugin.BatchPieces.Value && FlowShader != null && FlowShader.isSupported ? FlowShader : null)
                     : name == "Custom/Creature" ? (Plugin.BatchPieces.Value && CreatureShader != null && CreatureShader.isSupported && CreatureBatchable(m) ? CreatureShader : null)
                     : name == "Custom/Rug" ? (Plugin.BatchPieces.Value && RugShader != null && RugShader.isSupported ? RugShader : null)
                     : name == "Standard TwoSided" ? (Plugin.BatchPieces.Value && TwoSidedCutout(m) ? TwoSidedShader : null)
+                    : IsStandard(name) ? (Plugin.BatchPieces.Value && StandardBatchable(m) ? TwoSidedShader : null)
                     : null;
                 s_batchShader[m] = s;
             }
@@ -1389,6 +1396,22 @@ namespace WiresShadows
             if (TwoSidedShader == null || !TwoSidedShader.isSupported || !m.IsKeywordEnabled("_ALPHATEST_ON")) return false;
             foreach (string k in m.shaderKeywords)
                 if (k != "_ALPHATEST_ON" && k != "_NORMALMAP" && k != "_EMISSION") return false;
+            return true;
+        }
+
+        private const string StandardName = "Standard", SpecularName = "Standard (Specular setup)";
+        private static bool IsStandard(string shader) => shader == StandardName || shader == SpecularName;
+
+        // Unity's Standard shader (both setups), opaque or cutout, drawn by the same WireTwoSided with its back
+        // faces left out. Blended modes, parallax, specular maps, detail on the second UVs and switched-off
+        // highlights or reflections stay Valheim's. A bundle from before it has no one-sided switch.
+        private static bool StandardBatchable(Material m)
+        {
+            if (TwoSidedShader == null || !TwoSidedShader.isSupported || TwoSidedShader.FindPropertyIndex("_WireOneSided") < 0 || m.renderQueue >= 3000) return false;
+            bool specular = m.shader.name == SpecularName;
+            foreach (string k in m.shaderKeywords)
+                if (k == "_DETAIL_MULX2") { if (m.GetFloat("_UVSec") != 0f) return false; }
+                else if (k != "_ALPHATEST_ON" && k != "_NORMALMAP" && k != "_EMISSION" && (specular || k != "_METALLICGLOSSMAP") && k != "_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A") return false;
             return true;
         }
 
@@ -1446,13 +1469,19 @@ namespace WiresShadows
             ItemStandPrefab = "itemstand".GetStableHashCode(), ItemStandHPrefab = "itemstandh".GetStableHashCode(),
             TurretPrefab = "piece_turret".GetStableHashCode(), FulingTurretPrefab = "fuling_turret".GetStableHashCode(),
             ShieldPrefab = "piece_shieldgenerator".GetStableHashCode();
-        // Machines whose "New" housing is plain Custom/Piece with no script, body or animator in it (checked per
-        // prefab). Their lava, doors, water and logs sit outside that subtree and stay with Valheim's renderer.
-        private static readonly HashSet<int> HousingTypes = new HashSet<int>
+        // Machines with a still part and no script, body or animator in it (checked per prefab): the whole "New"
+        // housing, or the named child of it where the rest moves. Their lava, doors, water and logs sit outside
+        // it and stay with Valheim's renderer.
+        private static readonly Dictionary<int, string> HousingTypes = new Dictionary<int, string>
         {
-            SmelterPrefab, ItemStandPrefab, ItemStandHPrefab, TurretPrefab, FulingTurretPrefab,
-            "charcoal_kiln".GetStableHashCode(), "piece_FrostKiln".GetStableHashCode(),
-            "piece_bathtub".GetStableHashCode(), "piece_oven".GetStableHashCode(),
+            { SmelterPrefab, "" }, { ItemStandPrefab, "" }, { ItemStandHPrefab, "" },
+            { TurretPrefab, "Base" }, { FulingTurretPrefab, "Base" },
+            { "charcoal_kiln".GetStableHashCode(), "" }, { "piece_FrostKiln".GetStableHashCode(), "" },
+            { "piece_bathtub".GetStableHashCode(), "" }, { "piece_oven".GetStableHashCode(), "" },
+            { "ArmorStand".GetStableHashCode(), "" }, { "incinerator".GetStableHashCode(), "" },
+            { "blastfurnace".GetStableHashCode(), "low" }, { "eitrrefinery".GetStableHashCode(), "default_low" },
+            { "piece_artisanstation".GetStableHashCode(), "low" }, { "piece_Lavalantern".GetStableHashCode(), "low" },
+            { "piece_spinningwheel".GetStableHashCode(), "low" },
         };
 
         private static readonly List<Rigidbody> s_housingBodies = new List<Rigidbody>(8);
@@ -1466,12 +1495,12 @@ namespace WiresShadows
                     shield.m_disabledObject.transform.parent == p.transform)
                     root = shield.m_disabledObject.transform;
             }
-            else if (HousingTypes.Contains(type) &&
+            else if (HousingTypes.TryGetValue(type, out string part) &&
                      p.TryGetComponent<WearNTear>(out var wear) && wear.m_new != null &&
                      wear.m_new.activeInHierarchy && wear.m_new.transform.parent == p.transform)
             {
                 root = wear.m_new.transform;
-                if (type == TurretPrefab || type == FulingTurretPrefab) root = root.Find("Base");
+                if (part.Length != 0) root = root.Find(part);
             }
             if (root != null && p.TryGetComponent<ItemStand>(out var stand) && stand.m_attachOther != null &&
                 stand.m_attachOther.IsChildOf(root)) return null;
@@ -1518,7 +1547,10 @@ namespace WiresShadows
                 if (mesh == null) continue;
                 r.GetSharedMaterials(s_matList);
                 if (s_matList.Count == 0 || s_matList.Count > mesh.subMeshCount) continue;
-                if (fixedMachine && s_matList.Exists(m => m == null || m.shader.name != "Custom/Piece")) continue;
+                if (fixedMachine && s_matList.Exists(m => m == null || m.shader.name != "Custom/Piece" && m.shader.name != "Custom/FlowOpaque" && !IsStandard(m.shader.name))) continue;
+                // A mirrored part needs its culling flipped. Unity does that for its own draws, not for an
+                // indirect one, so it stays Valheim's (WireTwoSided sorts out its own back faces).
+                if (r.localToWorldMatrix.determinant < 0f && s_matList.Exists(m => BatchShader(m) != TwoSidedShader)) continue;
                 bool ok = r.shadowCastingMode != ShadowCastingMode.TwoSided;
                 foreach (Material m in s_matList)
                     if (BatchShader(m) == null) { ok = false; break; }
@@ -1537,9 +1569,9 @@ namespace WiresShadows
                 if (r.HasPropertyBlock())
                 {
                     r.GetPropertyBlock(s_block);
-                    if (!s_block.isEmpty)
+                    if (!s_block.isEmpty && (faceOnly || !Block.ChangesNothing(r)))
                     {
-                        if (faceOnly || !PieceShader.keywordSpace.FindKeyword("WIRE_UV_INSTANCE").isValid || !Block.OnlyUV(r) || !s_block.HasVector(UvId)) continue;
+                        if (faceOnly ||!PieceShader.keywordSpace.FindKeyword("WIRE_UV_INSTANCE").isValid || !Block.OnlyUV(r) || !s_block.HasVector(UvId)) continue;
                         foreach (Material m in s_matList) if (BatchShader(m) != PieceShader) { unsupported = true; break; }
                         if (unsupported) continue;
                         varied = true; uv = s_block.GetVector(UvId);
@@ -2514,8 +2546,53 @@ namespace WiresShadows
 
         // ---- Valheim's other renders of the pieces ----
         // The rain and snow mask (DepthCamera, once a second, 100 m around the player from above, a
-        // replacement shader) needs the originals: switched on for that render only, in its square.
+        // replacement shader). Building and rock batches are drawn into it after Valheim's render, from
+        // their shadow lists (every casting piece in LOD range). The rest need their originals: switched
+        // on for that render only, in its square.
+        internal static Shader RainMaskShader;
         private static readonly Stack<List<Renderer>> s_maskLoanPool=new Stack<List<Renderer>>();
+        private static readonly List<Group> s_maskGroups = new List<Group>();
+        private static readonly Dictionary<Material, Material> s_maskMats = new Dictionary<Material, Material>();
+        private static MaterialPropertyBlock s_maskProps;
+        private static CommandBuffer s_maskCb;
+
+        private static bool MaskFromBatches(Group g)
+        {
+            if (RainMaskShader == null || !RainMaskShader.isSupported || s_argsBuf == null || s_listBuf == null) return false;
+            if (g.Key.Dynamic || !g.Casts) return false;
+            Shader s = g.Rp.material != null ? g.Rp.material.shader : null;
+            return s != null && (s == PieceShader || s == RockShader);
+        }
+
+        private static void DrawMask(DepthCamera depth)
+        {
+            if (s_maskGroups.Count == 0 || depth.m_texture == null) return;
+            Camera mask = depth.GetComponent<Camera>();
+            if (s_maskCb == null) s_maskCb = new CommandBuffer { name = "Wire: batches in the rain mask" };
+            if (s_maskProps == null) s_maskProps = new MaterialPropertyBlock();
+            s_maskProps.SetBuffer(ListId, s_listBuf);
+            s_maskProps.SetBuffer(DrawArgsId, s_argsBuf);
+            s_maskCb.Clear();
+            s_maskCb.SetRenderTarget(depth.m_texture);
+            s_maskCb.SetViewProjectionMatrices(mask.worldToCameraMatrix, mask.projectionMatrix);
+            foreach (Group g in s_maskGroups)
+            {
+                Material mine = g.Rp.material;
+                if (!s_maskMats.TryGetValue(mine, out Material draw) || draw == null)
+                    s_maskMats[mine] = draw = new Material(RainMaskShader) { hideFlags = HideFlags.HideAndDontSave };
+                draw.CopyPropertiesFromMaterial(mine); // texture arrays can have grown since last time
+                draw.SetFloat("_WireNoClip", mine.shader == RockShader ? 1f : 0f);
+                for (int k = 0; k < g.Batches.Count; k++)
+                {
+                    int command = g.FirstShadow + k;
+                    s_maskProps.SetInt(CommandId, command);
+                    s_maskCb.DrawMeshInstancedIndirect(g.P.M, 0, draw, 0, s_argsBuf, command * 20, s_maskProps);
+                }
+            }
+            RenderTexture before = RenderTexture.active;
+            Graphics.ExecuteCommandBuffer(s_maskCb);
+            RenderTexture.active = before;
+        }
 
         [HarmonyPatch(typeof(DepthCamera), "RenderDepth")]
         private static class SkyMask
@@ -2530,10 +2607,19 @@ namespace WiresShadows
                 __state=s_maskLoanPool.Count==0?new List<Renderer>(256):s_maskLoanPool.Pop();
                 Vector3 c = Player.m_localPlayer ? Player.m_localPlayer.transform.position : main.transform.position;
                 float half = mask.orthographic ? mask.orthographicSize * Mathf.Max(1f, mask.aspect) + 1f : 1e6f;
+                s_maskGroups.Clear();
                 foreach (Group g in s_groupList)
                 {
                     Bounds box = g.Rp.worldBounds;
                     if (box.max.x < c.x - half || box.min.x > c.x + half || box.max.z < c.z - half || box.min.z > c.z + half) continue;
+                    // What Valheim's mask leaves out: other layers, anything but opaque shaders, shadow-only parts
+                    if (g.Key.Mat != null && !g.Key.Dynamic && ((mask.cullingMask & (1 << g.Key.Layer)) == 0 ||
+                        !g.Screen || g.Key.Mat.GetTag("RenderType", true, "") != "Opaque")) continue;
+                    if (g.Key.Mat != null && MaskFromBatches(g))
+                    {
+                        if (g.ShadowParts > 0) s_maskGroups.Add(g);
+                        continue;
+                    }
                     foreach (Batch b in g.Batches)
                         foreach (Inst i in b.Members)
                         {
@@ -2545,6 +2631,11 @@ namespace WiresShadows
                             r.forceRenderingOff=false;
                         }
                 }
+            }
+
+            private static void Postfix(DepthCamera __instance, List<Renderer> __state)
+            {
+                if (__state != null) DrawMask(__instance);
             }
 
             private static System.Exception Finalizer(List<Renderer> __state,System.Exception __exception)
@@ -2585,8 +2676,10 @@ namespace WiresShadows
             private static void Prefix(Piece __instance) => Gone(__instance);
         }
 
-        // Only a MaterialMan block containing exactly UVOffset may be represented by the UV variant.
-        // Highlight, snow, Ashlands damage and unknown blocks keep Valheim's renderer.
+        // MaterialMan blocks the batches can stand in for: UVOffset (the UV variant), and values that change
+        // nothing on a batched material. No program of Custom/Piece reads _SnowLevel (only the snow layer's
+        // shader does, and that one isn't batched), and _TakingAshlandsDamage only counts above 0.5; Valheim
+        // sets it back to 0 after a burn but leaves the block. Highlight and unknown blocks keep Valheim's renderer.
         [HarmonyPatch]
         private static class Block
         {
@@ -2595,33 +2688,57 @@ namespace WiresShadows
                 AccessTools.FieldRefAccess<List<Renderer>>(Container, "m_assignedRenderers");
 
             private static readonly System.Reflection.FieldInfo Properties = AccessTools.Field(Container, "m_shaderProperties");
-            private sealed class UVTag { }
-            private static readonly UVTag Tag = new UVTag();
-            private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Renderer, UVTag> UVOnly = new System.Runtime.CompilerServices.ConditionalWeakTable<Renderer, UVTag>();
-            private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Renderer, UVTag> FragmentZero =
-                new System.Runtime.CompilerServices.ConditionalWeakTable<Renderer, UVTag>();
-            internal static bool OnlyFragmentZero(Renderer r) => FragmentZero.TryGetValue(r, out _);
-            internal static bool OnlyUV(Renderer r) => UVOnly.TryGetValue(r, out _);
+            // What a renderer's block asks for. No entry: it never had one, same as Nothing.
+            private sealed class State { internal Kind Kind; internal Vector4 Uv; }
+            private enum Kind { Nothing, Uv, FragmentZero, Other }
+            private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Renderer, State> States =
+                new System.Runtime.CompilerServices.ConditionalWeakTable<Renderer, State>();
+            private static readonly int SnowId = Shader.PropertyToID("_SnowLevel"), AshId = Shader.PropertyToID("_TakingAshlandsDamage");
+            private static MaterialPropertyBlock s_peek;
+            internal static bool OnlyFragmentZero(Renderer r) => States.TryGetValue(r, out State s) && s.Kind == Kind.FragmentZero;
+            internal static bool OnlyUV(Renderer r) => States.TryGetValue(r, out State s) && s.Kind == Kind.Uv;
+            // A block that changes nothing on a batched material
+            internal static bool ChangesNothing(Renderer r) => States.TryGetValue(r, out State s) && s.Kind == Kind.Nothing;
             private static System.Reflection.MethodBase TargetMethod() => AccessTools.Method(Container, "UpdateBlock");
 
             private static void Postfix(object __instance)
             {
                 List<Renderer> list = Assigned(__instance);
                 if (list == null) return;
-                var properties = Properties.GetValue(__instance) as System.Collections.IDictionary;
-                bool only = properties != null && properties.Count == 1 && properties.Contains(UvId);
-                bool fragmentZero = properties != null && properties.Count == 2 && properties.Contains(ShaderProps._RippleDistance) && properties.Contains(ShaderProps._ValueNoise);
                 Renderer first = null;
+                foreach (Renderer r in list)
+                    if (r != null) { first = r; break; }
+                if (first == null) return;
+
+                // every renderer in the list was just given the same block
+                if (s_peek == null) s_peek = new MaterialPropertyBlock();
+                first.GetPropertyBlock(s_peek);
+                var properties = Properties.GetValue(__instance) as System.Collections.IDictionary;
+                Kind kind = Kind.Other;
+                Vector4 uv = default;
+                if (properties != null)
+                {
+                    int matter = properties.Count;
+                    if (properties.Contains(SnowId)) matter--;
+                    if (properties.Contains(AshId) && s_peek.GetFloat(AshId) <= .5f) matter--;
+                    if (matter == 0) kind = Kind.Nothing;
+                    else if (matter == 1 && properties.Contains(UvId)) { kind = Kind.Uv; uv = s_peek.GetVector(UvId); }
+                    else if (properties.Count == 2 && properties.Contains(ShaderProps._RippleDistance) && properties.Contains(ShaderProps._ValueNoise))
+                        kind = Kind.FragmentZero;
+                }
+
+                // Snow building up updates the block again and again: the piece is only looked at again
+                // when what it asks for changed. A part only taken for cached maps can't have a block.
+                bool changed = false;
                 foreach (Renderer r in list)
                 {
                     if (r == null) continue;
-                    UVOnly.Remove(r);
-                    if (only) UVOnly.Add(r, Tag);
-                    FragmentZero.Remove(r);
-                    if (fragmentZero) FragmentZero.Add(r, Tag);
-                    if (first == null) first = r;
+                    if (!States.TryGetValue(r, out State s)) States.Add(r, s = new State());
+                    if (s.Kind != kind || s.Uv != uv || kind == Kind.Other || kind == Kind.FragmentZero || s_faceBy.ContainsKey(r))
+                        changed = true;
+                    s.Kind = kind; s.Uv = uv;
                 }
-                if (s_active && first != null) Changed(first); // one piece per container
+                if (s_active && changed) Changed(first); // one piece per container
             }
         }
 

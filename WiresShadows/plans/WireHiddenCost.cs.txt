@@ -1,0 +1,156 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.Profiling;
+using UnityEngine.Rendering;
+
+// What do creatures and grass cost while a wall hides them completely? That is the most skipping them could save.
+// Real creature prefabs and Valheim's meadow grass (its patch size, amount and distance thinning), 3440x1440.
+public static class WireHiddenCost
+{
+    const string BundlePath = @"D:\SteamLibrary\steamapps\common\Valheim\valheim_Data\StreamingAssets\SoftRef\Bundles\c4210710";
+    const string OutDir = @"C:\Users\kajet\AppData\Local\Temp\WireLive\hidden_cost";
+    const int W = 3440, H = 1440;
+    static StringBuilder Log = new StringBuilder();
+    static IEnumerator Work;
+    static Camera Cam; static RenderTexture Rt; static Recorder Rec;
+    static void Say(string s) { Log.AppendLine(s); File.WriteAllText(OutDir + @"\result.txt", Log.ToString()); }
+
+    public static void Run() { Directory.CreateDirectory(OutDir); Work = Main(); EditorApplication.update += Step; EditorApplication.QueuePlayerLoopUpdate(); }
+    static void Step()
+    {
+        try { if (Work.MoveNext()) { EditorApplication.QueuePlayerLoopUpdate(); return; } }
+        catch (Exception e) { Say("EXCEPTION " + e); }
+        EditorApplication.update -= Step;
+        EditorApplication.Exit(0);
+    }
+
+    static List<(Matrix4x4[] m, int n)> Patches = new();
+    static Mesh GrassMesh; static Material GrassMat;
+    static List<GameObject> Creatures = new();
+    static int Tick;
+
+    static void Render(bool grass, bool creatures)
+    {
+        Tick++;
+        foreach (var c in Creatures)
+        {
+            c.SetActive(creatures);
+            // move a little, so they are posed again each frame as a living one is
+            if (creatures) foreach (Transform t in c.transform) t.localRotation *= Quaternion.Euler(0, Tick % 2 == 0 ? .5f : -.5f, 0);
+        }
+        if (grass) foreach (var p in Patches) Graphics.DrawMeshInstanced(GrassMesh, 0, GrassMat, p.m, p.n, null, ShadowCastingMode.Off, true, 0, Cam);
+        Cam.Render();
+    }
+
+    static Color32[] Picture(bool grass, bool creatures, string save)
+    {
+        Render(grass, creatures);
+        var small = new RenderTexture(W / 4, H / 4, 0, RenderTextureFormat.ARGB32);
+        Graphics.Blit(Rt, small); RenderTexture.active = small;
+        var t = new Texture2D(W / 4, H / 4, TextureFormat.RGBA32, false); t.ReadPixels(new Rect(0, 0, W / 4, H / 4), 0, 0); t.Apply();
+        RenderTexture.active = null; small.Release();
+        if (save != null) File.WriteAllBytes(OutDir + "\\" + save + ".png", t.EncodeToPNG());
+        return t.GetPixels32();
+    }
+
+    static double Median(List<double> v) { var s = v.OrderBy(x => x).ToList(); return s[s.Count / 2]; }
+
+    static IEnumerator Main()
+    {
+        Say($"{SystemInfo.graphicsDeviceName}, {W}x{H}");
+        var bundle = AssetBundle.GetAllLoadedAssetBundles().FirstOrDefault(b => b.name.Contains("c4210710")) ?? AssetBundle.LoadFromFile(BundlePath);
+        var paths = new Dictionary<string, string>();
+        foreach (var n in bundle.GetAllAssetNames()) if (n.EndsWith(".prefab")) paths[Path.GetFileNameWithoutExtension(n).ToLowerInvariant()] = n;
+
+        GraphicsSettings.SetShaderMode(BuiltinShaderType.DeferredShading, BuiltinShaderMode.UseBuiltin);
+        RenderSettings.ambientMode = AmbientMode.Flat; RenderSettings.ambientLight = new Color(.4f, .4f, .4f); RenderSettings.fog = false; RenderSettings.skybox = null;
+        QualitySettings.shadows = UnityEngine.ShadowQuality.Disable;
+        QualitySettings.skinWeights = SkinWeights.FourBones;
+        var sun = new GameObject("sun").AddComponent<Light>(); sun.type = LightType.Directional; sun.intensity = 1.2f; sun.transform.rotation = Quaternion.Euler(45, 30, 0);
+        Cam = new GameObject("cam").AddComponent<Camera>();
+        Cam.renderingPath = RenderingPath.DeferredShading; Cam.allowHDR = true; Cam.allowMSAA = false; Cam.enabled = false;
+        Cam.clearFlags = CameraClearFlags.SolidColor; Cam.backgroundColor = Color.black; Cam.fieldOfView = 65; Cam.nearClipPlane = .1f; Cam.farClipPlane = 1000;
+        Rt = new RenderTexture(W, H, 24, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear); Cam.targetTexture = Rt;
+        var sampler = CustomSampler.Create("WireHidden", true); Rec = sampler.GetRecorder(); Rec.enabled = true;
+        var b0 = new CommandBuffer(); b0.BeginSample(sampler); Cam.AddCommandBuffer(CameraEvent.BeforeGBuffer, b0);
+        var b1 = new CommandBuffer(); b1.EndSample(sampler); Cam.AddCommandBuffer(CameraEvent.AfterEverything, b1);
+        Shader.SetGlobalTexture("_NoiseTex", Texture2D.grayTexture);
+        Shader.SetGlobalVector("_GlobalWind1", new Vector4(.6f, 0, .8f, .3f)); Shader.SetGlobalVector("_GlobalWind2", new Vector4(-.3f, .1f, .95f, .2f)); Shader.SetGlobalFloat("_GlobalWindAlpha", .35f);
+        Shader.SetGlobalVector("_PlayerPosition", Vector3.one * 999999); Shader.SetGlobalVector("_PlayerOldPosition", Vector3.one * 999999);
+
+        var wall = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        wall.transform.position = new Vector3(0, 0, 3); wall.transform.localScale = new Vector3(20, 10, .1f);
+        yield return null;
+
+        // grass: 10 m patches out to 45 m, 200 x 1.5 tufts each, thinned from 15 m to nothing at 40 m (ClutterSystem)
+        bundle.LoadAsset<GameObject>(paths["instanced_meadows_grass"]);
+        GrassMat = Resources.FindObjectsOfTypeAll<Material>().First(m => m.name == "grasscross_meadows");
+        GrassMat.enableInstancing = true;
+        GrassMesh = AssetDatabase.LoadAssetAtPath<Mesh>("Assets/HiddenGrass/grass.asset");
+        var rnd = new System.Random(1);
+        float R() => (float)rnd.NextDouble();
+        Cam.transform.position = Vector3.zero;
+        var planes = GeometryUtility.CalculateFrustumPlanes(Cam);
+        int tufts = 0;
+        for (int x = -4; x <= 4; x++)
+            for (int z = -4; z <= 4; z++)
+            {
+                var centre = new Vector3(x * 10, -1.7f, z * 10);
+                float d = new Vector2(centre.x, centre.z).magnitude;
+                if (d > 45 || centre.z < 10 || !GeometryUtility.TestPlanesAABB(planes, new Bounds(centre, new Vector3(10, 3, 10)))) continue;
+                int n = (int)((1 - Mathf.Clamp01((d - 15) / 25)) * 300);
+                if (n == 0) continue;
+                var m = new Matrix4x4[n];
+                for (int i = 0; i < n; i++) m[i] = Matrix4x4.TRS(centre + new Vector3(R() * 10 - 5, 0, R() * 10 - 5), Quaternion.Euler(0, R() * 360, 0), Vector3.one * (1 + R() * 1.3f));
+                Patches.Add((m, n)); tufts += n;
+            }
+
+        // as many creatures as his busiest base holds (25), the kinds found there
+        var kinds = new[] { "deer", "neck", "hen", "greyling", "greydwarf", "boar" };
+        for (int i = 0; i < 25; i++)
+        {
+            var pf = bundle.LoadAsset<GameObject>(paths[kinds[i % kinds.Length]]);
+            float z = 8 + R() * 22;
+            var c = UnityEngine.Object.Instantiate(pf, new Vector3((R() * 2 - 1) * z, -1.7f, z), Quaternion.Euler(0, R() * 360, 0));
+            foreach (var r in c.GetComponentsInChildren<Renderer>(true)) { r.shadowCastingMode = ShadowCastingMode.Off; if (r is ParticleSystemRenderer) r.enabled = false; }
+            Creatures.Add(c);
+        }
+        yield return null;
+        int skinned = Creatures.Sum(c => c.GetComponentsInChildren<SkinnedMeshRenderer>().Length);
+        Say($"grass: {tufts} tufts in {Patches.Count} patches in view; creatures: {Creatures.Count} ({skinned} skinned renderers)");
+
+        // seen without the wall (to check they draw), and unchanged by them with it
+        wall.SetActive(false);
+        Picture(true, true, "no_wall"); yield return null; Picture(true, true, "no_wall");
+        wall.SetActive(true);
+        var plain = Picture(false, false, null); yield return null;
+        var full = Picture(true, true, "wall");
+        int differ = 0; for (int i = 0; i < plain.Length; i++) if (Math.Abs(plain[i].r - full[i].r) + Math.Abs(plain[i].g - full[i].g) + Math.Abs(plain[i].b - full[i].b) > 12) differ++;
+        Say($"with the wall, pixels changed by the hidden things: {100.0 * differ / plain.Length:F2}%");
+
+        var modes = new[] { ("nothing behind the wall", false, false), ("hidden grass", true, false), ("hidden creatures", false, true) };
+        var gpu = modes.Select(_ => new List<double>()).ToArray();
+        var cpu = modes.Select(_ => new List<double>()).ToArray();
+        var watch = new Stopwatch();
+        for (int rep = 0; rep < 8; rep++)
+            for (int k = 0; k < modes.Length; k++)
+                for (int i = 0; i < 40; i++)
+                {
+                    watch.Restart();
+                    Render(modes[k].Item2, modes[k].Item3);
+                    double ms = watch.Elapsed.TotalMilliseconds;
+                    yield return null;
+                    if (i >= 10) { gpu[k].Add(Rec.gpuElapsedNanoseconds / 1e6); cpu[k].Add(ms); }
+                }
+        for (int k = 0; k < modes.Length; k++)
+            Say($"{modes[k].Item1}: graphics card {Median(gpu[k]):F3} ms (+{Median(gpu[k]) - Median(gpu[0]):F3}), processor {Median(cpu[k]):F3} ms (+{Median(cpu[k]) - Median(cpu[0]):F3})");
+        Say("done");
+    }
+}

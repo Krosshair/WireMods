@@ -26,6 +26,22 @@ namespace WiresShadows
         private static bool _view;
         private static Vector3 _observer;
         private static float _distanceSq;
+        private static readonly Vector3[] Normal = new Vector3[6];
+        private static readonly float[] Offset = new float[6];
+        private static readonly float[] Reach = new float[6];
+
+        // The same answer as GeometryUtility.TestPlanesAABB, without calling into the engine
+        // for every light.
+        private static bool InView(Vector3 c, float half)
+        {
+            for (int i = 0; i < 6; i++)
+            {
+                Vector3 n = Normal[i];
+                if (n.x * c.x + n.y * c.y + n.z * c.z + Offset[i] + Reach[i] * half < 0f)
+                    return false;
+            }
+            return true;
+        }
 
         [HarmonyPrefix, HarmonyPriority(Priority.High)]
         private static bool SkipInvisibleOrDistantFlicker(LightFlicker __instance)
@@ -63,6 +79,14 @@ namespace WiresShadows
                     float distance = Mathf.Max(0f, Plugin.FlickerDistance.Value);
                     _distanceSq = distance * distance;
                     GeometryUtility.CalculateFrustumPlanes(view, ViewPlanes);
+                    for (int i = 0; i < 6; i++)
+                    {
+                        Vector3 n = ViewPlanes[i].normal;
+                        Normal[i] = n;
+                        Offset[i] = ViewPlanes[i].distance;
+                        // how far a cube of half-size 1 reaches towards this plane
+                        Reach[i] = Mathf.Abs(n.x) + Mathf.Abs(n.y) + Mathf.Abs(n.z);
+                    }
                 }
             }
             if (!_view) return true;
@@ -74,10 +98,7 @@ namespace WiresShadows
             {
                 // Same complete-light bounds that Wire's Shadows already
                 // uses to reject offscreen moving shadow maps.
-                float radius = Mathf.Max(0.01f, source.range);
-                bool visible = GeometryUtility.TestPlanesAABB(ViewPlanes,
-                    new Bounds(sourcePosition, Vector3.one * (radius * 2f)));
-                if (visible) return true;
+                if (InView(sourcePosition, Mathf.Max(0.01f, source.range))) return true;
             }
 
             // No visual freeze at an arbitrary part of the sine cycle.

@@ -1,0 +1,16 @@
+# keep the graph on the live mod: skip backups, old copies, builds, screenshots
+backup/
+_removed/
+src_old_20261103/
+build/
+stage/
+stage_next/
+release/
+dev/
+images/
+_assets/
+package/
+*.zip
+*.dll
+*.png
+*.jpg

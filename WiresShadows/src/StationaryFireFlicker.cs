@@ -3,15 +3,16 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
+using UnityEngine;
 
 namespace WiresShadows
 {
-    // A one-time IL replacement in vanilla's existing LightFlicker update:
-    // replace ONLY its positional m_movement multiplier with constant zero.
+    // Flames flicker in brightness but stay put, so their shadows don't wobble.
+    // Vanilla's update sets the brightness first and only then works out and writes the
+    // position: it returns right after the brightness, so the movement costs nothing.
     // Vanilla's intensity, fade, TTL and accessibility logic are unchanged.
     // Covers all LightFlicker instances, including character-held torches
     // whose genuine spatial shadows are handled by the game, not this mod.
-    // No new Update/LateUpdate callback and no additional per-frame patch.
     [HarmonyPatch(typeof(LightFlicker), nameof(LightFlicker.CustomUpdate))]
     internal static class StationaryFireFlicker
     {
@@ -19,34 +20,22 @@ namespace WiresShadows
         private static IEnumerable<CodeInstruction> RemovePositionalFlicker(
             IEnumerable<CodeInstruction> instructions)
         {
-            FieldInfo movement = AccessTools.Field(typeof(LightFlicker), "m_movement");
-            if (movement == null)
-                throw new InvalidOperationException("LightFlicker.m_movement was not found.");
+            MethodInfo brightness = AccessTools.PropertySetter(typeof(Light), nameof(Light.intensity));
 
-            int replaced = 0;
+            int found = 0;
             foreach (CodeInstruction instruction in instructions)
             {
-                if (instruction.opcode == OpCodes.Ldfld &&
-                    Equals(instruction.operand, movement))
+                yield return instruction;
+                if (instruction.Calls(brightness))
                 {
-                    // Previous IL pushes 'this' then loads m_movement.
-                    // Consume 'this', push zero instead of the field value.
-                    // The following Vector3 multiplication is unchanged.
-                    instruction.opcode = OpCodes.Pop;
-                    instruction.operand = null;
-                    yield return instruction;
-                    yield return new CodeInstruction(OpCodes.Ldc_R4, 0f);
-                    replaced++;
-                }
-                else
-                {
-                    yield return instruction;
+                    yield return new CodeInstruction(OpCodes.Ret);
+                    found++;
                 }
             }
-            if (replaced != 1)
+            if (found != 1)
                 throw new InvalidOperationException(
                     "Unexpected LightFlicker.CustomUpdate IL: expected one " +
-                    "m_movement load, found " + replaced + ".");
+                    "brightness write, found " + found + ".");
         }
     }
 }

@@ -5,7 +5,7 @@
     <ValheimManaged Condition="'$(ValheimManaged)' == ''">D:\SteamLibrary\steamapps\common\Valheim\valheim_Data\Managed</ValheimManaged>
 
     <TargetFramework>net472</TargetFramework>
-    <Version>0.8.0</Version>
+    <Version>0.8.3</Version>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <AssemblyName>WiresShadows</AssemblyName>

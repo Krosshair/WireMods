@@ -12,7 +12,15 @@ namespace WiresShadows
             SunCaptureId=Shader.PropertyToID("_WireSunCapture"),SunArgsId=Shader.PropertyToID("_WireSunArgs"),
             SunListId=Shader.PropertyToID("_WireSunList"),SunTempId=Shader.PropertyToID("_WireSunTemp"),
             SunCountsId=Shader.PropertyToID("_WireSunCounts"),SunBatchCountId=Shader.PropertyToID("_WireSunBatchCount");
-        private static int s_kSunInit=-1,s_kSunRestore=-1,s_kSunTiles=-1,s_kSunPack=-1;
+        private static int s_kSunInit=-1,s_kSunRestore=-1,s_kSunTiles=-1,s_kSunPack=-1,s_kSunDepth=-1,s_kSunSeen=-1;
+        // where on each cascade's map something on screen looks (SunSeen in the cull shader)
+        private static readonly int SunDepthId=Shader.PropertyToID("_WireSunDepth"),
+            SunDepthTilesId=Shader.PropertyToID("_WireSunDepthTiles"),SunSeenId=Shader.PropertyToID("_WireSunSeen"),
+            SunInvVPId=Shader.PropertyToID("_WireSunInvVP"),SunScreenId=Shader.PropertyToID("_WireSunScreen");
+        private static readonly GraphicsBuffer[] s_sunSeen=new GraphicsBuffer[4];
+        private static readonly uint[] SunSeenZero=new uint[513];
+        private static readonly int[] s_sunScreen=new int[4];
+        private static GraphicsBuffer s_sunDepthTiles;
         private static GraphicsBuffer s_sunArgs,s_sunList,s_sunTemp,s_sunCounts;
         private static readonly GraphicsBuffer[] s_sunCapture=new GraphicsBuffer[4];
         private static readonly CommandBuffer[] s_sunBefore=new CommandBuffer[4];
@@ -99,10 +107,11 @@ namespace WiresShadows
             s_sunArgs?.Release();s_sunList?.Release();s_sunTemp?.Release();s_sunCounts?.Release();
             s_sunArgs=s_sunList=s_sunTemp=s_sunCounts=null;
             s_sunTilesBuf?.Release();s_sunTilesBuf=null;s_sunCount=s_sunMultiCount=0;s_sunTilesDirty=true;
-            for(int i=0;i<4;i++){s_sunCapture[i]?.Release();s_sunCapture[i]=null;}
+            for(int i=0;i<4;i++){s_sunCapture[i]?.Release();s_sunCapture[i]=null;s_sunSeen[i]?.Release();s_sunSeen[i]=null;}
+            s_sunDepthTiles?.Release();s_sunDepthTiles=null;
             if(s_sunMaterial!=null)Object.Destroy(s_sunMaterial);
             s_sunMaterial=null;s_sunFade=s_sunNoFade=null;
-            s_kSunInit=s_kSunRestore=s_kSunTiles=s_kSunPack=-1;
+            s_kSunInit=s_kSunRestore=s_kSunTiles=s_kSunPack=s_kSunDepth=s_kSunSeen=-1;
             s_sunFailed=false;
         }
         private static void SunBind(CommandBuffer cb,int kernel,int count)
@@ -148,8 +157,25 @@ namespace WiresShadows
             cb.DrawProcedural(Matrix4x4.identity,s_sunMaterial,0,MeshTopology.Triangles,3,1);
             cb.ClearRandomWriteTargets();
 
-            int k=s_kSunTiles;
+            // The screen is drawn by now: its depth once, then what it looks at on this cascade.
+            int k;
+            if(pass==0)
+            {
+                k=s_kSunDepth;
+                cb.SetComputeTextureParam(CullCompute,k,SunDepthId,BuiltinRenderTextureType.ResolvedDepth);
+                cb.SetComputeBufferParam(CullCompute,k,SunDepthTilesId,s_sunDepthTiles);
+                cb.DispatchCompute(CullCompute,k,s_sunScreen[2],s_sunScreen[3],1);
+            }
+            k=s_kSunSeen;
+            cb.SetBufferData(s_sunSeen[pass],SunSeenZero,0,0,SunSeenZero.Length);
+            cb.SetComputeBufferParam(CullCompute,k,SunDepthTilesId,s_sunDepthTiles);
+            cb.SetComputeBufferParam(CullCompute,k,SunCaptureId,s_sunCapture[pass]);
+            cb.SetComputeBufferParam(CullCompute,k,SunSeenId,s_sunSeen[pass]);
+            cb.DispatchCompute(CullCompute,k,(s_sunScreen[2]*s_sunScreen[3]+63)/64,1,1);
+
+            k=s_kSunTiles;
             SunBind(cb,k,s_sunCount);
+            cb.SetComputeBufferParam(CullCompute,k,SunSeenId,s_sunSeen[pass]);
             cb.SetComputeBufferParam(CullCompute,k,ItemsId,s_itemBuf);
             cb.SetComputeBufferParam(CullCompute,k,ArgsInId,s_argsBuf);
             cb.SetComputeBufferParam(CullCompute,k,SunSourceId,s_listBuf);
@@ -198,6 +224,8 @@ namespace WiresShadows
             // Unity's widest sun filter (PCF 7x7) reads 4 texels each way, 4*sqrt(2) diagonally;
             // the casters' normal bias moves them by up to its setting times that
             cs.SetFloat(SunMarginId,5.657f*(1f+light.shadowNormalBias));
+            cs.SetMatrix(SunInvVPId,(GL.GetGPUProjectionMatrix(cam.projectionMatrix,false)*cam.worldToCameraMatrix).inverse);
+            cs.SetInts(SunScreenId,s_sunScreen);
         }
 
         private static bool SunPrepare(bool culled,Camera cam)
@@ -216,6 +244,8 @@ namespace WiresShadows
             try
             {
                 SunBuildTiles();
+                s_sunScreen[0]=cam.pixelWidth;s_sunScreen[1]=cam.pixelHeight;
+                s_sunScreen[2]=(cam.pixelWidth+15)/16;s_sunScreen[3]=(cam.pixelHeight+15)/16;
                 SunView(cam,light);
                 if(s_sunCount==0){if(s_sunRestore!=null)SunDetach();return false;}
                 bool newArgs=s_sunArgs==null || s_sunArgs.count!=s_argsBuf.count;
@@ -223,8 +253,11 @@ namespace WiresShadows
                 bool newCounts=s_sunCounts==null || s_sunCounts.count<s_sunCount;
                 int tempCount=s_sunMultiCount==0?1:Mathf.NextPowerOfTwo(Mathf.Max(s_shownListSize,1024));
                 bool newTemp=s_sunTemp==null || s_sunTemp.count<tempCount;
-                if(newArgs||newList||newCounts||newTemp||light!=s_sunLight||s_sunMarked!=GpuBench.Active)
+                int depthCount=s_sunScreen[2]*s_sunScreen[3]*2;
+                bool newDepth=s_sunDepthTiles==null || s_sunDepthTiles.count!=depthCount;
+                if(newArgs||newList||newCounts||newTemp||newDepth||light!=s_sunLight||s_sunMarked!=GpuBench.Active)
                     SunDetach();
+                if(newDepth){s_sunDepthTiles?.Release();s_sunDepthTiles=new GraphicsBuffer(GraphicsBuffer.Target.Structured,depthCount,4);}
                 if(newArgs){s_sunArgs?.Release();s_sunArgs=new GraphicsBuffer(GraphicsBuffer.Target.IndirectArguments,s_argsBuf.count,4);}
                 if(newList)
                 {
@@ -243,6 +276,8 @@ namespace WiresShadows
                         s_kSunRestore=CullCompute.FindKernel("SunRestore");
                         s_kSunTiles=CullCompute.FindKernel("SunTiles");
                         s_kSunPack=CullCompute.FindKernel("SunPack");
+                        s_kSunDepth=CullCompute.FindKernel("SunDepthTiles");
+                        s_kSunSeen=CullCompute.FindKernel("SunSeen");
                     }
                     if(s_sunMaterial==null)s_sunMaterial=new Material(SunProjectionShader){hideFlags=HideFlags.HideAndDontSave};
                     s_sunLight=light;s_sunMarked=GpuBench.Active;
@@ -259,6 +294,7 @@ namespace WiresShadows
                             s_sunCapture[i]=new GraphicsBuffer(GraphicsBuffer.Target.Structured,19,4);
                             s_sunCapture[i].SetData(SunZero);
                         }
+                        if(s_sunSeen[i]==null)s_sunSeen[i]=new GraphicsBuffer(GraphicsBuffer.Target.Structured,SunSeenZero.Length,4);
                         var cb=s_sunBefore[i]=new CommandBuffer{name="Wire sun: exact cascade selection "+i};
                         SunRecordBefore(cb,i);
                         light.AddCommandBuffer(LightEvent.BeforeShadowMapPass,cb,SunPasses[i]);

@@ -40,6 +40,10 @@
             {
                 // clip units across one texel of this map
                 float2 texel=float2(abs(ddx(i.clip.x)),abs(ddy(i.clip.y)));
+                // Every pixel offers its size (the largest is kept): written by the one pixel
+                // below only, the compiler moved the derivative after the test and it came out 0.
+                InterlockedMax(_WireSunCapture[17],asuint(texel.x));
+                InterlockedMax(_WireSunCapture[18],asuint(texel.y));
                 uint old;
                 InterlockedCompareExchange(_WireSunCapture[0],0,1,old);
                 if(old!=0)return;
@@ -48,7 +52,6 @@
                 _WireSunCapture[5]=b.x;_WireSunCapture[6]=b.y;_WireSunCapture[7]=b.z;_WireSunCapture[8]=b.w;
                 _WireSunCapture[9]=c.x;_WireSunCapture[10]=c.y;_WireSunCapture[11]=c.z;_WireSunCapture[12]=c.w;
                 _WireSunCapture[13]=d.x;_WireSunCapture[14]=d.y;_WireSunCapture[15]=d.z;_WireSunCapture[16]=d.w;
-                _WireSunCapture[17]=asuint(texel.x);_WireSunCapture[18]=asuint(texel.y);
             }
             ENDCG
         }
