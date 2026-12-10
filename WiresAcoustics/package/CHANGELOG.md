@@ -1,3 +1,7 @@
+## 0.10.3
+
+* Performance: Native SIMD acoustic processing now also works on compatible Windows x64 systems where the direct Unity/FMOD callback hook is unavailable, substantially reducing CPU usage compared with the previous managed DSP fallback.
+
 ## 0.10.2
 
 * Fixed: Excessive native audio processing overhead introduced in 0.10.1, particularly when many sounds are active or fading out.

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net472</TargetFramework>
-    <Version>0.10.2</Version>
+    <Version>0.10.3</Version>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <AssemblyName>WiresAcoustics</AssemblyName>
@@ -32,6 +32,7 @@
     <Reference Include="Unity.Burst"><HintPath>D:\SteamLibrary\steamapps\common\Valheim\valheim_Data\Managed\Unity.Burst.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
   <ItemGroup>
+    <Compile Remove="ProfilerCounter.cs" />
     <EmbeddedResource Include="ku100.bin" LogicalName="ku100.bin" />
     <PackResource Include="hdr_envelopes.bin;WireNativeBinding.dll" />
     <PackResource Include="wireacoustics.bundle" Condition="Exists('wireacoustics.bundle')" />

@@ -1,0 +1,956 @@
+{
+  "src/AcousticMath.cs": {
+    "mtime": 1795345310.9615786,
+    "seen": 1796844388.322205,
+    "ast_hash": "2140160e85334f8a2ddc779af427a03a",
+    "semantic_hash": "2140160e85334f8a2ddc779af427a03a"
+  },
+  "src/AcousticTrace.cs": {
+    "mtime": 1795712655.9443958,
+    "seen": 1796844388.3222096,
+    "ast_hash": "6e5106c79edcd984f8804a0d3b672b19",
+    "semantic_hash": "6e5106c79edcd984f8804a0d3b672b19"
+  },
+  "src/Ambience.cs": {
+    "mtime": 1796294673.0274608,
+    "seen": 1796844388.3222115,
+    "ast_hash": "843d3c02b24b6a65c2ba57368ec26503",
+    "semantic_hash": "843d3c02b24b6a65c2ba57368ec26503"
+  },
+  "src/AnalyticOcclusion.cs": {
+    "mtime": 1796755489.0484507,
+    "seen": 1796844388.3222127,
+    "ast_hash": "d31943640a1e28f2d08c2c039fc6ac37",
+    "semantic_hash": "d31943640a1e28f2d08c2c039fc6ac37"
+  },
+  "src/AnalyticWorker.cs": {
+    "mtime": 1796755489.043911,
+    "seen": 1796844388.3222134,
+    "ast_hash": "8dcbf8aca569b4ae2f78d8eba8c2d38f",
+    "semantic_hash": "8dcbf8aca569b4ae2f78d8eba8c2d38f"
+  },
+  "src/Animated.cs": {
+    "mtime": 1796737664.7586486,
+    "seen": 1796844388.322214,
+    "ast_hash": "7549a6d6b8c78427488e1cdc1fa46329",
+    "semantic_hash": "7549a6d6b8c78427488e1cdc1fa46329"
+  },
+  "src/Area.cs": {
+    "mtime": 1796765441.0197551,
+    "seen": 1796844388.3222148,
+    "ast_hash": "14796eb7d99c38b38b13ba1957439bba",
+    "semantic_hash": "14796eb7d99c38b38b13ba1957439bba"
+  },
+  "src/AudioMeterHistory.cs": {
+    "mtime": 1795345507.421149,
+    "seen": 1796844388.3222158,
+    "ast_hash": "0c319dd5434122a7f2eb6c2d2c60d516",
+    "semantic_hash": "0c319dd5434122a7f2eb6c2d2c60d516"
+  },
+  "src/AudioProvenance.cs": {
+    "mtime": 1794512616.1762512,
+    "seen": 1796844388.3222163,
+    "ast_hash": "20622852a76a4e459c7ba585629e5d48",
+    "semantic_hash": "20622852a76a4e459c7ba585629e5d48"
+  },
+  "src/Batch.cs": {
+    "mtime": 1796810779.4820254,
+    "seen": 1796844388.322217,
+    "ast_hash": "cdb3174116897d98082f54bca2b5cd94",
+    "semantic_hash": "cdb3174116897d98082f54bca2b5cd94"
+  },
+  "src/Budget.cs": {
+    "mtime": 1796549086.0595627,
+    "seen": 1796844388.3222175,
+    "ast_hash": "6c0674a04a69edfd79866635ff83caaa",
+    "semantic_hash": "6c0674a04a69edfd79866635ff83caaa"
+  },
+  "src/ContinuousEdges.cs": {
+    "mtime": 1796498380.588464,
+    "seen": 1796844388.3222182,
+    "ast_hash": "cfbbee56d13ee7ca080bd02ad08b2034",
+    "semantic_hash": "cfbbee56d13ee7ca080bd02ad08b2034"
+  },
+  "src/Corners.cs": {
+    "mtime": 1796808079.3406124,
+    "seen": 1796844388.322219,
+    "ast_hash": "0e10f269c2b323a99fbf940efce251a8",
+    "semantic_hash": "0e10f269c2b323a99fbf940efce251a8"
+  },
+  "src/Cost.cs": {
+    "mtime": 1796762856.7884228,
+    "seen": 1796844388.3222196,
+    "ast_hash": "2ac7811da8f1687a6826e84072dac890",
+    "semantic_hash": "2ac7811da8f1687a6826e84072dac890"
+  },
+  "src/Diagnostics.cs": {
+    "mtime": 1794131620.8090189,
+    "seen": 1796844388.3222203,
+    "ast_hash": "f8b019141786f307b01992ae14f0318f",
+    "semantic_hash": "f8b019141786f307b01992ae14f0318f"
+  },
+  "src/Diffraction.cs": {
+    "mtime": 1796810779.474903,
+    "seen": 1796844388.3222208,
+    "ast_hash": "1bad07048f0847d008a1a97d966db8f5",
+    "semantic_hash": "1bad07048f0847d008a1a97d966db8f5"
+  },
+  "src/Directions.cs": {
+    "mtime": 1796808317.2993033,
+    "seen": 1796844388.3222215,
+    "ast_hash": "1581388fc213cd034e45111784d61e92",
+    "semantic_hash": "1581388fc213cd034e45111784d61e92"
+  },
+  "src/Doppler.cs": {
+    "mtime": 1796810779.444732,
+    "seen": 1796844388.322222,
+    "ast_hash": "12158313eb6eeae8935b5d3fedc9f4e1",
+    "semantic_hash": "12158313eb6eeae8935b5d3fedc9f4e1"
+  },
+  "src/Ears.cs": {
+    "mtime": 1796549086.0374997,
+    "seen": 1796844388.3222227,
+    "ast_hash": "52925f1af6f6105379cf18b5097941f2",
+    "semantic_hash": "52925f1af6f6105379cf18b5097941f2"
+  },
+  "src/EmitterPool.cs": {
+    "mtime": 1796764452.4017131,
+    "seen": 1796844388.3222234,
+    "ast_hash": "a5d7936355dbf4dc75082b15e9d10cac",
+    "semantic_hash": "a5d7936355dbf4dc75082b15e9d10cac"
+  },
+  "src/EnvironmentalField.cs": {
+    "mtime": 1795458655.428692,
+    "seen": 1796844388.322224,
+    "ast_hash": "e3af0db4c7a4f86b5f95c12231f557f4",
+    "semantic_hash": "e3af0db4c7a4f86b5f95c12231f557f4"
+  },
+  "src/Equip.cs": {
+    "mtime": 1796314436.7354503,
+    "seen": 1796844388.3222246,
+    "ast_hash": "42a83174ac980585f8339bf3b9583a01",
+    "semantic_hash": "42a83174ac980585f8339bf3b9583a01"
+  },
+  "src/Filter.cs": {
+    "mtime": 1796808317.278274,
+    "seen": 1796844388.3222253,
+    "ast_hash": "a4ccf0c7eeb27f821bba320b709bbaab",
+    "semantic_hash": "a4ccf0c7eeb27f821bba320b709bbaab"
+  },
+  "src/Follow.cs": {
+    "mtime": 1796501342.9987187,
+    "seen": 1796844388.3222263,
+    "ast_hash": "87801cbc12ab7e1c3a9dd4a6f5b84bae",
+    "semantic_hash": "87801cbc12ab7e1c3a9dd4a6f5b84bae"
+  },
+  "src/FrameProbe.cs": {
+    "mtime": 1796557173.3256083,
+    "seen": 1796844388.3222268,
+    "ast_hash": "f617252659504f5d73d8c78e3f4d0874",
+    "semantic_hash": "f617252659504f5d73d8c78e3f4d0874"
+  },
+  "src/FresnelEdge.cs": {
+    "mtime": 1796810779.4662578,
+    "seen": 1796844388.3222272,
+    "ast_hash": "00254c7cec6545050c3e65faedd0c919",
+    "semantic_hash": "00254c7cec6545050c3e65faedd0c919"
+  },
+  "src/GeometryEvents.cs": {
+    "mtime": 1796764616.653283,
+    "seen": 1796844388.322228,
+    "ast_hash": "b1c1ccfcfb98d81d62830b0ccadbcd3e",
+    "semantic_hash": "b1c1ccfcfb98d81d62830b0ccadbcd3e"
+  },
+  "src/HdrProfiles.cs": {
+    "mtime": 1796766014.1698272,
+    "seen": 1796844388.3222284,
+    "ast_hash": "f88fe092ad68f8db9bd151f02cbd674c",
+    "semantic_hash": "f88fe092ad68f8db9bd151f02cbd674c"
+  },
+  "src/Hearing.cs": {
+    "mtime": 1795706688.1833441,
+    "seen": 1796844388.3222291,
+    "ast_hash": "fe53ea9f7778d39b2963c3e7a91f4bf3",
+    "semantic_hash": "fe53ea9f7778d39b2963c3e7a91f4bf3"
+  },
+  "src/Indoor.cs": {
+    "mtime": 1794508456.2795665,
+    "seen": 1796844388.32223,
+    "ast_hash": "2bd9209fbcae16cd882f47cac6b27d42",
+    "semantic_hash": "2bd9209fbcae16cd882f47cac6b27d42"
+  },
+  "src/Interaction.cs": {
+    "mtime": 1796158721.708972,
+    "seen": 1796844388.3222306,
+    "ast_hash": "5706f7500b192163f483377a316500ab",
+    "semantic_hash": "5706f7500b192163f483377a316500ab"
+  },
+  "src/Menu.cs": {
+    "mtime": 1796501672.719224,
+    "seen": 1796844388.322231,
+    "ast_hash": "4f280ed5d16a67fbdde5fe1773f6f50f",
+    "semantic_hash": "4f280ed5d16a67fbdde5fe1773f6f50f"
+  },
+  "src/Mist.cs": {
+    "mtime": 1793972194.736699,
+    "seen": 1796844388.3222315,
+    "ast_hash": "5c0680b0ee495c0941b0bf3ebfc87699",
+    "semantic_hash": "5c0680b0ee495c0941b0bf3ebfc87699"
+  },
+  "src/NativeAudio.cs": {
+    "mtime": 1796766014.1688235,
+    "seen": 1796844388.3222322,
+    "ast_hash": "f6fda07aa51fc4ba94991399033fa00e",
+    "semantic_hash": "f6fda07aa51fc4ba94991399033fa00e"
+  },
+  "src/Occlusion.cs": {
+    "mtime": 1796808317.2912939,
+    "seen": 1796844388.3222327,
+    "ast_hash": "93764e2b976da5aa935d2e8b661d791f",
+    "semantic_hash": "93764e2b976da5aa935d2e8b661d791f"
+  },
+  "src/Ocean.cs": {
+    "mtime": 1796551750.1849353,
+    "seen": 1796844388.3222334,
+    "ast_hash": "d17945ad9257f1918f2e83b7c5a1d5b6",
+    "semantic_hash": "d17945ad9257f1918f2e83b7c5a1d5b6"
+  },
+  "src/OpenPanelArea.cs": {
+    "mtime": 1796766014.183901,
+    "seen": 1796844388.3222342,
+    "ast_hash": "7229e986f4334c9e7944ee7645b9e599",
+    "semantic_hash": "7229e986f4334c9e7944ee7645b9e599"
+  },
+  "src/PackedResources.cs": {
+    "mtime": 1796766014.1452298,
+    "seen": 1796844388.3222346,
+    "ast_hash": "4f44c2ac0d5a15dd2dff9795891df53b",
+    "semantic_hash": "4f44c2ac0d5a15dd2dff9795891df53b"
+  },
+  "src/PlayerSounds.cs": {
+    "mtime": 1796501342.9997265,
+    "seen": 1796844388.3222353,
+    "ast_hash": "e65a5f6e0cc3134640b435f86cf79c4c",
+    "semantic_hash": "e65a5f6e0cc3134640b435f86cf79c4c"
+  },
+  "src/Plugin.cs": {
+    "mtime": 1796815593.9790921,
+    "seen": 1796844388.3222358,
+    "ast_hash": "f3c2e7ba1b665d5a434e241d646672fd",
+    "semantic_hash": "f3c2e7ba1b665d5a434e241d646672fd"
+  },
+  "src/PortalLoop.cs": {
+    "mtime": 1794511858.2313359,
+    "seen": 1796844388.3222363,
+    "ast_hash": "4f4ed42e4b5c1e0043c6c43c50b71e12",
+    "semantic_hash": "4f4ed42e4b5c1e0043c6c43c50b71e12"
+  },
+  "src/Portals.cs": {
+    "mtime": 1796498380.5874648,
+    "seen": 1796844388.3222373,
+    "ast_hash": "c0836a4f5e217b3df6aa8c38103518f8",
+    "semantic_hash": "c0836a4f5e217b3df6aa8c38103518f8"
+  },
+  "src/Prefabs.cs": {
+    "mtime": 1796501343.0217886,
+    "seen": 1796844388.3222377,
+    "ast_hash": "114b6f40995febd559aa9604390dd1fb",
+    "semantic_hash": "114b6f40995febd559aa9604390dd1fb"
+  },
+  "src/ProfilerCounter.cs": {
+    "mtime": 1796817300.353959,
+    "seen": 1796844388.3222384,
+    "ast_hash": "4e1e1360d7b45666acc319861337ba8f",
+    "semantic_hash": "4e1e1360d7b45666acc319861337ba8f"
+  },
+  "src/RayJobs.cs": {
+    "mtime": 1796762856.752907,
+    "seen": 1796844388.3222392,
+    "ast_hash": "6de7dbf6411258bd218c63c4c7d89ce1",
+    "semantic_hash": "6de7dbf6411258bd218c63c4c7d89ce1"
+  },
+  "src/RayPlan.cs": {
+    "mtime": 1796762856.709828,
+    "seen": 1796844388.3222396,
+    "ast_hash": "5ceac3f90625a7bded5b2a351d54ec7c",
+    "semantic_hash": "5ceac3f90625a7bded5b2a351d54ec7c"
+  },
+  "src/Room.cs": {
+    "mtime": 1796810779.5095465,
+    "seen": 1796844388.3222406,
+    "ast_hash": "a89084dff998e7e2438e4c6c1c7e9c63",
+    "semantic_hash": "a89084dff998e7e2438e4c6c1c7e9c63"
+  },
+  "src/SharedEdges.cs": {
+    "mtime": 1795342670.995211,
+    "seen": 1796844388.322241,
+    "ast_hash": "e74e53ff45c85898bf9b636067c48234",
+    "semantic_hash": "e74e53ff45c85898bf9b636067c48234"
+  },
+  "src/SourceVolume.cs": {
+    "mtime": 1796762588.393155,
+    "seen": 1796844388.3222418,
+    "ast_hash": "0e03512bcbc84d913d3de7a3773ac285",
+    "semantic_hash": "0e03512bcbc84d913d3de7a3773ac285"
+  },
+  "src/Spawned.cs": {
+    "mtime": 1796501343.020789,
+    "seen": 1796844388.3222423,
+    "ast_hash": "85ec5f2facd1479c84e3e870fc5b1e24",
+    "semantic_hash": "85ec5f2facd1479c84e3e870fc5b1e24"
+  },
+  "src/SpectralPaths.cs": {
+    "mtime": 1796481243.4675257,
+    "seen": 1796844388.322243,
+    "ast_hash": "c5a59f87b25a1843fea6629f8d0791fd",
+    "semantic_hash": "c5a59f87b25a1843fea6629f8d0791fd"
+  },
+  "src/Spots.cs": {
+    "mtime": 1796551750.1920173,
+    "seen": 1796844388.3222437,
+    "ast_hash": "c1712535ff8b707faf05f374b059eb51",
+    "semantic_hash": "c1712535ff8b707faf05f374b059eb51"
+  },
+  "src/Stackify.cs": {
+    "mtime": 1796501342.9916964,
+    "seen": 1796844388.3222444,
+    "ast_hash": "7d982a4b6d824a7e53b61bdc810db332",
+    "semantic_hash": "7d982a4b6d824a7e53b61bdc810db332"
+  },
+  "src/StartRays.cs": {
+    "mtime": 1796496889.9991415,
+    "seen": 1796844388.3222451,
+    "ast_hash": "50fc74ada6fced62f75be821a785bdd5",
+    "semantic_hash": "50fc74ada6fced62f75be821a785bdd5"
+  },
+  "src/Starts.cs": {
+    "mtime": 1796812853.3612695,
+    "seen": 1796844388.3222456,
+    "ast_hash": "f96f60d5c17f80062833c2127be0d51b",
+    "semantic_hash": "f96f60d5c17f80062833c2127be0d51b"
+  },
+  "src/TerrainAudio.cs": {
+    "mtime": 1796158721.640119,
+    "seen": 1796844388.322246,
+    "ast_hash": "8860e4a303c4526c59d2bd86b0ba177b",
+    "semantic_hash": "8860e4a303c4526c59d2bd86b0ba177b"
+  },
+  "src/ThreeRayTransmission.cs": {
+    "mtime": 1796498160.473699,
+    "seen": 1796844388.3222466,
+    "ast_hash": "01266f7d1627c9f661e49f152257c5f3",
+    "semantic_hash": "01266f7d1627c9f661e49f152257c5f3"
+  },
+  "src/VanillaShortAmbient.cs": {
+    "mtime": 1796501343.0197897,
+    "seen": 1796844388.3222475,
+    "ast_hash": "4424a6f895c4bcdb3f7b79bd0c439076",
+    "semantic_hash": "4424a6f895c4bcdb3f7b79bd0c439076"
+  },
+  "src/VoiceChat.cs": {
+    "mtime": 1795283016.0996492,
+    "seen": 1796844388.322248,
+    "ast_hash": "516a0ba4800ccb580331290f1de6bbb7",
+    "semantic_hash": "516a0ba4800ccb580331290f1de6bbb7"
+  },
+  "src/VolumeFresnel.cs": {
+    "mtime": 1796498380.596075,
+    "seen": 1796844388.3222487,
+    "ast_hash": "111583b635f9c687b4d748aafc313aa4",
+    "semantic_hash": "111583b635f9c687b4d748aafc313aa4"
+  },
+  "src/WeaponParts.cs": {
+    "mtime": 1796314378.0164006,
+    "seen": 1796844388.3222492,
+    "ast_hash": "7ba1d1353dc6fe71267c2c53aa998c8d",
+    "semantic_hash": "7ba1d1353dc6fe71267c2c53aa998c8d"
+  },
+  "src/WeatherAcoustics.cs": {
+    "mtime": 1795530319.6943746,
+    "seen": 1796844388.3222497,
+    "ast_hash": "e39c439d291d927e8459be443d28d0f7",
+    "semantic_hash": "e39c439d291d927e8459be443d28d0f7"
+  },
+  "src/WindPropagation.cs": {
+    "mtime": 1795378344.810907,
+    "seen": 1796844388.3222506,
+    "ast_hash": "2457deb8071f1d23442d6e191c055ad9",
+    "semantic_hash": "2457deb8071f1d23442d6e191c055ad9"
+  },
+  "src/WiresAcoustics.csproj": {
+    "mtime": 1796815593.9866033,
+    "seen": 1796844388.3222513,
+    "ast_hash": "6e23029ce6cf59f855b3939d352c8deb",
+    "semantic_hash": "6e23029ce6cf59f855b3939d352c8deb"
+  },
+  "src/native/Binding.cpp": {
+    "mtime": 1796811547.918471,
+    "seen": 1796844388.3222518,
+    "ast_hash": "118e6e456fc2f298795bcf067195f769",
+    "semantic_hash": "118e6e456fc2f298795bcf067195f769"
+  },
+  "src/native/FirAvx.cpp": {
+    "mtime": 1796811681.083433,
+    "seen": 1796844388.3222525,
+    "ast_hash": "89439fa06af2b90364ba1e76680957b1",
+    "semantic_hash": "89439fa06af2b90364ba1e76680957b1"
+  },
+  "src/native/FrameTrace.h": {
+    "mtime": 1796557128.7230852,
+    "seen": 1796844388.322253,
+    "ast_hash": "5d66e65be567ec7d59c71986c8904371",
+    "semantic_hash": "5d66e65be567ec7d59c71986c8904371"
+  },
+  "src/native/HdrWindow.h": {
+    "mtime": 1796564562.5622668,
+    "seen": 1796844388.322254,
+    "ast_hash": "d2c278d48fe0b1ee7cd1901e4f76216b",
+    "semantic_hash": "d2c278d48fe0b1ee7cd1901e4f76216b"
+  },
+  "src/native/MixHeadroom.h": {
+    "mtime": 1796563186.672741,
+    "seen": 1796844388.3222544,
+    "ast_hash": "5573c1787e3789e3563be512fcc92613",
+    "semantic_hash": "5573c1787e3789e3563be512fcc92613"
+  },
+  "src/native/MixTrace.h": {
+    "mtime": 1796566345.0993445,
+    "seen": 1796844388.3222551,
+    "ast_hash": "843e54ec9f6dfea5836493fdbf644d63",
+    "semantic_hash": "843e54ec9f6dfea5836493fdbf644d63"
+  },
+  "src/native/NativeDsp.cpp": {
+    "mtime": 1796812853.3667734,
+    "seen": 1796844388.3222556,
+    "ast_hash": "76d937185cdde0d5c6f56906319a76c4",
+    "semantic_hash": "76d937185cdde0d5c6f56906319a76c4"
+  },
+  "src/native/PeakGuard.h": {
+    "mtime": 1796815182.801377,
+    "seen": 1796844388.3222563,
+    "ast_hash": "2eeb85057c9d14d7d7f917dde6fbf82f",
+    "semantic_hash": "2eeb85057c9d14d7d7f917dde6fbf82f"
+  },
+  "src/native/TraceRing.h": {
+    "mtime": 1796566345.0983503,
+    "seen": 1796844388.3222568,
+    "ast_hash": "ba24fd0dc7357cd3ffe06e2caa4ecdd7",
+    "semantic_hash": "ba24fd0dc7357cd3ffe06e2caa4ecdd7"
+  },
+  "src/native/VoiceTrace.h": {
+    "mtime": 1796562052.0081594,
+    "seen": 1796844388.3222578,
+    "ast_hash": "b668b59016cc399b9aa3d3705396e004",
+    "semantic_hash": "b668b59016cc399b9aa3d3705396e004"
+  },
+  "tools/armmid.js": {
+    "mtime": 1796314395.2570474,
+    "seen": 1796844388.3222582,
+    "ast_hash": "df6460297bb1e4705bb0951e42ebb158",
+    "semantic_hash": "df6460297bb1e4705bb0951e42ebb158"
+  },
+  "tools/ku100/human.js": {
+    "mtime": 1795644588.624324,
+    "seen": 1796844388.322259,
+    "ast_hash": "5fa0fd0da3a71c0f52ed81dc622952fb",
+    "semantic_hash": "5fa0fd0da3a71c0f52ed81dc622952fb"
+  },
+  "tools/ku100/lib.js": {
+    "mtime": 1795643900.730175,
+    "seen": 1796844388.3222597,
+    "ast_hash": "ce4bc6ce328f5fa89123bab12c8f4867",
+    "semantic_hash": "ce4bc6ce328f5fa89123bab12c8f4867"
+  },
+  "070_OCCLUSION_REVISION_20261121.md": {
+    "mtime": 1795296156.230187,
+    "seen": 1796844388.3222601,
+    "ast_hash": "ba2830d2d13048fc59d5aa0273b24e60",
+    "semantic_hash": "ba2830d2d13048fc59d5aa0273b24e60"
+  },
+  "070_RELEASE_GATES_20261121.md": {
+    "mtime": 1795290602.073064,
+    "seen": 1796844388.3222606,
+    "ast_hash": "5c3207ab509e1869720bc1a6a6f16e39",
+    "semantic_hash": "5c3207ab509e1869720bc1a6a6f16e39"
+  },
+  "ACOUSTICS_0512_FAILED_REVERTED_20261116.md": {
+    "mtime": 1794839729.666227,
+    "seen": 1796844388.3222616,
+    "ast_hash": "62a5754b10a08fbf4e01ab88a716c028",
+    "semantic_hash": "62a5754b10a08fbf4e01ab88a716c028"
+  },
+  "ACOUSTICS_0512_WORKLOG.md": {
+    "mtime": 1794840255.196905,
+    "seen": 1796844388.3222623,
+    "ast_hash": "1b5f93eb57dbb0f1675643fd1f0fd735",
+    "semantic_hash": "1b5f93eb57dbb0f1675643fd1f0fd735"
+  },
+  "ACOUSTIC_INSTRUMENTATION_20261122.md": {
+    "mtime": 1795344921.6846883,
+    "seen": 1796844388.3222628,
+    "ast_hash": "5508b62877d11ed2c222a4ea769dbb63",
+    "semantic_hash": "5508b62877d11ed2c222a4ea769dbb63"
+  },
+  "ACOUSTIC_TRACE_REPORT.txt": {
+    "mtime": 1795367984.2105227,
+    "seen": 1796844388.3222635,
+    "ast_hash": "271fe8a4f6325edc6f19db16f5849581",
+    "semantic_hash": "271fe8a4f6325edc6f19db16f5849581"
+  },
+  "AUDIO_FORENSICS_20261108.md": {
+    "mtime": 1794163281.223209,
+    "seen": 1796844388.3222644,
+    "ast_hash": "b277d6ce932b1268ff9e3526493c7c60",
+    "semantic_hash": "b277d6ce932b1268ff9e3526493c7c60"
+  },
+  "COMPATIBILITY_GEOMETRY_20261122.md": {
+    "mtime": 1795341195.815677,
+    "seen": 1796844388.322265,
+    "ast_hash": "326cb81e5f618eb20316d9d0f738b1b6",
+    "semantic_hash": "326cb81e5f618eb20316d9d0f738b1b6"
+  },
+  "CONTINUOUS_PROPAGATION_20261121.md": {
+    "mtime": 1795297731.927094,
+    "seen": 1796844388.3222656,
+    "ast_hash": "38178904a497867b18793fdd71c5ba40",
+    "semantic_hash": "38178904a497867b18793fdd71c5ba40"
+  },
+  "CONTINUOUS_REWORK_20261121.md": {
+    "mtime": 1795298705.20726,
+    "seen": 1796844388.3222668,
+    "ast_hash": "0adbf7a42c78e9374f5f811d61944393",
+    "semantic_hash": "0adbf7a42c78e9374f5f811d61944393"
+  },
+  "CORNER_PROPAGATION_AUDIT_20261122.md": {
+    "mtime": 1795346507.1340966,
+    "seen": 1796844388.3222673,
+    "ast_hash": "e9886590e426ddcca6ede923c951a7ef",
+    "semantic_hash": "e9886590e426ddcca6ede923c951a7ef"
+  },
+  "DSP_PARITY_AUDIT_20261122.md": {
+    "mtime": 1795345759.7961278,
+    "seen": 1796844388.3222682,
+    "ast_hash": "588a16df1256684053afa7d541908c84",
+    "semantic_hash": "588a16df1256684053afa7d541908c84"
+  },
+  "EVENT_DRIVEN_SCANNING_20261121.md": {
+    "mtime": 1795299168.4649882,
+    "seen": 1796844388.3222687,
+    "ast_hash": "f577ac8c5931ebba7b0fc24957bac72e",
+    "semantic_hash": "f577ac8c5931ebba7b0fc24957bac72e"
+  },
+  "FINAL_ACCEPTANCE_GATE_20261122.md": {
+    "mtime": 1795347612.0434277,
+    "seen": 1796844388.3222694,
+    "ast_hash": "6a67810a2ad701ebc05ec3acab3b86ec",
+    "semantic_hash": "6a67810a2ad701ebc05ec3acab3b86ec"
+  },
+  "FOOTSTEP_CLICK_AREA_POINT_WORKLOG_20261110.md": {
+    "mtime": 1794512626.7305596,
+    "seen": 1796844388.3222702,
+    "ast_hash": "154a79da4b81b73025bc24b9e50fcf47",
+    "semantic_hash": "154a79da4b81b73025bc24b9e50fcf47"
+  },
+  "FRESNEL_INCIDENCE_AUDIT_20261122.md": {
+    "mtime": 1795346851.9766665,
+    "seen": 1796844388.3222706,
+    "ast_hash": "f70c9647fa9611165db43904f4e1a1d4",
+    "semantic_hash": "f70c9647fa9611165db43904f4e1a1d4"
+  },
+  "FRESNEL_PROPAGATION_AUDIT_20261122.md": {
+    "mtime": 1795342075.7558155,
+    "seen": 1796844388.3222716,
+    "ast_hash": "51ac6aecb9258fb7305c7ffff6b49b9b",
+    "semantic_hash": "51ac6aecb9258fb7305c7ffff6b49b9b"
+  },
+  "FULL_SOURCE_COVERAGE_AUDIT_20261109.md": {
+    "mtime": 1794250235.8925624,
+    "seen": 1796844388.322272,
+    "ast_hash": "702754fbf32064819bfc62375bb0d4fa",
+    "semantic_hash": "702754fbf32064819bfc62375bb0d4fa"
+  },
+  "HRTF_HEADING_WORKLOG_20261109.md": {
+    "mtime": 1794258475.2220871,
+    "seen": 1796844388.3222728,
+    "ast_hash": "87c99e4ae620f8a5c76d42485c3763bf",
+    "semantic_hash": "87c99e4ae620f8a5c76d42485c3763bf"
+  },
+  "INVESTIGATION_AUDIO_ROOT_20261108.md": {
+    "mtime": 1794139568.972274,
+    "seen": 1796844388.3222733,
+    "ast_hash": "bb2873bdc6e583ee325337e9ccefbcf4",
+    "semantic_hash": "bb2873bdc6e583ee325337e9ccefbcf4"
+  },
+  "ISOLATED_RECHECK_20261122.md": {
+    "mtime": 1795346140.5661194,
+    "seen": 1796844388.322274,
+    "ast_hash": "384796f6b7d9a350541a89ff9cf01ace",
+    "semantic_hash": "384796f6b7d9a350541a89ff9cf01ace"
+  },
+  "LOSSLESS_SHARED_SYSTEMS_20261121.md": {
+    "mtime": 1795283321.3599398,
+    "seen": 1796844388.322275,
+    "ast_hash": "1c9ff3eca8df88c03ca45045ead99b4f",
+    "semantic_hash": "1c9ff3eca8df88c03ca45045ead99b4f"
+  },
+  "MOD_CONTEXT.md": {
+    "mtime": 1796815598.5032735,
+    "seen": 1796844388.3222754,
+    "ast_hash": "030531cb72de3f8b436ff1a58d1dfc89",
+    "semantic_hash": "030531cb72de3f8b436ff1a58d1dfc89"
+  },
+  "MULTIPATH_RAIN_20261121.md": {
+    "mtime": 1795284790.1336803,
+    "seen": 1796844388.322276,
+    "ast_hash": "5020de94f7e2625b1c0e801fa9130863",
+    "semantic_hash": "5020de94f7e2625b1c0e801fa9130863"
+  },
+  "NEXUS_DESCRIPTION.txt": {
+    "mtime": 1796817414.4534411,
+    "seen": 1796844388.3222766,
+    "ast_hash": "062135d922f13c6b8f7e6350f65fd6c1",
+    "semantic_hash": "062135d922f13c6b8f7e6350f65fd6c1"
+  },
+  "PARTIAL_OCCLUSION_ROOT_CAUSE_20261122.md": {
+    "mtime": 1795351714.1957922,
+    "seen": 1796844388.3222773,
+    "ast_hash": "7985076c8800285f5ae940a2e1732820",
+    "semantic_hash": "7985076c8800285f5ae940a2e1732820"
+  },
+  "PORTAL_TOPOLOGY_AUDIT_20261122.md": {
+    "mtime": 1795347300.2771623,
+    "seen": 1796844388.3222783,
+    "ast_hash": "d921d34a1481c7846848d8da620c3a93",
+    "semantic_hash": "d921d34a1481c7846848d8da620c3a93"
+  },
+  "PORTAL_TWO_LEG_REWORK_20261122.md": {
+    "mtime": 1795343476.323573,
+    "seen": 1796844388.3222787,
+    "ast_hash": "cab23588e819754a84925ce29b3a0231",
+    "semantic_hash": "cab23588e819754a84925ce29b3a0231"
+  },
+  "RELEASE_CANDIDATE_ENGINEERING_PLAN_20261122.md": {
+    "mtime": 1795348690.8335674,
+    "seen": 1796844388.3222795,
+    "ast_hash": "929e6bda5f21e765b53029e13095c728",
+    "semantic_hash": "929e6bda5f21e765b53029e13095c728"
+  },
+  "RELEASE_CANDIDATE_VERIFICATION_20261122.txt": {
+    "mtime": 1795456587.6345756,
+    "seen": 1796844388.3222802,
+    "ast_hash": "5456074413fbec75108b6522a80c4d61",
+    "semantic_hash": "5456074413fbec75108b6522a80c4d61"
+  },
+  "REVIEW_FIXES_20261112.md": {
+    "mtime": 1794556177.6663854,
+    "seen": 1796844388.3222806,
+    "ast_hash": "949ebbeb64e00f4899f634ac0b8e7082",
+    "semantic_hash": "949ebbeb64e00f4899f634ac0b8e7082"
+  },
+  "SHARED_PROPAGATION_AUDIT_20261122.md": {
+    "mtime": 1795342700.393299,
+    "seen": 1796844388.3222814,
+    "ast_hash": "46cbd0274a5e662639789c21993a78e8",
+    "semantic_hash": "46cbd0274a5e662639789c21993a78e8"
+  },
+  "SOUND_SOURCES.md": {
+    "mtime": 1795466575.4231734,
+    "seen": 1796844388.322282,
+    "ast_hash": "7223dff40e34c24e183024765068ccba",
+    "semantic_hash": "7223dff40e34c24e183024765068ccba"
+  },
+  "SOURCE_REFINEMENT_WORKLOG_20261109.md": {
+    "mtime": 1794250985.674547,
+    "seen": 1796844388.3222828,
+    "ast_hash": "ce049068d264809601b59bf92ea09242",
+    "semantic_hash": "ce049068d264809601b59bf92ea09242"
+  },
+  "STANDARD_LISTENER_SOURCE_SPHERE_AUDIT_20261122.md": {
+    "mtime": 1795355409.3807364,
+    "seen": 1796844388.3222835,
+    "ast_hash": "690fffd03b839fd2c584d9839590c195",
+    "semantic_hash": "690fffd03b839fd2c584d9839590c195"
+  },
+  "VALHEIM_MATERIAL_GEOMETRY_AUDIT_20261122.md": {
+    "mtime": 1795357655.2174952,
+    "seen": 1796844388.322284,
+    "ast_hash": "bd135d278e37e171561ff141775d398c",
+    "semantic_hash": "bd135d278e37e171561ff141775d398c"
+  },
+  "VALHEIM_OPEN_PANEL_COMPOSITE_AUDIT_20261122.md": {
+    "mtime": 1795358828.4491684,
+    "seen": 1796844388.3222847,
+    "ast_hash": "5f78118a8c3c34f6ad6974baba54378f",
+    "semantic_hash": "5f78118a8c3c34f6ad6974baba54378f"
+  },
+  "VOLUMETRIC_SOURCE_OCCLUSION_20261122.md": {
+    "mtime": 1795351710.350628,
+    "seen": 1796844388.3222854,
+    "ast_hash": "3e8240cb32690ff3f8fa760d6cf0dc94",
+    "semantic_hash": "3e8240cb32690ff3f8fa760d6cf0dc94"
+  },
+  "WA_070_ACTUAL_ROOF_VS_FLOOR_20261123.md": {
+    "mtime": 1795443927.3671634,
+    "seen": 1796844388.3222861,
+    "ast_hash": "11cde0b4233386e41dfc8b03c2149af2",
+    "semantic_hash": "11cde0b4233386e41dfc8b03c2149af2"
+  },
+  "WA_070_BIOME_WIND_TEXTURE_20261122.md": {
+    "mtime": 1795377369.0505733,
+    "seen": 1796844388.3222866,
+    "ast_hash": "dfed2ea2ed31cf5d373b154ba1b73252",
+    "semantic_hash": "dfed2ea2ed31cf5d373b154ba1b73252"
+  },
+  "WA_070_CHEST_TERRAIN_SOURCE_FIX_20261123.md": {
+    "mtime": 1795463211.5357606,
+    "seen": 1796844388.3222873,
+    "ast_hash": "06f8834ed887014a388e6a4f9f37d1e1",
+    "semantic_hash": "06f8834ed887014a388e6a4f9f37d1e1"
+  },
+  "WA_070_CONTINUOUS_RAIN_20261122.md": {
+    "mtime": 1795386349.1102915,
+    "seen": 1796844388.322288,
+    "ast_hash": "4ccdad732c926a72fc7a5cc2289d1ae6",
+    "semantic_hash": "4ccdad732c926a72fc7a5cc2289d1ae6"
+  },
+  "WA_070_EMPIRICAL_WIND_20261122.md": {
+    "mtime": 1795378454.0624914,
+    "seen": 1796844388.3222888,
+    "ast_hash": "b048286b3c963f53691b41a6cf032b2e",
+    "semantic_hash": "b048286b3c963f53691b41a6cf032b2e"
+  },
+  "WA_070_ENVIRONMENTAL_EMITTER_FIELD_DESIGN_20261123.md": {
+    "mtime": 1795448046.386422,
+    "seen": 1796844388.3222892,
+    "ast_hash": "fd7869008bff646b1b9e97e46bf0114a",
+    "semantic_hash": "fd7869008bff646b1b9e97e46bf0114a"
+  },
+  "WA_070_ENVIRONMENTAL_FIELD_IMPLEMENTATION_20261123.md": {
+    "mtime": 1795449825.0923178,
+    "seen": 1796844388.32229,
+    "ast_hash": "19e38f7cb509f912c21fb9168b4718c9",
+    "semantic_hash": "19e38f7cb509f912c21fb9168b4718c9"
+  },
+  "WA_070_EVENT_SOURCE_SHAPES_20261122.md": {
+    "mtime": 1795381838.7930133,
+    "seen": 1796844388.3222904,
+    "ast_hash": "2c5f8db85f669866654815c420bdfd5c",
+    "semantic_hash": "2c5f8db85f669866654815c420bdfd5c"
+  },
+  "WA_070_FIRE_RANGE_LOUDNESS_20261122.md": {
+    "mtime": 1795371035.7324414,
+    "seen": 1796844388.3222911,
+    "ast_hash": "57301640d267fd51cae26b9e9b5316a0",
+    "semantic_hash": "57301640d267fd51cae26b9e9b5316a0"
+  },
+  "WA_070_GENERAL_SOURCE_GEOMETRY_AUDIT_20261123.md": {
+    "mtime": 1795463917.9045987,
+    "seen": 1796844388.3222916,
+    "ast_hash": "5d8b3c5bf5968ac112fc437d62000f44",
+    "semantic_hash": "5d8b3c5bf5968ac112fc437d62000f44"
+  },
+  "WA_070_INDEPENDENT_RUNTIME_LOG_AUDIT_20261122.md": {
+    "mtime": 1795368230.26697,
+    "seen": 1796844388.3222926,
+    "ast_hash": "b0e2d77ef6bf54550352586d070ad673",
+    "semantic_hash": "b0e2d77ef6bf54550352586d070ad673"
+  },
+  "WA_070_LOOP_CONCURRENCY_CALLSITE_20261122.md": {
+    "mtime": 1795372245.083345,
+    "seen": 1796844388.3222933,
+    "ast_hash": "1848a9fd9e43ebb26d3ae6db8f5d630e",
+    "semantic_hash": "1848a9fd9e43ebb26d3ae6db8f5d630e"
+  },
+  "WA_070_LOOP_CONCURRENCY_FIX_20261122.md": {
+    "mtime": 1795371588.580189,
+    "seen": 1796844388.3222938,
+    "ast_hash": "7af1348a2b2dd2fafa03e12535781d99",
+    "semantic_hash": "7af1348a2b2dd2fafa03e12535781d99"
+  },
+  "WA_070_LOOP_FADES_20261122.md": {
+    "mtime": 1795375709.6012018,
+    "seen": 1796844388.3222945,
+    "ast_hash": "19349a93e7f88785fb719b36978c6a8e",
+    "semantic_hash": "19349a93e7f88785fb719b36978c6a8e"
+  },
+  "WA_070_MENU_AUDIO_OWNERSHIP_20261123.md": {
+    "mtime": 1795460129.1465144,
+    "seen": 1796844388.322295,
+    "ast_hash": "8394fafda44893b460551b90e02f4d3d",
+    "semantic_hash": "8394fafda44893b460551b90e02f4d3d"
+  },
+  "WA_070_ORIGINAL_ROOF_RAIN_SMOOTH_20261123.md": {
+    "mtime": 1795455808.0230248,
+    "seen": 1796844388.322296,
+    "ast_hash": "4cc0f5ecd34a95f7d1a3de37f60eba0d",
+    "semantic_hash": "4cc0f5ecd34a95f7d1a3de37f60eba0d"
+  },
+  "WA_070_POLYPHONY_FIX_20261122.md": {
+    "mtime": 1795370579.2079177,
+    "seen": 1796844388.3222964,
+    "ast_hash": "eecac2c5bfec417861380122c6727bed",
+    "semantic_hash": "eecac2c5bfec417861380122c6727bed"
+  },
+  "WA_070_PRE_RELEASE_AUDIT_20261122.md": {
+    "mtime": 1795375829.6563544,
+    "seen": 1796844388.322297,
+    "ast_hash": "ccf712a8ae9c938754fce0e52a3c7c67",
+    "semantic_hash": "ccf712a8ae9c938754fce0e52a3c7c67"
+  },
+  "WA_070_PROPAGATION_WEATHER_SOURCE_POLISH_20261122.md": {
+    "mtime": 1795367136.7704074,
+    "seen": 1796844388.3222976,
+    "ast_hash": "207d861ce340f4199dbbed986951ad38",
+    "semantic_hash": "207d861ce340f4199dbbed986951ad38"
+  },
+  "WA_070_RAIN_DOORWAY_20261122.md": {
+    "mtime": 1795383697.91551,
+    "seen": 1796844388.3222985,
+    "ast_hash": "1c6af2045212ea18e655b8361817e605",
+    "semantic_hash": "1c6af2045212ea18e655b8361817e605"
+  },
+  "WA_070_RAIN_FIELD_WS_PROFILER_20261122.md": {
+    "mtime": 1795384891.8171394,
+    "seen": 1796844388.3222992,
+    "ast_hash": "a1af23797ab1acb5787a67d030361189",
+    "semantic_hash": "a1af23797ab1acb5787a67d030361189"
+  },
+  "WA_070_RAIN_GROUND_SIGHT_20261123.md": {
+    "mtime": 1795446870.4436123,
+    "seen": 1796844388.3223,
+    "ast_hash": "b885053f1ac3667ade380735be901fd0",
+    "semantic_hash": "b885053f1ac3667ade380735be901fd0"
+  },
+  "WA_070_RAIN_OPEN_ARCH_20261123.md": {
+    "mtime": 1795445179.8616078,
+    "seen": 1796844388.3223007,
+    "ast_hash": "7b4722998a184362d324faa67b68912b",
+    "semantic_hash": "7b4722998a184362d324faa67b68912b"
+  },
+  "WA_070_RAIN_SHAPE_AUDIT_20261122.md": {
+    "mtime": 1795380510.5657527,
+    "seen": 1796844388.3223011,
+    "ast_hash": "bb44dd222431289aa2efa9dda7899734",
+    "semantic_hash": "bb44dd222431289aa2efa9dda7899734"
+  },
+  "WA_070_REMOVED_SYNTHETIC_IMPACTS_20261123.md": {
+    "mtime": 1795454617.6828382,
+    "seen": 1796844388.3223016,
+    "ast_hash": "1141b094c14426a8c5e26dcc0020e761",
+    "semantic_hash": "1141b094c14426a8c5e26dcc0020e761"
+  },
+  "WA_070_REVIEW_FIXES_20261123.md": {
+    "mtime": 1795459089.58682,
+    "seen": 1796844388.3223026,
+    "ast_hash": "f104967dd82064837ea5056b8966f9a8",
+    "semantic_hash": "f104967dd82064837ea5056b8966f9a8"
+  },
+  "WA_070_ROOF_CONTINUITY_20261123.md": {
+    "mtime": 1795455759.5807693,
+    "seen": 1796844388.322303,
+    "ast_hash": "72960a2754fd31651d7e59d8d00d65c2",
+    "semantic_hash": "72960a2754fd31651d7e59d8d00d65c2"
+  },
+  "WA_070_ROOF_IMPACTS_SMOOTH_20261123.md": {
+    "mtime": 1795454228.7805345,
+    "seen": 1796844388.3223038,
+    "ast_hash": "5ea620b654a210b6354e3d7c20624360",
+    "semantic_hash": "5ea620b654a210b6354e3d7c20624360"
+  },
+  "WA_070_SINGLE_SOURCE_RAIN_20261123.md": {
+    "mtime": 1795442567.932035,
+    "seen": 1796844388.3223045,
+    "ast_hash": "845a9fc1f22d1d5489945b375aa14605",
+    "semantic_hash": "845a9fc1f22d1d5489945b375aa14605"
+  },
+  "WA_070_STUTTER_WORKERS_20261122.md": {
+    "mtime": 1795369403.4072466,
+    "seen": 1796844388.322305,
+    "ast_hash": "68da3c7f801d851dfff5c333ae84f20e",
+    "semantic_hash": "68da3c7f801d851dfff5c333ae84f20e"
+  },
+  "WA_070_VIRTUAL_RAIN_SOURCE_DESIGN_20261123.md": {
+    "mtime": 1795447495.9539309,
+    "seen": 1796844388.3223057,
+    "ast_hash": "483a7b4aa0f78fc4e36fa88afb0ba731",
+    "semantic_hash": "483a7b4aa0f78fc4e36fa88afb0ba731"
+  },
+  "WA_070_WEAPON_VISUAL_20261122.md": {
+    "mtime": 1795382549.8841136,
+    "seen": 1796844388.3223066,
+    "ast_hash": "428c46c8f896457e007c0ce997b18131",
+    "semantic_hash": "428c46c8f896457e007c0ce997b18131"
+  },
+  "WA_070_WINDOW_CONTINUITY_20261123.md": {
+    "mtime": 1795440641.4618819,
+    "seen": 1796844388.322307,
+    "ast_hash": "77a367b9f616ac5b4f14febb3b198605",
+    "semantic_hash": "77a367b9f616ac5b4f14febb3b198605"
+  },
+  "WA_070_WINDOW_SPAN_AND_PROFILER_20261123.md": {
+    "mtime": 1795456623.738792,
+    "seen": 1796844388.3223078,
+    "ast_hash": "6ef5963c9b6d7a7e2c48437de9deade3",
+    "semantic_hash": "6ef5963c9b6d7a7e2c48437de9deade3"
+  },
+  "WA_070_WIND_CARRY_SHELTER_20261122.md": {
+    "mtime": 1795377794.3026502,
+    "seen": 1796844388.3223085,
+    "ast_hash": "52dcedf338b2ec53ead8c542b5b8faa5",
+    "semantic_hash": "52dcedf338b2ec53ead8c542b5b8faa5"
+  },
+  "WA_070_ZERO_EXTRA_RAY_FIELD_20261123.md": {
+    "mtime": 1795452086.539116,
+    "seen": 1796844388.322309,
+    "ast_hash": "646cf7716074564502c94257ea0e89d4",
+    "semantic_hash": "646cf7716074564502c94257ea0e89d4"
+  },
+  "WA_ANALYTIC_VISIBILITY_AUDIT_20261122.md": {
+    "mtime": 1795363932.4526598,
+    "seen": 1796844388.32231,
+    "ast_hash": "303cc2a609bd42a8c28db08e5cc4bfdf",
+    "semantic_hash": "303cc2a609bd42a8c28db08e5cc4bfdf"
+  },
+  "WA_AUDIT_CORRECTIONS_20261122.md": {
+    "mtime": 1795361587.1842654,
+    "seen": 1796844388.3223104,
+    "ast_hash": "768530663f60c8b82e0555da105e54cb",
+    "semantic_hash": "768530663f60c8b82e0555da105e54cb"
+  },
+  "WA_COMPLETE_FUNCTION_AUDIT_20261122.md": {
+    "mtime": 1795360529.4380126,
+    "seen": 1796844388.322311,
+    "ast_hash": "c04b9105caa137a5dc8d708b2aa9d5bd",
+    "semantic_hash": "c04b9105caa137a5dc8d708b2aa9d5bd"
+  },
+  "WA_METHOD_SIGNATURES_20261122.md": {
+    "mtime": 1795360306.334237,
+    "seen": 1796844388.3223116,
+    "ast_hash": "47db6b5d5b06929eb3c16d103e8d40fa",
+    "semantic_hash": "47db6b5d5b06929eb3c16d103e8d40fa"
+  },
+  "WA_MOTION_VS_WORLD_CHANGE_AUDIT_20261122.md": {
+    "mtime": 1795364878.015704,
+    "seen": 1796844388.322312,
+    "ast_hash": "d3a7f0a0f7d815e7ed25dde478f8dac2",
+    "semantic_hash": "d3a7f0a0f7d815e7ed25dde478f8dac2"
+  },
+  "WA_REVIEW_DESCRIPTIONS_20261122.txt": {
+    "mtime": 1795360529.447018,
+    "seen": 1796844388.322313,
+    "ast_hash": "edf8b6867c765096ed671008e68560b7",
+    "semantic_hash": "edf8b6867c765096ed671008e68560b7"
+  },
+  "WOOD_WALLS_WORKLOG_20261109.md": {
+    "mtime": 1794256408.6456852,
+    "seen": 1796844388.3223138,
+    "ast_hash": "6a7dac815a03488c4f45274ca56ef8a1",
+    "semantic_hash": "6a7dac815a03488c4f45274ca56ef8a1"
+  },
+  "tools/ku100/human_average_prompt.txt": {
+    "mtime": 1795644588.607767,
+    "seen": 1796844388.3223143,
+    "ast_hash": "ad384011cd68352fef800b8c0fe69fba",
+    "semantic_hash": "ad384011cd68352fef800b8c0fe69fba"
+  }
+}

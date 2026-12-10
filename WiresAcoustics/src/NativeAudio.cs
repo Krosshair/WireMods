@@ -11,17 +11,21 @@ using Object=UnityEngine.Object;
 
 namespace WiresAcoustics
 {
-    // The native path is optional and tied to the exact player binary.
-    // Unknown engine builds keep the existing managed filter.
+    // Native DSP is independent of the optional, engine-specific FMOD hooks.
     internal static unsafe class NativeAudio
     {
         private const string Library = "WireNativeBinding.dll";
         private const string EngineHash = "95174EDD85B47B326A3A22995F483A2D5CEA929A4BB91B71FAFEF8E15A162D58";
         internal const int Hrtf = 1, Stereo = 2, Snap = 4, Active = 8, Prime = 32;
         internal static volatile bool Available;
+        internal static bool EngineHookAvailable => s_descriptorHook;
+        private static volatile bool s_managedSeen;
+        private static bool s_managedReported;
+        private static int s_legacyVoices, s_legacyReported;
+        internal static void NoteLegacyVoice() => Interlocked.Increment(ref s_legacyVoices);
         private static AccessTools.FieldRef<Object,IntPtr> s_cached;
         private static int s_frames;
-        private static bool s_enabled = true, s_libraryReady;
+        private static bool s_enabled = true, s_libraryReady, s_descriptorHook;
         private static bool s_reported, s_mixHook, s_mixReported, s_traceHook, s_recording, s_adaptiveReported, s_hdrCacheReported, s_masterReported, s_f8, s_flushHook; private static int s_saving;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -186,13 +190,6 @@ namespace WiresAcoustics
         {
             if(s_libraryReady)return true;
             if(Application.platform!=RuntimePlatform.WindowsPlayer || IntPtr.Size!=8)return false;
-            IntPtr engine=GetModuleHandleW("UnityPlayer.dll");
-            string path=engine==IntPtr.Zero?null:ModulePath(engine);
-            if (path==null) return false;
-            using(var sha=SHA256.Create())
-            using(var input=File.OpenRead(path))
-                if (BitConverter.ToString(sha.ComputeHash(input)).Replace("-","")!=EngineHash) return false;
-
             byte[] binary=PackedResources.Read(Library);
             if(binary==null)return false;
             string hash=Hash(binary);
@@ -214,26 +211,54 @@ namespace WiresAcoustics
             return true;
         }
 
-        internal static void Initialize()
+        private static bool TryInstallEngineHook()
         {
-            if (Application.platform!=RuntimePlatform.WindowsPlayer || IntPtr.Size!=8) return;
-            bool hooked=false;
             try
             {
-                if(!LoadNativeLibrary())return;
-                if((ulong)WireInputsSize()!=(ulong)sizeof(Inputs))return;
+                IntPtr engine=GetModuleHandleW("UnityPlayer.dll");
+                string path=engine==IntPtr.Zero?null:ModulePath(engine);
+                if(path==null)return false;
+                using(var sha=SHA256.Create())
+                using(var input=File.OpenRead(path))
+                    if(BitConverter.ToString(sha.ComputeHash(input)).Replace("-","")!=EngineHash)return false;
                 var method=AccessTools.Method(typeof(Object),"GetOffsetOfInstanceIDInCPlusPlusObject");
-                if(method==null||!(method.Invoke(null,null) is int offset)||offset!=8)return;
+                if(method==null||!(method.Invoke(null,null) is int offset)||offset!=8)return false;
                 s_cached=AccessTools.FieldRefAccess<Object,IntPtr>("m_CachedPtr");
+                return WireInstallDescriptorHook(offset)==1;
+            }
+            catch(Exception e)
+            {
+                Plugin.Log.LogWarning("Direct FMOD hook unavailable: "+e.Message);
+                return false;
+            }
+        }
+
+        internal static void Initialize()
+        {
+            if (Application.platform!=RuntimePlatform.WindowsPlayer || IntPtr.Size!=8)
+            {
+                Plugin.Log.LogWarning("Native acoustic DSP unavailable on this platform; using managed DSP");
+                return;
+            }
+            try
+            {
+                if(!LoadNativeLibrary())throw new InvalidOperationException("Native library load or integrity check");
+                if((ulong)WireInputsSize()!=(ulong)sizeof(Inputs))throw new InvalidOperationException("Native DSP ABI");
                 AudioSettings.GetDSPBufferSize(out s_frames,out _);
-                if(s_frames<=0)return;
-                if(WireInstallDescriptorHook(offset)!=1)return;
-                hooked=true;Available=true;HdrProfiles.Load();
+                if(s_frames<=0)throw new InvalidOperationException("DSP buffer size");
+                s_descriptorHook=TryInstallEngineHook();
+                Available=true;
+                if(s_descriptorHook)HdrProfiles.Load();
                 if(!Ears.SyncNative())throw new InvalidOperationException("Native HRTF table");
                 Ears initial=Ears.Current;
                 if(initial!=null)WireReserveVoiceStorage(initial.N,initial.Past,s_frames,AudioSettings.GetConfiguration().numRealVoices);
                 AcousticFilter.SyncNativeFormat();
                 SetEnabled(Plugin.Enabled.Value);
+                if(!s_descriptorHook)
+                {
+                    Plugin.Log.LogInfo("Native acoustic DSP path available through Unity managed callback; direct FMOD and mixer hooks unavailable");
+                    return;
+                }
                 s_mixHook=WireInstallMixHook()==1;SetMixEnabled(Plugin.DynamicMix.Value);
                 s_traceHook=s_mixHook&&WireInstallCompressorHook()==1;
                 if(s_traceHook){SetAdaptive(Plugin.AdaptiveMix.Value);SetMasterPeak(Plugin.MasterPeak.Value);SetTrace(Plugin.AudioTrace.Value);}
@@ -244,7 +269,7 @@ namespace WiresAcoustics
             catch(Exception e)
             {
                 Available=false;
-                if(s_flushHook)WireRestoreFlushTrace();if(s_traceHook)WireRestoreCompressorHook();if(s_mixHook)WireRestoreMixHook();if(hooked)WireRestoreDescriptorHook();
+                if(s_flushHook)WireRestoreFlushTrace();if(s_traceHook)WireRestoreCompressorHook();if(s_mixHook)WireRestoreMixHook();if(s_descriptorHook)WireRestoreDescriptorHook();s_descriptorHook=false;
                 Plugin.Log.LogWarning("Native acoustic DSP unavailable: "+e.Message);
             }
         }
@@ -280,6 +305,12 @@ namespace WiresAcoustics
         {
             if(!Available)return;
             WireCollect();
+            int legacy=Volatile.Read(ref s_legacyVoices);
+            if(legacy!=0 && s_legacyReported==0)
+            {
+                s_legacyReported=legacy;
+                Plugin.Log.LogWarning("Legacy managed DSP used by "+legacy+" voice(s) despite native DSP availability; early callback or voice registration failure");
+            }
             if(s_traceHook)
             {
                 if(!s_adaptiveReported&&WireAdaptiveSeen()!=0){s_adaptiveReported=true;Plugin.Log.LogInfo("SFX HDR window confirmed");}
@@ -292,7 +323,12 @@ namespace WiresAcoustics
                 s_mixReported=true;
                 Plugin.Log.LogInfo("SFX authored level retained; HDR window available");
             }
-            if(!s_reported && (WireRouteSeen()&1)!=0)
+            if(!s_managedReported&&s_managedSeen)
+            {
+                s_managedReported=true;
+                Plugin.Log.LogInfo("Native DSP through Unity managed callback confirmed");
+            }
+            if(s_descriptorHook && !s_reported && (WireRouteSeen()&1)!=0)
             {
                 s_reported=true;
                 Plugin.Log.LogInfo("Native FMOD acoustic callback confirmed");
@@ -301,7 +337,9 @@ namespace WiresAcoustics
         internal static void Shutdown()
         {
             if(!Available)return;
-            SaveTrace(true);Available=false;WireSetEnabled(0);if(s_flushHook)WireRestoreFlushTrace();if(s_traceHook)WireRestoreCompressorHook();if(s_mixHook)WireRestoreMixHook();WireRestoreDescriptorHook();WireTrimVoiceStorage();
+            int legacy=Volatile.Read(ref s_legacyVoices);
+            if(legacy!=0)Plugin.Log.LogInfo("Legacy managed DSP voices this session: "+legacy);
+            SaveTrace(true);Available=false;WireSetEnabled(0);if(s_flushHook)WireRestoreFlushTrace();if(s_traceHook)WireRestoreCompressorHook();if(s_mixHook)WireRestoreMixHook();if(s_descriptorHook)WireRestoreDescriptorHook();s_descriptorHook=false;WireTrimVoiceStorage();
         }
 
         internal sealed class Voice
@@ -324,13 +362,17 @@ namespace WiresAcoustics
             internal static Voice Create(Component owner,Inputs p,int sourceId,bool hdr)
             {
                 if(!Available||owner==null)return null;
-                IntPtr native=s_cached(owner);
+                int id=owner.GetInstanceID();
+                // In callback-only mode the registry key is opaque, never dereferenced.
+                // Keep all engine pointer and layout access behind the validated hook.
+                IntPtr native=s_descriptorHook?s_cached(owner):new IntPtr(((long)(uint)id+1L)<<4);
                 if(native==IntPtr.Zero)return null;
                 Ears ears=Ears.Current;
                 if(ears==null)return null;
-                int id=owner.GetInstanceID();
                 IntPtr h=WireBindOwner(native,id,ears.N,ears.Past,s_frames,&p);
-                if(h==IntPtr.Zero)return null;WireTraceSource(h,sourceId);WireSetHdrRoute(h,hdr?1:0);return new Voice(native,id,h);
+                if(h==IntPtr.Zero)return null;
+                if(s_descriptorHook){WireTraceSource(h,sourceId);WireSetHdrRoute(h,hdr?1:0);}
+                return new Voice(native,id,h);
             }
 
             // Registration exists before the managed route is committed.
@@ -340,7 +382,10 @@ namespace WiresAcoustics
             internal bool Read(float[] data,int channels)
             {
                 if(channels<=0||channels>8||data.Length<channels||data.Length%channels!=0)return true;
-                fixed(float* p=data)return WireReadManaged(m_owner,m_id,m_token,p,data.Length/channels,channels)==1;
+                bool ok;
+                fixed(float* p=data)ok=WireReadManaged(m_owner,m_id,m_token,p,data.Length/channels,channels)==1;
+                if(ok&&!s_managedSeen)s_managedSeen=true;
+                return ok;
             }
             internal float Gain=>WireObservedGain(m_handle);
             internal float Cutoff=>WireObservedCutoff(m_handle);

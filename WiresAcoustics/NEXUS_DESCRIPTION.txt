@@ -1,6 +1,6 @@
 [size=6][b]Wire's Acoustics[/b][/size]
 
-[b]Ray traced sound for Valheim. You hear the room you're in, the walls around you and the world outside.[/b]
+[b]Ray-traced sound for Valheim. Realistic acoustics, spatial audio and HDR mixing: hear the room you're in, the walls around you and the world outside.[/b]
 
 [img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresAcoustics/images/hero.jpg[/img]
 
@@ -10,8 +10,8 @@ In short:
 [*][b]Every space sounds like itself.[/b] A stone hall rings, a log cabin sounds warm, a cave sounds like a cave and open ground is dry.
 [*][b]Walls finally matter.[/b] The fight outside is muffled until you open the door, and you hear it through the window it really comes through.
 [*][b]You know where things are.[/b] Front, back, up and down, not just left and right. Best with headphones.
-[*][b]The world gets bigger.[/b] Far sounds arrive late, lose their highs and carry with the wind instead of cutting off after a few metres.
-[*][b]Rain, wind and sea stay outside,[/b] and get in through the gaps you left.
+[*][b]The world gets bigger.[/b] Far sounds arrive late, lose their highs and carry with the wind instead of abruptly cutting off at their original range.
+[*][b]Rain, wind and sea respond to your shelter,[/b] coming through openings and changing with the materials around you.
 [/list]
 
 Vanilla will sound flat once you go back.
@@ -20,29 +20,33 @@ Inspired by [url=https://www.youtube.com/watch?v=oN4NZ0sDqKQ]Physically-based au
 
 [size=5][b]How it works[/b][/size]
 
-Rays go out from your character's head in every direction, the way light is traced in a renderer. They find out how big the space is, how closed in, what it's made of and where the openings are. Every sound is then shaped by that and by what stands between it and you.
+Rays go out from your character's head in every direction, the way light is traced in a renderer. They find out how big the space is, how closed in, what it's made of and where the openings are. Positional sounds are then shaped by that survey and by their own paths through the world. The mod combines direct transmission, diffraction and alternative paths through openings; it is a real-time acoustic approximation, not a full wave simulation.
 
-Which way a sound is comes from the camera, as you see it. How far it is and what's in the way come from your character's head, so zooming out changes nothing.
+Direction follows the camera, as you see it. Distance, travel time, Doppler and obstruction are measured from your character's head, so moving the third-person camera does not move your acoustic listener away from your character.
 
 [size=5][b]Features[/b][/size]
 
 [list]
 [*][b]Reverb from the real space:[/b] worked out from its size, shape and materials. Furniture, rugs and curtains make a room softer, windows and doors let sound out.
 [*][b]Walls by material:[/b] stone keeps out more than wood, a grate hardly anything. The next room is muffled, not silent.
-[*][b]Sound finds a way:[/b] through windows, doors and roof holes, round corners and over half walls, and it's heard from there. As you step past an edge it changes gradually.
+[*][b]Sound finds a way:[/b] through windows, doors and roof holes, round corners and over half walls. Direct and indirect paths blend in level, tone and direction rather than switching abruptly. Open or close a door, build or remove a wall, and the acoustics adapt.
+[*][b]Volumetric occlusion:[/b] known emitting areas use their actual rotated and scaled geometry. Rays sample how much of a source is visible, so a large fire or machine can be partly hidden behind a wall instead of suddenly becoming muffled. Localized impacts and other point events keep their exact positions. Modded see-through pieces are measured for their open area too.
 [*][b]Hills, rocks and trees[/b] block sound by their size: a trunk barely matters, a boulder takes the highs off, a hill takes a lot.
-[*][b]Distance and air:[/b] natural fading, travel time, Doppler, air that takes the highs off far sounds by the weather, and soft ground that thins distant sounds.
-[*][b]Wind:[/b] carries sound downwind, weakens it upwind, gusts and lulls, and drops to a low rumble when you're sheltered.
-[*][b]Weather and sea:[/b] rain sounds like the roof above you and the sea comes from the real shoreline.
-[*][b]Sounds come from where they're made:[/b] a swing from the weapon, a roar from the head, a chest from its lid, a fire from its flame, crafting from the station. Bigger things sound wider.
-[*][b]HRTF (headphones):[/b] how real people's heads and ears change a sound by its direction, for every sound: left and right, front and back, up and down.
-[*][b]HDR audio:[/b] sound radius, measured clip loudness and actual heard intensity drive a dynamic loudness window, with master peak protection. Ordinary sounds retain their level.
+[*][b]Distance, propagation and Doppler:[/b] natural distance attenuation and travel at 343.4 m/s, without the old half-second delay cap. Approaching and departing sounds change pitch with their relative motion. Eligible positional one-shots are scheduled on the audio DSP clock, and local timed effects are kept alive long enough for their delayed sound to play.
+[*][b]Air and ground:[/b] frequency-dependent air absorption changes with distance and climate, and combines with wall muffling. Soft ground can reduce the low mids of distant sounds; hard surfaces and nearby sounds are largely unaffected.
+[*][b]Wind:[/b] changes how far positional sounds carry according to wind direction, distance, ground and shelter. Ambient wind follows the weather, with gusts and lulls and reduced level and highs in sheltered areas.
+[*][b]Weather and sea:[/b] exterior ambience responds to the openings and materials around you. Rain uses the original Valheim recording, shaped by real overhead roof coverage and material; the sea is heard from the nearby shoreline, with partial obstruction.
+[*][b]Precise sound placement:[/b] weapon swings follow the moving weapon, kicks come from the foot, creature calls from the head, death sounds follow the body, and equipment sounds come from the part being equipped. Chests, doors, ships, fires and crafting machines have localized emitting points or areas; interaction sounds come from the part you actually use.
+[*][b]Independent world sounds:[/b] several fires and machines can be heard at their own positions rather than suppressing one another just because they use the same looping sound. Random loop phases avoid artificial synchronization without affecting music, UI or ambient tracks.
+[*][b]HRTF (headphones):[/b] measured human head-related transfer functions from SADIE II provide directional tone, level and interaural delay for positional sounds. Directions blend smoothly as you turn, including front, back, above and below. Known larger sources can have spatial width.
+[*][b]HDR audio:[/b] a Wwise-inspired dynamic loudness window follows the loudest active sound, using its authored radius, cached measured clip normalization and live processed audio level. Loud effects retain their prominence while ordinary sounds retain their normal baseline level. Unrecognized clips use live measurements without a cached normalization.
+[*][b]Adaptive master peak protection:[/b] limits extreme peaks in the master mix and adapts to repeated overloads to reduce bass distortion when many loud sounds overlap. It uses linked channel gain to preserve the stereo image and adds no lookahead buffer or playback latency.
 [*][b]Extras:[/b] a portal's hum carries through with you, the Mistlands mist no longer lowers the pitch, and the main menu gets the HRTF too.
 [/list]
 
 [size=5][b]Headphones or speakers[/b][/size]
 
-Headphones are best. Turn off Windows Sonic and Dolby Atmos while playing: two spatializers at once sound worse. On speakers, turn HRTF off, as your real head already does that part.
+Headphones are best. Turn off Windows Sonic, Dolby Atmos for Headphones and other headphone spatializers while using HRTF, so the sound is not spatialized twice. For stereo speakers, turn HRTF off. On multichannel surround output (such as 5.1 or 7.1), the mod uses the game's own panning; room and propagation effects remain available.
 
 [size=5][b]Works with[/b][/size]
 
@@ -53,17 +57,26 @@ Headphones are best. Turn off Windows Sonic and Dolby Atmos while playing: two s
 
 [size=5][b]Performance[/b][/size]
 
-Rays run on worker threads and the sound processing on the audio thread. Sounds too quiet to hear aren't processed, and a room is only scanned again when you move or something in it changes.
+Physics raycasts are batched on worker threads, and sample processing runs on the audio thread. Identical propagation queries can share results, known source geometry is cached, and the room survey is reused until movement or geometry changes require another check, with periodic maintenance.
+
+On supported 64-bit Windows player builds, the native SIMD DSP operates inside Valheim's existing audio graph. It uses vectorized HRTF convolution, fractional delays, air absorption and low-pass filters. Settled silent voices skip unnecessary processing, and inaudible filter tails are handled efficiently without deliberately truncating audible tails or delaying reactivation. Audio buffers and eligible emitters are reused to reduce allocation and startup overhead.
+
+New sounds are normally prepared within the same game update and begin with their initial acoustic settings already calculated. The mod does not add a separate DSP processing buffer; intentional sound travel time and the game's own audio buffering still apply. The normal 32-real-voice budget is retained.
+
+Native SIMD DSP is available on compatible Windows x64 systems even when the Unity player binary is not recognized. In that case it runs through Unity's managed audio callback. Direct FMOD processing, HDR mixing and master peak protection still require compatible engine and mixer hooks. The original managed DSP remains available if the native library cannot be used. Actual performance depends on the scene, hardware and settings.
 
 [size=5][b]Settings[/b][/size]
 
 [list]
-[*][b]General:[/b] a switch for each part: Room reverb, Realistic distance, Muffling, HRTF, Travel time, Doppler, Air, Wind, Sound placement, Voice chat, Random loop start.
-[*][b]Tuning:[/b] Reverb strength, HRTF strength, Muffling strength, and advanced source sampling, dynamic mix, HDR dynamics, master peak protection and sound scheduling settings.
+[*][b]General:[/b] Enabled (master switch), Room reverb, Realistic distance, Muffling, HRTF (headphones), Travel time, Doppler (requires Realistic distance), Air, Wind, Sound placement, Voice chat and Random loop start.
+[*][b]Tuning:[/b] Reverb strength (0-2), HRTF strength (0-1), Muffling strength (0-1.5).
+[*][b]Advanced tuning:[/b] Source-volume rays (0, 4, 8, 16 or 32 additional rays; default 16, adapted to source size and distance), Unshaped source sphere radius (0-3 m; default 0 for point sources), Dynamic mix, Adaptive dynamics and Master peak protection. The last three are enabled by default where compatible mixer hooks are available.
 [*][b]Debug:[/b] Debug log, optional audio dropout trace (F8 saves a capture when enabled).
 [/list]
 
-Client side only. Uses Valheim's normal 32 real voices. Native DSP and HDR mixing are available on supported Windows engine builds; spatial acoustics retain a managed fallback.
+[size=5][b]Installation and compatibility[/b][/size]
+
+Requires BepInExPack for Valheim. Install on the client through your mod manager, or place WiresAcoustics.dll in the BepInEx/plugins folder. No server installation is required. Configuration: BepInEx/config/wire.valheim.acoustics.cfg (also editable through a compatible configuration manager).
 
 [size=5][b]Sources[/b][/size]
 
@@ -81,20 +94,21 @@ Wherever I could, the numbers come from measurements and standards instead of be
 [*][b]Room reverb:[/b] [url=https://en.wikipedia.org/wiki/Reverberation]Eyring's formula[/url] with the mean free path (4V/S) and the [url=https://strutt.arup.com/help/Electroacoustics/DCritical.htm]critical distance[/url].
 [*][b]Outside sounds indoors:[/b] checked against [url=https://doi.org/10.3390/ijerph15010149]Locher et al., 2018[/url].
 [*][b]Direction round walls:[/b] the [url=https://en.wikipedia.org/wiki/Precedence_effect]precedence effect[/url] (Haas 1951, Blauert 1983).
-[*][b]HRTF:[/b] the average of 18 real people's measured ears, subjects H3 to H20 of the [url=https://www.york.ac.uk/sadie-project/database.html]SADIE II database[/url] (Armstrong, Thresh and Kearney, University of York, 2018; [url=https://doi.org/10.3390/app8112029]paper[/url]; Apache License 2.0, included). Turned into a filter and a delay per ear and direction, as [url=https://openal-soft.org]OpenAL Soft[/url] does. Of the colour both ears hear together only the broad shape is kept (see below), so Valheim still sounds like Valheim.
+[*][b]HRTF:[/b] the average of 18 real people's measured HRTFs, subjects H3 to H20 of the [url=https://www.york.ac.uk/sadie-project/database.html]SADIE II database[/url] (Armstrong, Thresh and Kearney, University of York, 2018; [url=https://doi.org/10.3390/app8112029]paper[/url]; Apache License 2.0, included). Stored as 64-tap minimum-phase filters and per-ear fractional delays on a grid of 24 elevations and 72 azimuths (48 kHz reference), interpolated between directions and adapted to the output sample rate, following the representation used by [url=https://openal-soft.org]OpenAL Soft[/url]. Of the colour both ears hear together only the broad shape is kept (see below), so Valheim still sounds like Valheim.
 [*][b]Sea as a line source:[/b] [url=https://www.epd.gov.hk/epd/noise_education/web/ENG_EPD_HTML/m1/intro_6.html]Hong Kong EPD[/url].
 [/list]
 
-Not from a source (judgement values):
+Model choices and tuning values (not measurements or universal physical laws):
 
 [list]
 [*][b]Rooms:[/b] heard at half their built size and as furnished homes (Valheim builds are about twice real size and bare), the reverb's loudness and tone, 3 dB softer first reflections and 4 dB darker reverb indoors, how much trees close a space in, what props absorb.
 [*][b]Wind:[/b] 12 dB less and down to 800 Hz in the lee of things, gusts up to 4 dB either way, up to 2 dB louder side-on and 3 dB quieter with your back to it, full wind taken as 12 m/s.
 [*][b]In the way:[/b] how much soft obstacles muffle, a wall counting once however many pieces it's built from, the two rays 8 cm beside every line, where the mod looks for a way round a wall (up to 5.5 m along it).
-[*][b]Distance:[/b] 6 dB more per doubling past the range Valheim gives a sound instead of a cut-off, fires by their range (10 m as full size), the ground between you and a sound taken as flat and like the ground round you.
+[*][b]Distance:[/b] inverse-distance attenuation (6 dB per doubling) anchored to Valheim's authored full-volume distance, fires scaled by their authored range, and local ground used as an approximation of the ground along the path. Propagation and Doppler use a fixed 343.4 m/s (approximately 20 C), rather than a temperature-dependent speed of sound.
 [*][b]Placing:[/b] random bird and insect calls 1 m above whatever is at their spot and not on buildings within 10 m of you (moved out 4 m at a time), your unplaced sounds made placed with a near distance of at least 1 m, a door's sounds 15 cm in from its hinge.
 [*][b]HRTF:[/b] how broad that shape is (2 octaves): the narrow peaks and dips of real ears made everything sound like worse headphones.
-[*][b]Openings:[/b] how big a gap must be to count as an opening (a 10 cm sphere).
+[*][b]Openings:[/b] how big a gap must be to count as an opening (a sphere with 10 cm radius).
+[*][b]HDR and peak protection:[/b] a source-driven loudness window inspired by Wwise, with a 2:1 logical level ratio and 80 ms release. Clip normalization, radius weighting and master peak recovery are tuned for Valheim; this is not Wwise middleware or authored Wwise HDR metadata.
 [/list]
 
 Disclaimer: development is AI assisted. Not fully human or AI.

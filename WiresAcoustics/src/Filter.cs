@@ -862,9 +862,10 @@ namespace WiresAcoustics
                 System.Threading.Volatile.Read(ref m_dspRoute) != 0) return;
             Source.TryGetComponent<PooledSoundRelay>(out m_nativeRelay);
             Component owner = ReferenceEquals(m_nativeRelay, null) ? (Component)this : m_nativeRelay;
-            var group = Source.outputAudioMixerGroup;
+            bool engineHook=NativeAudio.EngineHookAvailable;
+            var group = engineHook ? Source.outputAudioMixerGroup : null;
             m_hdrRoute=group!=null&&group.name=="SFX";
-            NativeAudio.Voice voice = NativeAudio.Voice.Create(owner, NativeInputs(m_snap, !m_primed), Source.GetInstanceID(), m_hdrRoute);
+            NativeAudio.Voice voice = NativeAudio.Voice.Create(owner, NativeInputs(m_snap, !m_primed), engineHook ? Source.GetInstanceID() : 0, m_hdrRoute);
             if (voice == null) return;
             m_native = voice;
             if (System.Threading.Interlocked.CompareExchange(ref m_dspRoute, 1, 0) != 0)
@@ -1089,6 +1090,7 @@ namespace WiresAcoustics
                 {
                     int old = System.Threading.Interlocked.CompareExchange(ref m_dspRoute, 2, 0);
                     route = old == 0 ? 2 : old;
+                    if (old == 0) NativeAudio.NoteLegacyVoice();
                 }
                 if (route == 1)
                 {
