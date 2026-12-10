@@ -12,13 +12,14 @@ namespace ValheimWirePatches
     {
         public const string Guid = "wire.valheimwirepatches";
         public const string Name = "Valheim Wire Patches";
-        public const string Version = "0.1.4";
+        public const string Version = "0.1.5";
 
         internal static Plugin Instance;
 
         internal static ConfigEntry<bool> DoubleClickSound;
         internal static ConfigEntry<bool> TeleportLighting;
         internal static ConfigEntry<bool> LightningLighting;
+        internal static ConfigEntry<bool> RugsOnFloor;
 
         private Harmony _harmony;
 
@@ -26,17 +27,25 @@ namespace ValheimWirePatches
         {
             Instance = this;
 
-            DoubleClickSound = Config.Bind("Fixes", "Double click sound", false,
+            // Valheim Community Patch has these three now. They're under a new heading so that they
+            // start off for everyone, including those who had them on.
+            const string InVcp = "Fixes in Valheim Community Patch";
+            DoubleClickSound = Config.Bind(InVcp, "Double click sound", false,
                 "Inventory tabs and buttons (Craft, Upgrade, Skills, Trophies, Achievements...) play the click sound twice. Only one plays.");
-            TeleportLighting = Config.Bind("Fixes", "Lighting after teleporting", true,
+            TeleportLighting = Config.Bind(InVcp, "Lighting after teleporting", false,
                 "After a portal, a dungeon entrance or loading in, the lighting breaks for a few seconds and comes back in a wave spreading out from you. It stays right.");
-            LightningLighting = Config.Bind("Fixes", "Lighting stuck on lightning flashes", true,
+            LightningLighting = Config.Bind(InVcp, "Lighting stuck on lightning flashes", false,
                 "The lighting can get stuck with a lightning flash in it for a few seconds. It waits until the flash is over.");
+            RugsOnFloor = Config.Bind("Fixes", "Floating rugs", true,
+                "Rugs and carpets hover a few centimetres above the floor. Their edges touch it. On bumpy ground and stones they lie on top of the bumps.");
 
+            foreach (string old in new[] { "Double click sound", "Lighting after teleporting", "Lighting stuck on lightning flashes" })
+                Config.Remove(Config.Bind("Fixes", old, false, "Removed.").Definition);
             Config.Remove(Config.Bind("Performance", "Shadow maps sized to the light", true, "Removed.").Definition);
             Config.Remove(Config.Bind("Fixes", "Shadows for building lights", false, "Removed.").Definition);
 
             TeleportLighting.SettingChanged += (_, __) => ReflectionSnapshots.SettingChanged();
+            RugsOnFloor.SettingChanged += (_, __) => RugFloor.Toggle();
 
             _harmony = new Harmony(Guid);
             foreach (Type type in AccessTools.GetTypesFromAssembly(typeof(Plugin).Assembly))
@@ -46,7 +55,8 @@ namespace ValheimWirePatches
             }
 
             // VPO swaps in its own reflection renderer, which skips the snapshot fixes.
-            VpoCompat.Remove(_harmony, Logger, AccessTools.Method(typeof(ReflectionUpdate), "Start"), "ValheimPerformanceOptimizations.Patches.VPOReflectionRenderer");
+            if (TeleportLighting.Value || LightningLighting.Value)
+                VpoCompat.Remove(_harmony, Logger, AccessTools.Method(typeof(ReflectionUpdate), "Start"), "ValheimPerformanceOptimizations.Patches.VPOReflectionRenderer");
         }
 
         // Invoke() targets for ReflectionSnapshots

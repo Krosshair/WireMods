@@ -1,0 +1,6 @@
+backup/
+_removed/
+bin/
+obj/
+*.png
+*.dll

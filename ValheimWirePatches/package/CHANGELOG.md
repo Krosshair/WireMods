@@ -1,3 +1,8 @@
+# 0.1.5
+
+* Fixed: rugs and carpets floated above the floor. They now lie on whatever is under them, bumps and stones included.
+* The double click sound and both lighting fixes are now off, since Valheim Community Patch has them. You can turn them back on in the settings.
+
 # 0.1.4
 
 * Works with Valheim Performance Optimizations: its reflection probe replacement is turned off, since it skipped the reflection fixes.

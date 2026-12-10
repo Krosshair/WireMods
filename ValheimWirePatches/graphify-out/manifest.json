@@ -1,0 +1,56 @@
+{
+  "package/manifest.json": {
+    "mtime": 1793187581.4511654,
+    "seen": 1796915518.093586,
+    "ast_hash": "8875198ab44e5a264e17d0022261ed6b",
+    "semantic_hash": "8875198ab44e5a264e17d0022261ed6b"
+  },
+  "src/DoubleClickSound.cs": {
+    "mtime": 1793130078.0317469,
+    "seen": 1796915518.0935907,
+    "ast_hash": "9916cc37afbcf6743d2c11af201f65ce",
+    "semantic_hash": "9916cc37afbcf6743d2c11af201f65ce"
+  },
+  "src/Plugin.cs": {
+    "mtime": 1796915416.9259932,
+    "seen": 1796915518.0935931,
+    "ast_hash": "0940e59c947ccd9060798468076539b4",
+    "semantic_hash": "0940e59c947ccd9060798468076539b4"
+  },
+  "src/ReflectionSnapshots.cs": {
+    "mtime": 1793125510.014812,
+    "seen": 1796915518.093594,
+    "ast_hash": "6fb98a928cc97a4171c03295133ccccb",
+    "semantic_hash": "6fb98a928cc97a4171c03295133ccccb"
+  },
+  "src/RugFloor.cs": {
+    "mtime": 1796915416.9259932,
+    "seen": 1796915518.0935948,
+    "ast_hash": "9427fd0454a5e308d7537d07ed16c438",
+    "semantic_hash": "9427fd0454a5e308d7537d07ed16c438"
+  },
+  "src/ValheimWirePatches.csproj": {
+    "mtime": 1796915416.9264953,
+    "seen": 1796915518.093596,
+    "ast_hash": "aebc2237247ad4476177be6b0e3d43cf",
+    "semantic_hash": "aebc2237247ad4476177be6b0e3d43cf"
+  },
+  "src/VpoCompat.cs": {
+    "mtime": 1793187405.7269897,
+    "seen": 1796915518.0935967,
+    "ast_hash": "281e0b2fd73fbf3371e07cae0a5471df",
+    "semantic_hash": "281e0b2fd73fbf3371e07cae0a5471df"
+  },
+  "package/CHANGELOG.md": {
+    "mtime": 1796915491.6906242,
+    "seen": 1796915518.0935977,
+    "ast_hash": "7b7e4f8dac203e52c4cb079a22a0e7e7",
+    "semantic_hash": "7b7e4f8dac203e52c4cb079a22a0e7e7"
+  },
+  "package/README.md": {
+    "mtime": 1796915491.6906242,
+    "seen": 1796915518.0935984,
+    "ast_hash": "3ef0434079f6c817f7b31bfc5ef8f6f8",
+    "semantic_hash": "3ef0434079f6c817f7b31bfc5ef8f6f8"
+  }
+}
