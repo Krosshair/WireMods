@@ -1,8 +1,7 @@
 // Runtime binding candidate. Only the exact engine build may install the
 // descriptor callsite redirect. Engine ownership and the release callback stay native.
 #include "NativeDsp.cpp"
-#define NOMINMAX
-#include <windows.h>
+#include "Platform.h"
 #include <climits>
 #include <mutex>
 #include <atomic>
@@ -70,7 +69,7 @@ static std::atomic<bool> g_meter{false},g_diagnostics{false},g_probe{false};
 static std::atomic<unsigned> g_routeSeen{0};
 static std::atomic<int64_t> g_ticks{0},g_ticksFull{0},g_ticksPlain{0},g_peak{0};
 static std::atomic<int> g_calls{0},g_hrtfCalls{0},g_callsFull{0},g_callsPlain{0},g_callsSilent{0},g_channels{0},g_length{0};
-static int64_t nowTicks(){LARGE_INTEGER q;QueryPerformanceCounter(&q);return q.QuadPart;}
+static int64_t nowTicks(){return wireTicks();}
 static double energy(const float* d,int n){double e=0.;for(int i=0;i<n;i++)e+=d[i]*d[i];return e;}
 struct NativeMeter {
  struct Packet {
@@ -115,7 +114,7 @@ struct BoundVoice {
  std::atomic<int> middle{1};
  uint64_t snapGen=0,primeGen=0,usedSnap=0,usedPrime=0;
  bool ready=false;
- SRWLOCK callbackLock=SRWLOCK_INIT;
+ WireCallbackLock callbackLock;
  std::vector<float> left,right;
  float lastX=0,lastY=0,lastZ=0,lastAmount=-1,dl=0,dr=0;
  int earId=0;
@@ -151,8 +150,8 @@ struct BoundVoice {
   if(!in||!out||frames<1||frames>(unsigned)(INT_MAX/8)||ch<1||ch>8||ch!=outch)return false;
   // Unity's original script buffer lock also serializes calls. Preserve state
   // if the same owner is attached to multiple graphs or devices.
-  AcquireSRWLockExclusive(&callbackLock);
-  struct Unlock{SRWLOCK* p;~Unlock(){ReleaseSRWLockExclusive(p);}} unlock{&callbackLock};
+  callbackLock.lock();
+  struct Unlock{WireCallbackLock* p;~Unlock(){p->unlock();}} unlock{&callbackLock};
   if(middle.load(std::memory_order_acquire)&4){front=middle.exchange(front,std::memory_order_acq_rel)&3;ready=true;}
   if(!ready)return false;
   const auto& slot=slots[front];const Inputs& v=slot.p;
@@ -404,6 +403,7 @@ EXPORT int WireBlendCurrent(float x,float y,float z,float amount,float* l,float*
  ReadGuard guard;auto t=g_ear.load(std::memory_order_seq_cst);if(!t)return 0;t->blend(x,y,z,amount,l,r,*dl,*dr);return 1;
 }
 
+#if defined(_WIN32)
 // The descriptor is a stack object in GetOrCreateDSP. FMOD copies it.
 // Retain its release function and userdata, and never move the DSP graph.
 using ReadFn=int(*)(void*,float*,float*,unsigned,int,int);
@@ -591,3 +591,5 @@ EXPORT int WireRestoreDescriptorHook(){
 #include "MixTrace.h"
 #include "FrameTrace.h"
 // Default FMOD codec pools: no reservation hook in the release build.
+
+#endif // Windows engine hooks

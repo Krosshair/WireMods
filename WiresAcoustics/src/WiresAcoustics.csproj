@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net472</TargetFramework>
-    <Version>0.10.3</Version>
+    <Version>0.10.4</Version>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <AssemblyName>WiresAcoustics</AssemblyName>
@@ -35,6 +35,8 @@
     <Compile Remove="ProfilerCounter.cs" />
     <EmbeddedResource Include="ku100.bin" LogicalName="ku100.bin" />
     <PackResource Include="hdr_envelopes.bin;WireNativeBinding.dll" />
+    <PackResource Include="WireNativeBinding-linux-x64.so" />
+    <PackResource Include="WireNativeBinding-macos.dylib" />
     <PackResource Include="wireacoustics.bundle" Condition="Exists('wireacoustics.bundle')" />
   </ItemGroup>
   <!-- Build from the original resources on every machine. No stale checked-in

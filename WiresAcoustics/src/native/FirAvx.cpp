@@ -1,4 +1,8 @@
+#if defined(__aarch64__)
+#include "NeonCompat.h"
+#else
 #include <immintrin.h>
+#endif
 // Eight consecutive outputs, same eight accumulator streams and reduction
 // order as the scalar-output SSE kernel. No FMA or reassociation.
 static inline __m256 outputs(const float* h,const float* x,int n){

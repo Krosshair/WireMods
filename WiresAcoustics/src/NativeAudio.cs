@@ -117,61 +117,218 @@ namespace WiresAcoustics
         {
             if(Available && s_mixHook)WireSetMixEnabled(value?1:0);
         }
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern UIntPtr WireInputsSize();
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern IntPtr WireBindOwner(IntPtr owner,int id,int taps,int past,int frames,Inputs* p);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern int WireUnbindOwner(IntPtr owner,int id,IntPtr handle);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern void WireEnableRoute(IntPtr handle);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern ulong WireToken(IntPtr handle);
+        [DllImport(Library, EntryPoint="WireInputsSize", CallingConvention=CallingConvention.Cdecl)]
+        private static extern UIntPtr WinWireInputsSize();
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate UIntPtr DWireInputsSize();
+        private static DWireInputsSize UnixWireInputsSize;
+        private static UIntPtr WireInputsSize() { return s_windows?WinWireInputsSize():UnixWireInputsSize(); }
+        [DllImport(Library, EntryPoint="WireBindOwner", CallingConvention=CallingConvention.Cdecl)]
+        private static extern IntPtr WinWireBindOwner(IntPtr owner,int id,int taps,int past,int frames,Inputs* p);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate IntPtr DWireBindOwner(IntPtr owner,int id,int taps,int past,int frames,Inputs* p);
+        private static DWireBindOwner UnixWireBindOwner;
+        private static IntPtr WireBindOwner(IntPtr owner,int id,int taps,int past,int frames,Inputs* p) { return s_windows?WinWireBindOwner(owner,id,taps,past,frames,p):UnixWireBindOwner(owner,id,taps,past,frames,p); }
+        [DllImport(Library, EntryPoint="WireUnbindOwner", CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WinWireUnbindOwner(IntPtr owner,int id,IntPtr handle);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int DWireUnbindOwner(IntPtr owner,int id,IntPtr handle);
+        private static DWireUnbindOwner UnixWireUnbindOwner;
+        private static int WireUnbindOwner(IntPtr owner,int id,IntPtr handle) { return s_windows?WinWireUnbindOwner(owner,id,handle):UnixWireUnbindOwner(owner,id,handle); }
+        [DllImport(Library, EntryPoint="WireEnableRoute", CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WinWireEnableRoute(IntPtr handle);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void DWireEnableRoute(IntPtr handle);
+        private static DWireEnableRoute UnixWireEnableRoute;
+        private static void WireEnableRoute(IntPtr handle) { if(s_windows)WinWireEnableRoute(handle);else UnixWireEnableRoute(handle); }
+        [DllImport(Library, EntryPoint="WireToken", CallingConvention=CallingConvention.Cdecl)]
+        private static extern ulong WinWireToken(IntPtr handle);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate ulong DWireToken(IntPtr handle);
+        private static DWireToken UnixWireToken;
+        private static ulong WireToken(IntPtr handle) { return s_windows?WinWireToken(handle):UnixWireToken(handle); }
         [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
         private static extern void WireTraceSource(IntPtr handle,int source);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern void WireSetHdrRoute(IntPtr handle,int on);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern void WireSetHdrMetadata(IntPtr handle,float scale,int cached);
+        [DllImport(Library, EntryPoint="WireSetHdrRoute", CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WinWireSetHdrRoute(IntPtr handle,int on);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void DWireSetHdrRoute(IntPtr handle,int on);
+        private static DWireSetHdrRoute UnixWireSetHdrRoute;
+        private static void WireSetHdrRoute(IntPtr handle,int on) { if(s_windows)WinWireSetHdrRoute(handle,on);else UnixWireSetHdrRoute(handle,on); }
+        [DllImport(Library, EntryPoint="WireSetHdrMetadata", CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WinWireSetHdrMetadata(IntPtr handle,float scale,int cached);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void DWireSetHdrMetadata(IntPtr handle,float scale,int cached);
+        private static DWireSetHdrMetadata UnixWireSetHdrMetadata;
+        private static void WireSetHdrMetadata(IntPtr handle,float scale,int cached) { if(s_windows)WinWireSetHdrMetadata(handle,scale,cached);else UnixWireSetHdrMetadata(handle,scale,cached); }
         [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
         private static extern uint WireHdrCacheSeen();
         [DllImport(Library, CallingConvention=CallingConvention.Cdecl, CharSet=CharSet.Unicode)]
         private static extern int WireSaveVoiceTrace(string path);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern int WirePublish(IntPtr handle,Inputs* p);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern int WireReadManaged(IntPtr owner,int id,ulong token,float* data,int frames,int channels);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern float WireObservedGain(IntPtr handle);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern float WireObservedCutoff(IntPtr handle);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern void WireSetFormat(int rate,float strength);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern void WireSetEnabled(int value);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern int WireUploadEars(int rows,int cols,int taps,int past,float* heights,float* data,float* delays,float* sinc);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern int WireUploadAir(int rate,int entries,float bypass,float* data,byte* counts);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern void WireSetDiagnostics(int meter,int diagnostic,int probe);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern int WireEnsureMeter(IntPtr handle);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern void WireReadMeter(IntPtr handle,out double input,out double output,out long samples,out long dropped);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        internal static extern long WireTakeTicks(out int calls,out int hrtf);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        internal static extern void WireTakeDiagnostics(out long full,out long plain,out long peak,out int a,out int b,out int silent);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        internal static extern void WireObservedFormat(out int channels,out int length);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern void WireCollect();
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern void WireReserveVoiceStorage(int taps,int past,int frames,int count);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern void WireTrimVoiceStorage();
+        [DllImport(Library, EntryPoint="WirePublish", CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WinWirePublish(IntPtr handle,Inputs* p);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int DWirePublish(IntPtr handle,Inputs* p);
+        private static DWirePublish UnixWirePublish;
+        private static int WirePublish(IntPtr handle,Inputs* p) { return s_windows?WinWirePublish(handle,p):UnixWirePublish(handle,p); }
+        [DllImport(Library, EntryPoint="WireReadManaged", CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WinWireReadManaged(IntPtr owner,int id,ulong token,float* data,int frames,int channels);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int DWireReadManaged(IntPtr owner,int id,ulong token,float* data,int frames,int channels);
+        private static DWireReadManaged UnixWireReadManaged;
+        private static int WireReadManaged(IntPtr owner,int id,ulong token,float* data,int frames,int channels) { return s_windows?WinWireReadManaged(owner,id,token,data,frames,channels):UnixWireReadManaged(owner,id,token,data,frames,channels); }
+        [DllImport(Library, EntryPoint="WireObservedGain", CallingConvention=CallingConvention.Cdecl)]
+        private static extern float WinWireObservedGain(IntPtr handle);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate float DWireObservedGain(IntPtr handle);
+        private static DWireObservedGain UnixWireObservedGain;
+        private static float WireObservedGain(IntPtr handle) { return s_windows?WinWireObservedGain(handle):UnixWireObservedGain(handle); }
+        [DllImport(Library, EntryPoint="WireObservedCutoff", CallingConvention=CallingConvention.Cdecl)]
+        private static extern float WinWireObservedCutoff(IntPtr handle);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate float DWireObservedCutoff(IntPtr handle);
+        private static DWireObservedCutoff UnixWireObservedCutoff;
+        private static float WireObservedCutoff(IntPtr handle) { return s_windows?WinWireObservedCutoff(handle):UnixWireObservedCutoff(handle); }
+        [DllImport(Library, EntryPoint="WireSetFormat", CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WinWireSetFormat(int rate,float strength);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void DWireSetFormat(int rate,float strength);
+        private static DWireSetFormat UnixWireSetFormat;
+        private static void WireSetFormat(int rate,float strength) { if(s_windows)WinWireSetFormat(rate,strength);else UnixWireSetFormat(rate,strength); }
+        [DllImport(Library, EntryPoint="WireSetEnabled", CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WinWireSetEnabled(int value);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void DWireSetEnabled(int value);
+        private static DWireSetEnabled UnixWireSetEnabled;
+        private static void WireSetEnabled(int value) { if(s_windows)WinWireSetEnabled(value);else UnixWireSetEnabled(value); }
+        [DllImport(Library, EntryPoint="WireUploadEars", CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WinWireUploadEars(int rows,int cols,int taps,int past,float* heights,float* data,float* delays,float* sinc);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int DWireUploadEars(int rows,int cols,int taps,int past,float* heights,float* data,float* delays,float* sinc);
+        private static DWireUploadEars UnixWireUploadEars;
+        private static int WireUploadEars(int rows,int cols,int taps,int past,float* heights,float* data,float* delays,float* sinc) { return s_windows?WinWireUploadEars(rows,cols,taps,past,heights,data,delays,sinc):UnixWireUploadEars(rows,cols,taps,past,heights,data,delays,sinc); }
+        [DllImport(Library, EntryPoint="WireUploadAir", CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WinWireUploadAir(int rate,int entries,float bypass,float* data,byte* counts);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int DWireUploadAir(int rate,int entries,float bypass,float* data,byte* counts);
+        private static DWireUploadAir UnixWireUploadAir;
+        private static int WireUploadAir(int rate,int entries,float bypass,float* data,byte* counts) { return s_windows?WinWireUploadAir(rate,entries,bypass,data,counts):UnixWireUploadAir(rate,entries,bypass,data,counts); }
+        [DllImport(Library, EntryPoint="WireSetDiagnostics", CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WinWireSetDiagnostics(int meter,int diagnostic,int probe);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void DWireSetDiagnostics(int meter,int diagnostic,int probe);
+        private static DWireSetDiagnostics UnixWireSetDiagnostics;
+        private static void WireSetDiagnostics(int meter,int diagnostic,int probe) { if(s_windows)WinWireSetDiagnostics(meter,diagnostic,probe);else UnixWireSetDiagnostics(meter,diagnostic,probe); }
+        [DllImport(Library, EntryPoint="WireEnsureMeter", CallingConvention=CallingConvention.Cdecl)]
+        private static extern int WinWireEnsureMeter(IntPtr handle);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int DWireEnsureMeter(IntPtr handle);
+        private static DWireEnsureMeter UnixWireEnsureMeter;
+        private static int WireEnsureMeter(IntPtr handle) { return s_windows?WinWireEnsureMeter(handle):UnixWireEnsureMeter(handle); }
+        [DllImport(Library, EntryPoint="WireReadMeter", CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WinWireReadMeter(IntPtr handle,out double input,out double output,out long samples,out long dropped);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void DWireReadMeter(IntPtr handle,out double input,out double output,out long samples,out long dropped);
+        private static DWireReadMeter UnixWireReadMeter;
+        private static void WireReadMeter(IntPtr handle,out double input,out double output,out long samples,out long dropped) { if(s_windows)WinWireReadMeter(handle,out input,out output,out samples,out dropped);else UnixWireReadMeter(handle,out input,out output,out samples,out dropped); }
+        [DllImport(Library, EntryPoint="WireTakeTicks", CallingConvention=CallingConvention.Cdecl)]
+        private static extern long WinWireTakeTicks(out int calls,out int hrtf);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate long DWireTakeTicks(out int calls,out int hrtf);
+        private static DWireTakeTicks UnixWireTakeTicks;
+        internal static long WireTakeTicks(out int calls,out int hrtf) { if(s_windows)return WinWireTakeTicks(out calls,out hrtf);return UnixTicks(UnixWireTakeTicks(out calls,out hrtf)); }
+        [DllImport(Library, EntryPoint="WireTakeDiagnostics", CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WinWireTakeDiagnostics(out long full,out long plain,out long peak,out int a,out int b,out int silent);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void DWireTakeDiagnostics(out long full,out long plain,out long peak,out int a,out int b,out int silent);
+        private static DWireTakeDiagnostics UnixWireTakeDiagnostics;
+        internal static void WireTakeDiagnostics(out long full,out long plain,out long peak,out int a,out int b,out int silent) { if(s_windows){WinWireTakeDiagnostics(out full,out plain,out peak,out a,out b,out silent);return;}UnixWireTakeDiagnostics(out full,out plain,out peak,out a,out b,out silent);full=UnixTicks(full);plain=UnixTicks(plain);peak=UnixTicks(peak); }
+        [DllImport(Library, EntryPoint="WireObservedFormat", CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WinWireObservedFormat(out int channels,out int length);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void DWireObservedFormat(out int channels,out int length);
+        private static DWireObservedFormat UnixWireObservedFormat;
+        internal static void WireObservedFormat(out int channels,out int length) { if(s_windows)WinWireObservedFormat(out channels,out length);else UnixWireObservedFormat(out channels,out length); }
+        [DllImport(Library, EntryPoint="WireCollect", CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WinWireCollect();
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void DWireCollect();
+        private static DWireCollect UnixWireCollect;
+        private static void WireCollect() { if(s_windows)WinWireCollect();else UnixWireCollect(); }
+        [DllImport(Library, EntryPoint="WireReserveVoiceStorage", CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WinWireReserveVoiceStorage(int taps,int past,int frames,int count);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void DWireReserveVoiceStorage(int taps,int past,int frames,int count);
+        private static DWireReserveVoiceStorage UnixWireReserveVoiceStorage;
+        private static void WireReserveVoiceStorage(int taps,int past,int frames,int count) { if(s_windows)WinWireReserveVoiceStorage(taps,past,frames,count);else UnixWireReserveVoiceStorage(taps,past,frames,count); }
+        [DllImport(Library, EntryPoint="WireTrimVoiceStorage", CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WinWireTrimVoiceStorage();
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void DWireTrimVoiceStorage();
+        private static DWireTrimVoiceStorage UnixWireTrimVoiceStorage;
+        private static void WireTrimVoiceStorage() { if(s_windows)WinWireTrimVoiceStorage();else UnixWireTrimVoiceStorage(); }
 
+        private static bool s_windows;
+        private static bool s_mac;
+        private static IntPtr s_unixModule;
+        [DllImport("libdl.so.2", EntryPoint="dlopen")] private static extern IntPtr LinuxOpen(string path,int flags);
+        [DllImport("libdl.so.2", EntryPoint="dlsym")] private static extern IntPtr LinuxSymbol(IntPtr handle,string name);
+        [DllImport("libdl.so.2", EntryPoint="dlclose")] private static extern int LinuxClose(IntPtr handle);
+        [DllImport("/usr/lib/libSystem.B.dylib", EntryPoint="dlopen")] private static extern IntPtr MacOpen(string path,int flags);
+        [DllImport("/usr/lib/libSystem.B.dylib", EntryPoint="dlsym")] private static extern IntPtr MacSymbol(IntPtr handle,string name);
+        [DllImport("/usr/lib/libSystem.B.dylib", EntryPoint="dlclose")] private static extern int MacClose(IntPtr handle);
+
+        private static string NativeResource()
+        {
+            if(IntPtr.Size!=8)return null;
+            // Keep the published Windows route unchanged.
+            if(Application.platform==RuntimePlatform.WindowsPlayer)return Library;
+            // dlopen validates the process ABI. Mach-O universal binary selects
+            // the right slice natively, including x64 under Rosetta.
+            if(Application.platform==RuntimePlatform.LinuxPlayer)
+                return "WireNativeBinding-linux-x64.so";
+            if(Application.platform==RuntimePlatform.OSXPlayer)
+                return "WireNativeBinding-macos.dylib";
+            return null;
+        }
+        private static long UnixTicks(long ticks)
+        {
+            long hz=System.Diagnostics.Stopwatch.Frequency;
+            return hz==10000000L?ticks:(long)(ticks*(hz/10000000.0));
+        }
+        private static T Bind<T>(IntPtr module,string symbol) where T:class
+        {
+            IntPtr address=s_mac?MacSymbol(module,symbol):LinuxSymbol(module,symbol);
+            if(address==IntPtr.Zero)throw new EntryPointNotFoundException(symbol);
+            return (T)(object)Marshal.GetDelegateForFunctionPointer(address,typeof(T));
+        }
+        private static void BindUnix(IntPtr module)
+        {
+            UnixWireInputsSize = Bind<DWireInputsSize>(module, "WireInputsSize");
+            UnixWireBindOwner = Bind<DWireBindOwner>(module, "WireBindOwner");
+            UnixWireUnbindOwner = Bind<DWireUnbindOwner>(module, "WireUnbindOwner");
+            UnixWireEnableRoute = Bind<DWireEnableRoute>(module, "WireEnableRoute");
+            UnixWireToken = Bind<DWireToken>(module, "WireToken");
+            UnixWireSetHdrRoute = Bind<DWireSetHdrRoute>(module, "WireSetHdrRoute");
+            UnixWireSetHdrMetadata = Bind<DWireSetHdrMetadata>(module, "WireSetHdrMetadata");
+            UnixWirePublish = Bind<DWirePublish>(module, "WirePublish");
+            UnixWireReadManaged = Bind<DWireReadManaged>(module, "WireReadManaged");
+            UnixWireObservedGain = Bind<DWireObservedGain>(module, "WireObservedGain");
+            UnixWireObservedCutoff = Bind<DWireObservedCutoff>(module, "WireObservedCutoff");
+            UnixWireSetFormat = Bind<DWireSetFormat>(module, "WireSetFormat");
+            UnixWireSetEnabled = Bind<DWireSetEnabled>(module, "WireSetEnabled");
+            UnixWireUploadEars = Bind<DWireUploadEars>(module, "WireUploadEars");
+            UnixWireUploadAir = Bind<DWireUploadAir>(module, "WireUploadAir");
+            UnixWireSetDiagnostics = Bind<DWireSetDiagnostics>(module, "WireSetDiagnostics");
+            UnixWireEnsureMeter = Bind<DWireEnsureMeter>(module, "WireEnsureMeter");
+            UnixWireReadMeter = Bind<DWireReadMeter>(module, "WireReadMeter");
+            UnixWireTakeTicks = Bind<DWireTakeTicks>(module, "WireTakeTicks");
+            UnixWireTakeDiagnostics = Bind<DWireTakeDiagnostics>(module, "WireTakeDiagnostics");
+            UnixWireObservedFormat = Bind<DWireObservedFormat>(module, "WireObservedFormat");
+            UnixWireCollect = Bind<DWireCollect>(module, "WireCollect");
+            UnixWireReserveVoiceStorage = Bind<DWireReserveVoiceStorage>(module, "WireReserveVoiceStorage");
+            UnixWireTrimVoiceStorage = Bind<DWireTrimVoiceStorage>(module, "WireTrimVoiceStorage");
+        }
         private static string Hash(byte[] bytes)
         {
             using (var sha=SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","");
@@ -189,13 +346,16 @@ namespace WiresAcoustics
         private static bool LoadNativeLibrary()
         {
             if(s_libraryReady)return true;
-            if(Application.platform!=RuntimePlatform.WindowsPlayer || IntPtr.Size!=8)return false;
-            byte[] binary=PackedResources.Read(Library);
+            string resource=NativeResource();
+            if(resource==null)return false;
+            s_windows=Application.platform==RuntimePlatform.WindowsPlayer;
+            s_mac=Application.platform==RuntimePlatform.OSXPlayer;
+            byte[] binary=PackedResources.Read(resource);
             if(binary==null)return false;
             string hash=Hash(binary);
             string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"WireMods","Native",hash);
             Directory.CreateDirectory(folder);
-            string file=Path.Combine(folder,Library);
+            string file=Path.Combine(folder,resource);
             if(!File.Exists(file))
             {
                 string staging=file+"."+Guid.NewGuid().ToString("N")+".new";
@@ -203,6 +363,16 @@ namespace WiresAcoustics
                 try{File.Move(staging,file);}catch(IOException){if(!File.Exists(file))throw;}
             }
             if(Hash(File.ReadAllBytes(file))!=hash)return false;
+            if(!s_windows)
+            {
+                IntPtr handle=s_mac?MacOpen(file,6):LinuxOpen(file,2);
+                if(handle==IntPtr.Zero)return false;
+                try { BindUnix(handle); }
+                catch { if(s_mac)MacClose(handle);else LinuxClose(handle);throw; }
+                s_unixModule=handle;
+                s_libraryReady=true;
+                return true;
+            }
             IntPtr existing=GetModuleHandleW(Library);
             if(existing!=IntPtr.Zero&&!string.Equals(ModulePath(existing),file,StringComparison.OrdinalIgnoreCase))return false;
             IntPtr module=LoadLibraryW(file);
@@ -235,7 +405,7 @@ namespace WiresAcoustics
 
         internal static void Initialize()
         {
-            if (Application.platform!=RuntimePlatform.WindowsPlayer || IntPtr.Size!=8)
+            if (IntPtr.Size!=8)
             {
                 Plugin.Log.LogWarning("Native acoustic DSP unavailable on this platform; using managed DSP");
                 return;
@@ -246,7 +416,7 @@ namespace WiresAcoustics
                 if((ulong)WireInputsSize()!=(ulong)sizeof(Inputs))throw new InvalidOperationException("Native DSP ABI");
                 AudioSettings.GetDSPBufferSize(out s_frames,out _);
                 if(s_frames<=0)throw new InvalidOperationException("DSP buffer size");
-                s_descriptorHook=TryInstallEngineHook();
+                s_descriptorHook=s_windows&&TryInstallEngineHook();
                 Available=true;
                 if(s_descriptorHook)HdrProfiles.Load();
                 if(!Ears.SyncNative())throw new InvalidOperationException("Native HRTF table");

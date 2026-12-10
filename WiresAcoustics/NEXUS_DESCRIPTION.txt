@@ -59,11 +59,11 @@ Headphones are best. Turn off Windows Sonic, Dolby Atmos for Headphones and othe
 
 Physics raycasts are batched on worker threads, and sample processing runs on the audio thread. Identical propagation queries can share results, known source geometry is cached, and the room survey is reused until movement or geometry changes require another check, with periodic maintenance.
 
-On supported 64-bit Windows player builds, the native SIMD DSP operates inside Valheim's existing audio graph. It uses vectorized HRTF convolution, fractional delays, air absorption and low-pass filters. Settled silent voices skip unnecessary processing, and inaudible filter tails are handled efficiently without deliberately truncating audible tails or delaying reactivation. Audio buffers and eligible emitters are reused to reduce allocation and startup overhead.
+On compatible 64-bit player builds, native SIMD DSP operates inside Valheim's existing audio graph. It uses vectorized HRTF convolution, fractional delays, air absorption and low-pass filters. Settled silent voices skip unnecessary processing, and inaudible filter tails are handled efficiently without deliberately truncating audible tails or delaying reactivation. Audio buffers and eligible emitters are reused to reduce allocation and startup overhead.
 
 New sounds are normally prepared within the same game update and begin with their initial acoustic settings already calculated. The mod does not add a separate DSP processing buffer; intentional sound travel time and the game's own audio buffering still apply. The normal 32-real-voice budget is retained.
 
-Native SIMD DSP is available on compatible Windows x64 systems even when the Unity player binary is not recognized. In that case it runs through Unity's managed audio callback. Direct FMOD processing, HDR mixing and master peak protection still require compatible engine and mixer hooks. The original managed DSP remains available if the native library cannot be used. Actual performance depends on the scene, hardware and settings.
+Native SIMD DSP builds are available for Windows x64, Linux x64 and macOS (Intel and Apple Silicon). On Linux, macOS and unrecognized Windows engine builds, processing uses Unity's managed audio callback. Direct FMOD processing, HDR mixing and master peak protection require compatible Windows engine and mixer hooks. The original managed DSP remains available if the native library cannot be used. Actual performance depends on the scene, hardware and settings.
 
 [size=5][b]Settings[/b][/size]
 

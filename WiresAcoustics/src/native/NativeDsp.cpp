@@ -1,13 +1,25 @@
 // Native acoustic DSP kernels, included by Binding.cpp.
+#if defined(__aarch64__)
+#include "NeonCompat.h"
+#else
 #include <emmintrin.h>
+#endif
+#ifdef _MSC_VER
 #include <intrin.h>
+#elif !defined(__aarch64__)
+#include <cpuid.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <vector>
 #include <new>
+#ifdef _WIN32
 #define EXPORT extern "C" __declspec(dllexport)
+#else
+#define EXPORT extern "C" __attribute__((visibility("default")))
+#endif
 static inline float sum4(__m128 v){float x[4];_mm_storeu_ps(x,v);return ((x[0]+x[1])+x[2])+x[3];}
 static inline __m128 mul(const float* a,const float* b){return _mm_mul_ps(_mm_loadu_ps(a),_mm_loadu_ps(b));}
 static inline float fir(const float* h,const float* x,int n){
@@ -125,12 +137,30 @@ static void delayScalar(const float* x,float* o,int n,float from,float to,const 
  o[i]=sumDelay(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(q-3),a),_mm_mul_ps(_mm_loadu_ps(q+1),b)));}
 }
 static bool supportsAvx2(){
+#if defined(__aarch64__)
+ return true; // paired NEON lanes implement the same eight-output kernels
+#elif defined(_MSC_VER)
  int r[4]={};__cpuid(r,0);if(r[0]<7)return false;
  __cpuid(r,1);if((r[2]&0x18000000)!=0x18000000||(_xgetbv(0)&6)!=6)return false;
  __cpuidex(r,7,0);return (r[1]&(1<<5))!=0;
+#else
+ unsigned a,b,c,d;
+ if(!__get_cpuid(1,&a,&b,&c,&d)||(c&0x18000000)!=0x18000000)return false;
+ unsigned lo,hi;asm volatile("xgetbv":"=a"(lo),"=d"(hi):"c"(0));
+ if((lo&6)!=6||__get_cpuid_max(0,nullptr)<7)return false;
+ __cpuid_count(7,0,a,b,c,d);return (b&(1u<<5))!=0;
+#endif
 }
 static const bool s_avx2=supportsAvx2();
-static bool supportsFma(){int r[4]={};__cpuid(r,1);return s_avx2&&(r[2]&(1<<12))!=0;}
+static bool supportsFma(){
+#if defined(__aarch64__)
+ return true;
+#elif defined(_MSC_VER)
+ int r[4]={};__cpuid(r,1);return s_avx2&&(r[2]&(1<<12))!=0;
+#else
+ unsigned a,b,c,d;return s_avx2&&__get_cpuid(1,&a,&b,&c,&d)&&(c&(1u<<12));
+#endif
+}
 static const bool s_fma=supportsFma();
 void WireFirBlock8(const float*,const float*,const float*,const float*,int,float*,int);
 void WireFirMoving(float*,float*,const float*,const float*,const float*,const float*,int,float*,int);
@@ -419,11 +449,15 @@ struct Dsp {
   if((p.flags&Active)==0)return true;
   // Perceptually lossless: single-precision subnormals are below -758 dBFS.
   // Limit FTZ/DAZ to our own sample processor; never change Unity's FP mode.
+  #if defined(__aarch64__)
+  WireDenormalScope denormals;
+  #else
   struct DenormalScope {
    unsigned saved;
    DenormalScope():saved(_mm_getcsr()){if((saved&0x8040)!=0x8040)_mm_setcsr(saved|0x8040);}
    ~DenormalScope(){_mm_setcsr(saved);}
   } denormals;
+  #endif
   if(p.flags&Snap)snap=true;
   idle=false;
   float oldGain=gain,oldCutoff=cutoff,oldAir=airDist,oldDip=dipDb,oldHz=dipHz;

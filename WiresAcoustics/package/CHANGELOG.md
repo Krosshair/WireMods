@@ -1,3 +1,7 @@
+## 0.10.4
+
+* Performance: Native SIMD acoustic processing now also supports Linux x64 and macOS (Intel and Apple Silicon) through Unity's managed audio callback, replacing the slower managed DSP fallback on compatible systems.
+
 ## 0.10.3
 
 * Performance: Native SIMD acoustic processing now also works on compatible Windows x64 systems where the direct Unity/FMOD callback hook is unavailable, substantially reducing CPU usage compared with the previous managed DSP fallback.
