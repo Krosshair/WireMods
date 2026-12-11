@@ -7,9 +7,12 @@ namespace WiresShadows
     // Cached shadow maps sized by what they cover on screen, as game engines size theirs: a map
     // needs about as many texels across a cube face as the light's reach is wide on screen in
     // pixels (a face sees the reach over 90 degrees, its width at the edge of the reach). So each
-    // light gets the smallest of four sizes (the game's point-light size, then half, quarter,
-    // eighth) that covers that, the full size whenever the camera is inside its reach. Measured
-    // from its distance alone, as if in view, so turning round never shows a map being swapped.
+    // light gets the smallest of four sizes (double the full size, the full size, half, quarter)
+    // that covers that. Measured from its distance alone, as if in view, so turning round never
+    // shows a map being swapped.
+    //
+    // A light's reach caps it too, so shadows come out about as sharp from one light to the next:
+    // a map's texels spread with distance, so a light reaching twice as far wants twice the size.
     //
     // Maps of one size share a cube array (a pool) that grows as needed, within the memory left for
     // them. A light that needs a different size renders into a new cube while its old map stays on
@@ -22,6 +25,10 @@ namespace WiresShadows
     {
         internal static Shader LightingShader;
         internal const int TierCount = 4;
+        private const int FullTier = 1; // the size of a light of common reach, and of moving maps
+        // The reach that gets the full size: the median of Valheim's fire prefabs (campfire,
+        // braziers, most torches).
+        private const float CommonReach = 10f;
         private bool _tiered;
         private readonly RenderTexture[] _pool = new RenderTexture[TierCount];
         private readonly List<bool>[] _poolUsed = { new List<bool>(), new List<bool>(), new List<bool>(), new List<bool>() };
@@ -39,7 +46,7 @@ namespace WiresShadows
         private static readonly int TierResId = Shader.PropertyToID("_WireTierRes");
         private static readonly int TieredId = Shader.PropertyToID("_WireTiered");
 
-        private int TierRes(int tier) => Mathf.Max(1, _resolution >> tier);
+        private int TierRes(int tier) => Mathf.Max(1, (_resolution << FullTier) >> tier);
         private long CubeBytes(int tier) { long r = TierRes(tier); return 6L * r * r * 2; } // 16-bit depth
 
         private bool _tiersFailed; // couldn't make the pools once: the game's own shadows from then on
@@ -93,7 +100,9 @@ namespace WiresShadows
             if (cubes <= old) return true;
             // The budget as it is now: the game's own use of memory moves (a new area's textures).
             if (!force) _poolBudget = System.Math.Max(0L, MapBudget(_heldFixed + PoolBytes()) - _heldFixed);
-            if (!force && PoolBytes() + (cubes - old) * CubeBytes(tier) > _poolBudget)
+            // While it grows the old texture stays until the copy is done, so for a moment both
+            // exist: the whole new pool counts on top of everything held now.
+            if (!force && PoolBytes() + cubes * CubeBytes(tier) > _poolBudget)
             {
                 _compactRequested = true;
                 return false;
@@ -102,7 +111,7 @@ namespace WiresShadows
             // map in it, a hitch on the frame it happens (walking about grew a pool by one cube a
             // dozen times in a row). A quarter more, at least 4, as far as the budget allows.
             int roomy = Mathf.Max(cubes, old + Mathf.Max(4, old / 4));
-            if (force || PoolBytes() + (roomy - old) * CubeBytes(tier) <= _poolBudget) cubes = roomy;
+            if (force || PoolBytes() + roomy * CubeBytes(tier) <= _poolBudget) cubes = roomy;
             int r = TierRes(tier);
             var next = new RenderTexture(r, r, NativeDepthBits, RenderTextureFormat.Shadowmap)
             {
@@ -251,11 +260,14 @@ namespace WiresShadows
         // The size a light's map needs: its reach's width on screen in pixels.
         private int WantTier(Tracked t, Camera cam)
         {
-            if (cam == null || t.Light == null) return 0;
+            if (t.Light == null) return FullTier;
             float range = Range(t);
+            // the size whose texels come nearest a common light's (halfway between sizes: x 1.41)
+            int sized = Mathf.Clamp(FullTier - Mathf.RoundToInt(Mathf.Log(Mathf.Max(.1f, range) / CommonReach, 2f)), 0, TierCount - 1);
+            if (cam == null) return sized;
             Vector3 lp = t.Light.transform.position;
             float dist = Vector3.Distance(lp, cam.transform.position);
-            if (dist <= range) return 0; // inside its reach: its shadows can fill the screen
+            if (dist <= range) return sized; // inside its reach: its shadows can fill the screen
             // One map texel no bigger than one screen pixel where its shadows come nearest the
             // camera: at the edge of its reach (a texel there is range x 2 / size wide, a pixel
             // at that distance (dist - range) x 2 tan(fov/2) / screen height). Measured from the
@@ -263,7 +275,7 @@ namespace WiresShadows
             // Out of view it's sized as if you looked at it, so turning round doesn't show a
             // small map being swapped for a bigger one.
             float px = range * cam.pixelHeight / ((dist - range) * Mathf.Tan(cam.fieldOfView * .5f * Mathf.Deg2Rad));
-            int tier = 0;
+            int tier = sized;
             while (tier < TierCount - 1 && TierRes(tier + 1) >= px) tier++;
             return tier;
         }
@@ -280,12 +292,36 @@ namespace WiresShadows
                     if (k == t.WantTier) ShrinkOversized(); // make room over the next renders
                     continue;
                 }
+                if (k > t.WantTier) Squeeze(); // had to take a smaller size: the memory is full
                 t.RenderTier = k;
                 t.RenderCube = c;
                 t.RenderRange = Mathf.Max(1f, Range(t));
                 return true;
             }
             return false;
+        }
+
+        // Memory full and the maps still don't all fit: every light is sized one step smaller
+        // than it wants (the least that gets them all in, not none at all). Released again when
+        // there is room to spare (Relax), a step at a time.
+        private int _squeeze;
+        private float _squeezeAt;
+        private void Squeeze()
+        {
+            if (_squeeze >= TierCount - 1 || Time.time - _squeezeAt < 5f) return;
+            _squeeze++;
+            _squeezeAt = Time.time;
+            Plugin.Log.LogInfo("Shadow map memory is full: lights' maps sized " + _squeeze + " step(s) smaller than they want.");
+        }
+
+        // From the 1 s reassignment: with the budget well clear of what's held, one step back.
+        private void Relax()
+        {
+            if (_squeeze == 0 || Time.time - _squeezeAt < 30f) return;
+            long budget = System.Math.Max(0L, MapBudget(_heldFixed + PoolBytes()) - _heldFixed);
+            if (PoolBytes() + PoolBytes() / 2 > budget) return; // needs a half again of room
+            _squeeze--;
+            _squeezeAt = Time.time;
         }
 
         // Out of memory for a map: lights holding bigger maps than they need re-render smaller.

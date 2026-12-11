@@ -24,6 +24,7 @@ namespace WiresShadows
             {
                 SetActive(false);
                 if (!Plugin.BenchKeepMaps) ReleaseAll();
+                if (!Plugin.BenchKeepMaps) FreeMapMemory();
                 // Shadows Off: no point-light shadows at all, the game's own included. Anything else
                 // that stops the mod (Enabled off, the benchmark's vanilla run): the game's own.
                 bool none = off && Plugin.CachedShadows && Plugin.UseShader.Value;
@@ -115,7 +116,7 @@ namespace WiresShadows
                 if (_active && !t.Suppressed) Suppress(t);
                 t.Reach = Reach(t, at);
                 t.Priority = Priority(t, eye);
-                t.WantTier = _tiered ? WantTier(t, main) : 0;
+                t.WantTier = _tiered ? Mathf.Min(WantTier(t, main) + _squeeze, TierCount - 1) : 0;
             }
             Lights.Sort(ByPriority);
 
@@ -285,6 +286,7 @@ namespace WiresShadows
                     t.DirtyAt = Time.time;
                     t.SizeOnly = true;
                 }
+                Relax();
                 CompactPools();
                 SizePoolsForWaiting();
             }
@@ -665,6 +667,18 @@ namespace WiresShadows
                 return;
             }
             UpdateGlobals();
+        }
+
+        // The mod off (Enabled, Shadows Off): the map pools and moving maps go back to the card.
+        // They are made again when it comes on. Without this they stayed until the game closed.
+        private void FreeMapMemory()
+        {
+            if (!_tiered && (_dynMaps == null || !_dynMaps.IsCreated())) return;
+            ReleaseTiers();
+            _tiered = false;
+            _fitKey = int.MinValue;
+            if (_dynMaps != null) _dynMaps.Release();
+            if (_farDynMaps != null) _farDynMaps.Release();
         }
 
         private void ReleaseAll()

@@ -802,7 +802,7 @@ namespace WiresShadows
         // by Within anyway, so its renderers aren't read at all.
         private static readonly Vector4[] s_gatherLights = new Vector4[MaxSlots];
         private static int s_gatherLightCount;
-        private void CollectGatherLights(Vector3 cam, float farMovingCut)
+        private void CollectGatherLights(Vector3 you, float farMovingCut)
         {
             s_gatherLightCount = 0;
             for (int sl = 0; sl < _slots.Length; sl++)
@@ -810,7 +810,7 @@ namespace WiresShadows
                 Tracked t = _slots[sl];
                 if (t == null || !t.Ready || t.Light == null || !t.Light.isActiveAndEnabled)
                     continue;
-                if (t.Tiny || sl >= UltraStart || sl >= _near && (t.Center - cam).sqrMagnitude > farMovingCut)
+                if (t.Tiny || sl >= UltraStart || sl >= _near && Beyond(t, you) > farMovingCut)
                     continue;
                 Vector3 lp = !t.FakeFlame ? t.Light.transform.position : t.Center;
                 float range = Range(t);

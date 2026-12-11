@@ -33,6 +33,7 @@ Shader "Wire/LitParticles"
         #include "UnityCG.cginc"
         #include "Lighting.cginc"
         #include "AutoLight.cginc"
+        #include "WireFalloff.cginc"
 
         sampler2D _MainTex, _NormalTex, _NoiseTex, _SkyAlphaTexture;
         float4 _MainTex_ST;
@@ -149,6 +150,7 @@ Shader "Wire/LitParticles"
                     float at = dot(tolight, tolight) * pr.w;
                     if (at >= 1) continue;
                     float fall = tex2Dlod(_WireAtten, float4(at, at, 0, 0)).r;
+                    [branch] if (_WireInverseSquare > 0) fall = lerp(fall, WireInverseSquare(at, pr.w), _WireInverseSquare);
                     float facing = max(0, dot(wn, normalize(tolight)));
                     o.points += _WireLitColor[j].rgb * fall * lerp(1, facing, _LightNormalFactor);
                 }

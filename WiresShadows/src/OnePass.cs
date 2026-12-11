@@ -18,7 +18,7 @@ namespace WiresShadows
 
         private static readonly int FaceDistancesId = Shader.PropertyToID("_WireFaceDistances"),
             FaceSourceSliceId = Shader.PropertyToID("_WireFaceSourceSlice");
-        private static int CacheScratchSlice(int tier) => tier == 0 ? ScratchCubes * 6 : 0;
+        private static int CacheScratchSlice(int tier) => tier == FullTier ? ScratchCubes * 6 : 0;
         private RenderTargetIdentifier CacheScratch(int tier) =>
             new RenderTargetIdentifier(_tierFlatRG[tier], 0, CubemapFace.Unknown, CacheScratchSlice(tier));
 
@@ -84,7 +84,7 @@ namespace WiresShadows
             {
                 int r = TierRes(k);
                 _tierFlatRG[k] = new RenderTexture(r, r, 0, RenderTextureFormat.RFloat)
-                { dimension = TextureDimension.Tex2DArray, volumeDepth = k == 0 ? ScratchCubes * 6 + 1 : 1, useMipMap = false, filterMode = FilterMode.Point, name = "WireFaceDistances" + k };
+                { dimension = TextureDimension.Tex2DArray, volumeDepth = k == FullTier ? ScratchCubes * 6 + 1 : 1, useMipMap = false, filterMode = FilterMode.Point, name = "WireFaceDistances" + k };
                 if (!_tierFlatRG[k].Create()) { ReleaseOnePassFaces(); return false; }
                 _tierRipple[k] = new RenderTexture(r, r, 32, RenderTextureFormat.Depth)
                 { filterMode = FilterMode.Point, name = "WireTierFaceRipple" + k };
@@ -509,16 +509,16 @@ namespace WiresShadows
             foreach (RippledFace f in s_movingFaces)
             {
                 if (direct == null)
-                    DrawRippledInto(_frameCb, s_movingRippleDescriptors, f.Start, f.Count, _tierRipple[0],
+                    DrawRippledInto(_frameCb, s_movingRippleDescriptors, f.Start, f.Count, _tierRipple[FullTier],
                         new RenderTargetIdentifier(_movScratch, 0, CubemapFace.Unknown, f.Slice), f.Face, f.Light, f.Near, f.Range, f.Rect, indices: s_movingPartIndices);
                 else
                 {
                     Job j = s_directJobs[f.Slice];
                     var target = new RenderTargetIdentifier(direct, 0, CubemapFace.Unknown, j.Cube * 6 + j.Face);
-                    DrawRippledInto(_frameCb, s_movingRippleDescriptors, f.Start, f.Count, _tierRipple[0],
+                    DrawRippledInto(_frameCb, s_movingRippleDescriptors, f.Start, f.Count, _tierRipple[FullTier],
                         target, f.Face, f.Light, f.Near, f.Range, f.Rect, deferCombine: true, indices: s_movingPartIndices);
                     _frameCb.SetRenderTarget(target);
-                    _frameCb.SetGlobalTexture(RippleDepthId, _tierRipple[0], RenderTextureSubElement.Depth);
+                    _frameCb.SetGlobalTexture(RippleDepthId, _tierRipple[FullTier], RenderTextureSubElement.Depth);
                     _frameCb.SetGlobalFloat(NativeInvRangeId, s_directInv[f.Slice]);
                     _frameCb.EnableScissorRect(f.Rect);
                     _frameCb.DrawProcedural(Matrix4x4.identity, _combine, s_rippleDepthPass, MeshTopology.Triangles, 3);

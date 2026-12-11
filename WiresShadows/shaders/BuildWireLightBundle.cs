@@ -28,6 +28,7 @@ public static class BuildWireLightBundle
         "Assets/Shaders/WireRainMask.shader",
         "Assets/Shaders/WireOcclusion.compute",
         "Assets/Shaders/WireOcclusionMask.shader",
+        "Assets/Shaders/WireShadowReach.compute",
     };
     // Replacement shaders whose instancing variant must stay in the bundle
     // (it's stripped when no material in the bundle uses it).

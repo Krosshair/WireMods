@@ -254,6 +254,12 @@ float4 WireSample_MainTex(uint piece,float2 uv) { float4 sampled = 0; [branch] i
 #define WIRE_SAMPLE_MainTex(uv) _MainTex.Sample(sampler_MainTex, (uv))
 #endif
 #ifdef WIRE_TEXTURE_ARRAYS
+float4 WireGrad_MainTex(uint piece, float2 uv, float2 dx, float2 dy) { float4 sampled = 0; [branch] if ((_WireTextureMask & 1) != 0) sampled = _WireArray_MainTex.SampleGrad(sampler_WireArray_MainTex, float3(uv, WireMaterial(piece, 8).x), dx, dy); else sampled = _MainTex.SampleGrad(sampler_MainTex, uv, dx, dy); return sampled; }
+#define WIRE_GRAD_MainTex(uv, dx, dy) WireGrad_MainTex(i.piece, (uv), (dx), (dy))
+#else
+#define WIRE_GRAD_MainTex(uv, dx, dy) _MainTex.SampleGrad(sampler_MainTex, (uv), (dx), (dy))
+#endif
+#ifdef WIRE_TEXTURE_ARRAYS
 Texture2DArray _WireArray_BumpMap; SamplerState sampler_WireArray_BumpMap;
 float4 WireSample_BumpMap(uint piece,float2 uv) { float4 sampled = 0; [branch] if ((_WireTextureMask & 2) != 0) sampled = _WireArray_BumpMap.Sample(sampler_WireArray_BumpMap,float3(uv,WireMaterial(piece, 8).y)); else sampled = _BumpMap.Sample(sampler_BumpMap,uv); return sampled; }
 #define WIRE_SAMPLE_BumpMap(uv) WireSample_BumpMap(i.piece,(uv))
@@ -261,11 +267,23 @@ float4 WireSample_BumpMap(uint piece,float2 uv) { float4 sampled = 0; [branch] i
 #define WIRE_SAMPLE_BumpMap(uv) _BumpMap.Sample(sampler_BumpMap, (uv))
 #endif
 #ifdef WIRE_TEXTURE_ARRAYS
+float4 WireGrad_BumpMap(uint piece, float2 uv, float2 dx, float2 dy) { float4 sampled = 0; [branch] if ((_WireTextureMask & 2) != 0) sampled = _WireArray_BumpMap.SampleGrad(sampler_WireArray_BumpMap, float3(uv, WireMaterial(piece, 8).y), dx, dy); else sampled = _BumpMap.SampleGrad(sampler_BumpMap, uv, dx, dy); return sampled; }
+#define WIRE_GRAD_BumpMap(uv, dx, dy) WireGrad_BumpMap(i.piece, (uv), (dx), (dy))
+#else
+#define WIRE_GRAD_BumpMap(uv, dx, dy) _BumpMap.SampleGrad(sampler_BumpMap, (uv), (dx), (dy))
+#endif
+#ifdef WIRE_TEXTURE_ARRAYS
 Texture2DArray _WireArray_MetallicTex; SamplerState sampler_WireArray_MetallicTex;
 float4 WireSample_MetallicTex(uint piece,float2 uv) { float4 sampled = 0; [branch] if ((_WireTextureMask & 4) != 0) sampled = _WireArray_MetallicTex.Sample(sampler_WireArray_MetallicTex,float3(uv,WireMaterial(piece, 8).z)); else sampled = _MetallicTex.Sample(sampler_MetallicTex,uv); return sampled; }
 #define WIRE_SAMPLE_MetallicTex(uv) WireSample_MetallicTex(i.piece,(uv))
 #else
 #define WIRE_SAMPLE_MetallicTex(uv) _MetallicTex.Sample(sampler_MetallicTex, (uv))
+#endif
+#ifdef WIRE_TEXTURE_ARRAYS
+float4 WireGrad_MetallicTex(uint piece, float2 uv, float2 dx, float2 dy) { float4 sampled = 0; [branch] if ((_WireTextureMask & 4) != 0) sampled = _WireArray_MetallicTex.SampleGrad(sampler_WireArray_MetallicTex, float3(uv, WireMaterial(piece, 8).z), dx, dy); else sampled = _MetallicTex.SampleGrad(sampler_MetallicTex, uv, dx, dy); return sampled; }
+#define WIRE_GRAD_MetallicTex(uv, dx, dy) WireGrad_MetallicTex(i.piece, (uv), (dx), (dy))
+#else
+#define WIRE_GRAD_MetallicTex(uv, dx, dy) _MetallicTex.SampleGrad(sampler_MetallicTex, (uv), (dx), (dy))
 #endif
 #ifdef WIRE_TEXTURE_ARRAYS
 Texture2DArray _WireArray_NoiseTex; SamplerState sampler_WireArray_NoiseTex;
@@ -280,6 +298,12 @@ float4 WireSample_EmissionMap(uint piece,float2 uv) { float4 sampled = 0; [branc
 #define WIRE_SAMPLE_EmissionMap(uv) WireSample_EmissionMap(i.piece,(uv))
 #else
 #define WIRE_SAMPLE_EmissionMap(uv) _EmissionMap.Sample(sampler_EmissionMap, (uv))
+#endif
+#ifdef WIRE_TEXTURE_ARRAYS
+float4 WireGrad_EmissionMap(uint piece, float2 uv, float2 dx, float2 dy) { float4 sampled = 0; [branch] if ((_WireTextureMask & 16) != 0) sampled = _WireArray_EmissionMap.SampleGrad(sampler_WireArray_EmissionMap, float3(uv, WireMaterial(piece, 9).x), dx, dy); else sampled = _EmissionMap.SampleGrad(sampler_EmissionMap, uv, dx, dy); return sampled; }
+#define WIRE_GRAD_EmissionMap(uv, dx, dy) WireGrad_EmissionMap(i.piece, (uv), (dx), (dy))
+#else
+#define WIRE_GRAD_EmissionMap(uv, dx, dy) _EmissionMap.SampleGrad(sampler_EmissionMap, (uv), (dx), (dy))
 #endif
 void frag(v2f i, bool front : SV_IsFrontFace, out half4 outGBuffer0 : SV_Target0, out half4 outGBuffer1 : SV_Target1, out half4 outGBuffer2 : SV_Target2, out half4 outEmission : SV_Target3)
 			{
@@ -315,20 +339,34 @@ void frag(v2f i, bool front : SV_IsFrontFace, out half4 outGBuffer0 : SV_Target0
 				float sxz = bw.y + bw.x;
 				float wx = 0 < sxz ? bw.x / sxz : 0;
 
-				float3 nb = lerp(WIRE_SAMPLE_BumpMap(uvZ).xyw, WIRE_SAMPLE_BumpMap(uvX).xyw, wx);
-				nb = lerp(nb, WIRE_SAMPLE_BumpMap(uvY).xyw, bw.z);
-				float3 pk = tri ? nb : WIRE_SAMPLE_BumpMap(uv).xyw;
+				// Only the reads this piece uses: three-sided mapping or plain, not both (Valheim
+				// does both and throws one away). The gradients are taken out here, so the reads
+				// can sit in branches and still pick the same mip levels.
+				float2 gx = ddx(uv), gy = ddy(uv);
+				float2 xx = ddx(uvX), xy = ddy(uvX), yx = ddx(uvY), yy = ddy(uvY), zx = ddx(uvZ), zy = ddy(uvZ);
+				float3 pk;
+				float4 tex;
+				[branch] if (tri)
+				{
+					float3 nb = lerp(WIRE_GRAD_BumpMap(uvZ, zx, zy).xyw, WIRE_GRAD_BumpMap(uvX, xx, xy).xyw, wx);
+					pk = lerp(nb, WIRE_GRAD_BumpMap(uvY, yx, yy).xyw, bw.z);
+					float4 ab = lerp(WIRE_GRAD_MainTex(uvZ, zx, zy), WIRE_GRAD_MainTex(uvX, xx, xy), wx);
+					tex = lerp(ab, WIRE_GRAD_MainTex(uvY, yx, yy), bw.z);
+				}
+				else
+				{
+					pk = WIRE_GRAD_BumpMap(uv, gx, gy).xyw;
+					tex = WIRE_GRAD_MainTex(uv, gx, gy);
+				}
 				float2 nxy = float2(pk.z * pk.x, pk.y) * 2 - 1;
 				float3 n = float3(float2(pk.z * pk.x, pk.y) * 2, sqrt(1 - saturate(dot(nxy, nxy)))) + float3(-1, -1, -1);
 				n = WIRE_BumpScale * n + float3(0, 0, 1);
 
-				float4 ab = lerp(WIRE_SAMPLE_MainTex(uvZ), WIRE_SAMPLE_MainTex(uvX), wx);
-				ab = lerp(ab, WIRE_SAMPLE_MainTex(uvY), bw.z);
-				float4 tex = tri ? ab : WIRE_SAMPLE_MainTex(uv);
 				float4 col = tex * WIRE_Color;
 				col = col * i.color;
 				float smooth = WIRE_Glossiness * dot(float3(1, 1, 1), tex.rgb) + WIRE_Glossiness;
-				float metal = WIRE_SAMPLE_MetallicTex(uv).x * WIRE_Metallic;
+				float metal = 0;
+				[branch] if (WIRE_Metallic != 0) metal = WIRE_GRAD_MetallicTex(uv, gx, gy).x * WIRE_Metallic;
 				smooth = metal * (WIRE_MetallicAlphaGloss - smooth) + smooth;
 				col = metal * (col * WIRE_MetalColor - col) + col;
 
@@ -388,7 +426,8 @@ void frag(v2f i, bool front : SV_IsFrontFace, out half4 outGBuffer0 : SV_Target0
 				else outGBuffer1.w = smooth;
 
 				n.z = 0.5 < WIRE_TwoSidedNormals ? facing * n.z : n.z;
-				float4 em = WIRE_SAMPLE_EmissionMap(uv);
+				float4 em = 0;
+				[branch] if (any(WIRE_EmissionColor.rgb != 0) || 0.5 < _TakingAshlandsDamage) em = WIRE_GRAD_EmissionMap(uv, gx, gy);
 				float3 glow = em.a * em.rgb;
 				float3 emission = glow * WIRE_EmissionColor.rgb;
 				if (0.5 < _TakingAshlandsDamage)
@@ -423,10 +462,14 @@ void frag(v2f i, bool front : SV_IsFrontFace, out half4 outGBuffer0 : SV_Target0
 #undef WIRE_MetallicAlphaGloss
 #undef WIRE_TwoSidedNormals
 #undef WIRE_SAMPLE_MainTex
+#undef WIRE_GRAD_MainTex
 #undef WIRE_SAMPLE_BumpMap
+#undef WIRE_GRAD_BumpMap
 #undef WIRE_SAMPLE_MetallicTex
+#undef WIRE_GRAD_MetallicTex
 #undef WIRE_SAMPLE_NoiseTex
 #undef WIRE_SAMPLE_EmissionMap
+#undef WIRE_GRAD_EmissionMap
 ENDCG
 		}
 
@@ -514,11 +557,23 @@ float4 WireSample_MainTex(uint piece,float2 uv) { float4 sampled = 0; [branch] i
 #define WIRE_SAMPLE_MainTex(uv) _MainTex.Sample(sampler_MainTex, (uv))
 #endif
 #ifdef WIRE_TEXTURE_ARRAYS
+float4 WireGrad_MainTex(uint piece, float2 uv, float2 dx, float2 dy) { float4 sampled = 0; [branch] if ((_WireTextureMask & 1) != 0) sampled = _WireArray_MainTex.SampleGrad(sampler_WireArray_MainTex, float3(uv, WireMaterial(piece, 8).x), dx, dy); else sampled = _MainTex.SampleGrad(sampler_MainTex, uv, dx, dy); return sampled; }
+#define WIRE_GRAD_MainTex(uv, dx, dy) WireGrad_MainTex(i.piece, (uv), (dx), (dy))
+#else
+#define WIRE_GRAD_MainTex(uv, dx, dy) _MainTex.SampleGrad(sampler_MainTex, (uv), (dx), (dy))
+#endif
+#ifdef WIRE_TEXTURE_ARRAYS
 Texture2DArray _WireArray_MetallicTex; SamplerState sampler_WireArray_MetallicTex;
 float4 WireSample_MetallicTex(uint piece,float2 uv) { float4 sampled = 0; [branch] if ((_WireTextureMask & 4) != 0) sampled = _WireArray_MetallicTex.Sample(sampler_WireArray_MetallicTex,float3(uv,WireMaterial(piece, 8).z)); else sampled = _MetallicTex.Sample(sampler_MetallicTex,uv); return sampled; }
 #define WIRE_SAMPLE_MetallicTex(uv) WireSample_MetallicTex(i.piece,(uv))
 #else
 #define WIRE_SAMPLE_MetallicTex(uv) _MetallicTex.Sample(sampler_MetallicTex, (uv))
+#endif
+#ifdef WIRE_TEXTURE_ARRAYS
+float4 WireGrad_MetallicTex(uint piece, float2 uv, float2 dx, float2 dy) { float4 sampled = 0; [branch] if ((_WireTextureMask & 4) != 0) sampled = _WireArray_MetallicTex.SampleGrad(sampler_WireArray_MetallicTex, float3(uv, WireMaterial(piece, 8).z), dx, dy); else sampled = _MetallicTex.SampleGrad(sampler_MetallicTex, uv, dx, dy); return sampled; }
+#define WIRE_GRAD_MetallicTex(uv, dx, dy) WireGrad_MetallicTex(i.piece, (uv), (dx), (dy))
+#else
+#define WIRE_GRAD_MetallicTex(uv, dx, dy) _MetallicTex.SampleGrad(sampler_MetallicTex, (uv), (dx), (dy))
 #endif
 float4 frag(v2f i) : SV_Target
 			{
@@ -547,15 +602,27 @@ float4 frag(v2f i) : SV_Target
 				bw = bw * bw;
 				float sxz = bw.y + bw.x;
 				float wx = 0 < sxz ? bw.x / sxz : 0;
-				float a = lerp(WIRE_SAMPLE_MainTex(float2(s2.x, sign(wn.z) * s2.y)).a, WIRE_SAMPLE_MainTex(s4.zx).a, wx);
-				a = lerp(a, WIRE_SAMPLE_MainTex(s4.wy).a, bw.z);
-				a = _TriplanarMap != 0 ? a : WIRE_SAMPLE_MainTex(uv).a;
-				a = a * WIRE_Color.a;
-				a = a * i.color.a;
-				float metal = WIRE_SAMPLE_MetallicTex(uv).x * WIRE_Metallic;
-				a = metal * (a * WIRE_MetalColor.a - a) + a;
 				WireFadeClip(i.piece, i.pos.xy);
-				clip(a - WIRE_Cutoff);
+				// A piece with no cutoff has no holes: nothing to read, every pixel casts.
+				float2 gx = ddx(uv), gy = ddy(uv);
+				float2 uz = float2(s2.x, sign(wn.z) * s2.y);
+				float2 zx = ddx(uz), zy = ddy(uz), xx = ddx(s4.zx), xy = ddy(s4.zx), yx = ddx(s4.wy), yy = ddy(s4.wy);
+				[branch] if (WIRE_Cutoff > 0)
+				{
+					float a;
+					[branch] if (_TriplanarMap != 0)
+					{
+						a = lerp(WIRE_GRAD_MainTex(uz, zx, zy).a, WIRE_GRAD_MainTex(s4.zx, xx, xy).a, wx);
+						a = lerp(a, WIRE_GRAD_MainTex(s4.wy, yx, yy).a, bw.z);
+					}
+					else a = WIRE_GRAD_MainTex(uv, gx, gy).a;
+					a = a * WIRE_Color.a;
+					a = a * i.color.a;
+					float metal = 0;
+					[branch] if (WIRE_Metallic != 0) metal = WIRE_GRAD_MetallicTex(uv, gx, gy).x * WIRE_Metallic;
+					a = metal * (a * WIRE_MetalColor.a - a) + a;
+					clip(a - WIRE_Cutoff);
+				}
 				return 0;
 			}
 			
@@ -564,7 +631,9 @@ float4 frag(v2f i) : SV_Target
 #undef WIRE_MetalColor
 #undef WIRE_Metallic
 #undef WIRE_SAMPLE_MainTex
+#undef WIRE_GRAD_MainTex
 #undef WIRE_SAMPLE_MetallicTex
+#undef WIRE_GRAD_MetallicTex
 ENDCG
 		}
 	}

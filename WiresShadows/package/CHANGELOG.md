@@ -1,3 +1,13 @@
+## 0.9.0
+
+* Added: Light falloff, a group under Look with a switch (off by default) and a Falloff strength slider (50 by default). Lights then fade the way real light does: brighter right by the flame, a little darker at the edge of their reach.
+* Fixed: turning Wire's Shadows off in the settings left its shadow maps in video memory until you closed the game. They are freed now and made again when you turn it back on.
+* Fixed: on a graphics card with little memory, the shadow maps could take more than the card has. They now leave room for the growing, and when memory runs out lights get slightly smaller maps instead of losing their shadows.
+* Valheim's sun glints on metal and other shiny things even in shadow, indoors, and when haze or cloud hides the sun. Now it only glints where the sun actually reaches.
+* Shadow sharpness now follows how far a light reaches: bonfires and iron standing torches get sharper shadows, candles and small lanterns use smaller ones.
+* Better performance around many lights: a light no longer works out moving shadows for things a wall hides from it.
+* Fixed: in places with many lights, your moving shadow could vanish depending on where your camera was. Lights shining on you now come first.
+
 ## 0.8.3
 
 * Improved: flickering lights cost less processor time. They look the same.

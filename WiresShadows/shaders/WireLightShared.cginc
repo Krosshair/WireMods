@@ -287,6 +287,9 @@ float WireCachedShadow(int slot, float3 cameraRelative, float3 normal, float3 fa
 
 // 1: Burley's diffuse instead of Lambert (the mod's "Diffuse lighting" setting, set once when it changes).
 float _WireBurley;
+// How much of the light's source this pixel sees, for the specular: a glint is a mirror image of
+// the source, so there's none where it's hidden. Set for the sun, whose shadows let some light by.
+static float wireSourceSeen = 1;
 
 // The stepped ramp: bands at N.L = 0, .2, .4, .6, .8, .9.
 // Smooth: a straight line through each band's middle, so the
@@ -396,7 +399,7 @@ float3 WireShade(half4 g0, half4 g1, float3 normal, float3 faceNormal, float3 ca
         diffuse = (1 + (fd90 - 1) * l5) * (1 + (fd90 - 1) * v5);
     }
 
-    float3 color = (spec * g1.rgb + g0.rgb * diffuse) * (lightColor * atten);
+    float3 color = (spec * wireSourceSeen * g1.rgb + g0.rgb * diffuse) * (lightColor * atten);
     return color * ToonRamp(nl);
 }
 

@@ -23,6 +23,7 @@ Windows (DirectX 11), client side.
 [*][b]Enhanced shading:[/b] Burley diffuse instead of Lambert, for more natural shading of rough and smooth surfaces.
 [*][b]Lit weather:[/b] rain and snow catch light according to their orientation.
 [*][b]Smooth shading[/b] (optional): removes Valheim's toon lighting steps.
+[*][b]Light falloff[/b] (optional): lights fade the way real light does, brighter right by the flame, with a strength slider.
 [/list]
 
 [img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresShadows/images/new/shot_ao.jpg[/img]
@@ -63,7 +64,7 @@ Results depend on the scene. Large crowds near many lights and initial shadow-ma
 
 [list]
 [*][b]Shadows:[/b] All (default), Limited, not recommended (only the lights Valheim already gives shadows; saves video memory, and fps only with many creatures in your lights' reach), Off (no placed-light shadows).
-[*][b]Look:[/b] Enhanced shading, Improved AO, Contact shadows, Cloud shadows and Weather catches light are on by default. Smooth shading is off by default.
+[*][b]Look:[/b] Enhanced shading, Improved AO, Contact shadows, Cloud shadows and Weather catches light are on by default. Smooth shading is off by default. Light falloff has its own group and is off by default.
 [*][b]Performance:[/b] Flicker culling (on), Flicker distance (15 m).
 [*][b]Benchmark:[/b] compares the mod on and off, with the 1% low. Takes under a minute at 40 fps or more. Stand still and keep the same view.
 [/list]

@@ -369,7 +369,7 @@
                                       "nexus_file_id":  null,
                                       "publish":  true
                                   },
-                 "WiresReflections":  {
+                 "WiresRadiance":  {
                                           "thunderstore":  true,
                                           "thunderstore_categories":  [
                                                                           "client-side",

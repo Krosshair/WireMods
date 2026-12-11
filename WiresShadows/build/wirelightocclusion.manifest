@@ -1,16 +1,16 @@
 ManifestFileVersion: 0
 UnityVersion: 6000.0.75f1
-CRC: 159187747
+CRC: 1910048477
 Hashes:
   AssetFileHash:
     serializedVersion: 2
-    Hash: f78efd2f4892a7bfd57e966085f858f8
+    Hash: 86ad2a45f44c9276aeb21426027cca3d
   TypeTreeHash:
     serializedVersion: 2
     Hash: 8d1d92437860ef1e6eac6eb62fc95ba0
   IncrementalBuildHash:
     serializedVersion: 2
-    Hash: a23900f6f4d8837a1b08b7408d4a495e
+    Hash: e72dc00dfe92c443642e0a4bef1d5dee
 HashAppended: 0
 ClassTypes:
 - Class: 21
@@ -22,6 +22,7 @@ ClassTypes:
 SerializeReferenceClassIdentifiers: []
 Assets:
 - Assets/Shaders/WireRug.shader
+- Assets/Shaders/WireShadowReach.compute
 - Assets/Shaders/WireVegetation.shader
 - Assets/Shaders/WireTwoSided.shader
 - Assets/Shaders/WireTiledLights.shader

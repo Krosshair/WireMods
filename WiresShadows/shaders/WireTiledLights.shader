@@ -25,6 +25,7 @@ Shader "Hidden/WireTiledLights"
             #define WIRE_TILED_TIER_BRANCH 1
             #define WIRE_TILED_PIXEL_PREP 1
             #include "WireLightShared.cginc"
+            #include "WireFalloff.cginc"
 
             UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
             StructuredBuffer<float4> _WireTiledColor;   // rgb: Unity's _LightColor, w: shadow slot (-1 none)
@@ -96,6 +97,7 @@ Shader "Hidden/WireTiledLights"
                         float att = dot(tolight, tolight) * pr.w;
                         if (att >= 1) continue; // out of its reach
                         float atten = tex2Dlod(_WireAtten, float4(att, att, 0, 0)).r;
+                        [branch] if (_WireInverseSquare > 0) atten = lerp(atten, WireInverseSquare(att, pr.w), _WireInverseSquare);
                         if (atten <= 0) continue;
                         float4 lc = _WireTiledColor[l];
                         float3 lightDir=-normalize(tolight);

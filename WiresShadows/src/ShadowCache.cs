@@ -35,6 +35,8 @@ namespace WiresShadows
             internal float TiledRange;
             internal Vector4 TiledRect;
             internal int TiledReason;
+            internal float[] Walls;       // how far its walls are every way (Reach.cs)
+            internal long WallsMap = -1, WallsAsked = -1; // the map those are of, and the one asked about
             internal bool Tiny;          // an item's glow: only a spare slot
             internal bool Item;          // on an item (dropped, placed or on a stand): never shaded by it
             internal ItemStand Stand;    // the stand holding it, if any
@@ -189,27 +191,30 @@ namespace WiresShadows
         // one, if that one is a quarter further away (so two lights don't keep swapping). Not while a
         // recorded moving pass still points at the cubes.
         private readonly List<int> _movingDenied = new List<int>(8);
-        private static Vector3 s_sortCam;
+        private static Vector3 s_sortYou;
         private static Tracked[] s_sortSlots;
         private static readonly System.Comparison<int> NearerFirst = (a, b) =>
-            (s_sortSlots[a].Center - s_sortCam).sqrMagnitude.CompareTo((s_sortSlots[b].Center - s_sortCam).sqrMagnitude);
-        private bool EvictFurther(int sl, Vector3 cam)
+            Beyond(s_sortSlots[a], s_sortYou).CompareTo(Beyond(s_sortSlots[b], s_sortYou));
+        // How far outside a light's reach your character is; below zero, its light falls on
+        // you. Who gets moving shadows goes by this, so turning the camera changes nothing.
+        private static float Beyond(Tracked t, Vector3 you) => Vector3.Distance(t.Center, you) - Range(t);
+        private const float EvictMargin = 2f; // metres: two lights about as near don't trade a map back and forth
+        private bool EvictFurther(int sl, Vector3 you)
         {
             if (_framePending) return false;
             Tracked want = _slots[sl];
             if (want == null) return false;
-            float wantDist = (want.Center - cam).sqrMagnitude;
             bool near = sl < _near;
             int[] owners = near ? _dynNearOwners : _dynFarOwners;
             int capacity = near ? _dynNearCapacity : _dynFarCapacity;
             int victim = -1;
-            float worst = wantDist * 1.5625f; // 1.25 x the distance
+            float worst = Beyond(want, you) + EvictMargin;
             for (int i = 0; i < capacity; i++)
             {
                 int o = owners[i];
                 if (o < 0 || o == sl) continue;
                 Tracked t = _slots[o];
-                float d = t != null ? (t.Center - cam).sqrMagnitude : float.MaxValue;
+                float d = t != null ? Beyond(t, you) : float.MaxValue;
                 if (d > worst) { worst = d; victim = o; }
             }
             if (victim < 0) return false;
@@ -220,10 +225,11 @@ namespace WiresShadows
             FreeDynSlot(victim);
             return true;
         }
-        // Squared camera distance of the furthest distant-tier light still allowed
-        // moving shadows: the nearest "Distant lights with moving shadows" of them.
+        // How far beyond its reach (Beyond) the last distant-tier light still allowed moving
+        // shadows is: the nearest "Distant lights with moving shadows" of them, those that
+        // fall on you first.
         private readonly float[] _farMovingDist = new float[MaxSlots];
-        private float FarMovingCutoff(Vector3 cam)
+        private float FarMovingCutoff(Vector3 you)
         {
             int cap = _farMovingCap;
             int n = 0;
@@ -231,10 +237,10 @@ namespace WiresShadows
             {
                 Tracked t = _slots[sl];
                 if (t != null && t.Ready && !t.Tiny)
-                    _farMovingDist[n++] = (t.Center - cam).sqrMagnitude;
+                    _farMovingDist[n++] = Beyond(t, you);
             }
             if (n <= cap) return float.MaxValue;
-            if (cap <= 0) return -1f;
+            if (cap <= 0) return float.MinValue;
             System.Array.Sort(_farMovingDist, 0, n);
             return _farMovingDist[cap - 1];
         }
@@ -658,6 +664,7 @@ namespace WiresShadows
             ReleaseTiers();
 
 
+            ReleaseReach();
             if (_dynMaps != null) _dynMaps.Release();
 
             if (_farDynMaps != null) _farDynMaps.Release();
@@ -815,7 +822,8 @@ namespace WiresShadows
             // The cached maps' pools: what's left of the memory budget after the moving maps and scratch.
             long r2 = (long)res * res;
             long other = (long)(_fitNearMoving + _fitFarMoving) * 6 * r2 * 2 + r2 * 2 * 24
-                + r2 * 4 * 6 * (ScratchCubes - 1); // the batch's extra scratch cubes (RFloat)
+                + r2 * 4 * 6 * (ScratchCubes - 1) // the batch's extra scratch cubes (RFloat)
+                + r2 * 4 * 8; // the double size's face scratch and ripple depth
             _heldFixed = other;
             _tiered = SetUpTiers(System.Math.Max(_fitBudget - other, 0L));
             if (!_tiered)
@@ -835,7 +843,7 @@ namespace WiresShadows
 
             _dynMaps = CubeArray(16, 1, RenderTextureFormat.RGHalf, "WireDynShadowMaps");
             _farDynMaps = CubeArray(16, 1, RenderTextureFormat.RGHalf, "WireFarDynShadowMaps");
-            _movScratch = _tierFlatRG[0]; // shared distance array, final slice reserved for cached faces
+            _movScratch = _tierFlatRG[FullTier]; // shared distance array, final slice reserved for cached faces
             if (!_dynMaps.IsCreated() || !_farDynMaps.IsCreated() || !_movScratch.IsCreated())
             {
                 Plugin.Log.LogError("Couldn't create moving-shadow maps at " + res + " px.");

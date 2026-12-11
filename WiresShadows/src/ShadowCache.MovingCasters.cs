@@ -164,8 +164,8 @@ namespace WiresShadows
             // what moving shadows are judged by: you (your character), not where the camera points
             Vector3 focus = Player.m_localPlayer != null ? Player.m_localPlayer.transform.position : cameraPosition;
             GeometryUtility.CalculateFrustumPlanes(main, Frustum);
-            float farMovingCut = FarMovingCutoff(cameraPosition);
-            CollectGatherLights(cameraPosition, farMovingCut);
+            float farMovingCut = FarMovingCutoff(focus);
+            CollectGatherLights(focus, farMovingCut);
             // No eligible shadowed light can see moving geometry: there is
             // nothing to gather or spatially bucket. Keep normal item discovery
             // when any ItemDrop exists, since it also owns DropVisuals exclusion
@@ -226,9 +226,11 @@ namespace WiresShadows
                 // Ultra-distant lights: cached shadows only, no moving maps (pools stay small).
                 // Distant lights: only the nearest few get moving shadows (pool ceiling).
                 bool noMoving = t.Tiny || sl >= UltraStart ||
-                    sl >= _near && (t.Center - cameraPosition).sqrMagnitude > farMovingCut;
+                    sl >= _near && Beyond(t, focus) > farMovingCut;
                 List<int> possibleGroups = noMoving ? null : MovingGroupCandidates(lp, range);
                 int possibleCount = noMoving ? 0 : possibleGroups.Count;
+                float[] reach = null;
+                bool reachAsked = false;
                 for (int n = 0; n < possibleCount; n++)
                 {
                     int g = possibleGroups[n];
@@ -247,10 +249,15 @@ namespace WiresShadows
                     // DrawMovingDirect uses this same Caster.Faces test. This
                     // cannot exclude a genuine caster: each AABB fits inside
                     // the sphere defined by its extents magnitude.
+                    if (!reachAsked) { reach = ReachOf(t, sl); reachAsked = true; }
                     int gf = 0, start = masks.Count;
                     for (int k = grp.Start, end = grp.Start + grp.Count; k < end; k++)
                     {
                         int mask = Casters[k].Faces(lp);
+                        // behind this light's walls: it changes nothing there
+                        if (mask != 0 && reach != null &&
+                            BehindWalls(reach, Casters[k].B.center - t.CacheCenter, Casters[k].Radius, t.NativeCacheRange))
+                            mask = 0;
                         masks.Add((byte)mask);
                         gf |= mask;
                         if (gf == 63) break; // all cube faces proven covered
@@ -372,12 +379,11 @@ namespace WiresShadows
             bool evicted = false;
             if (_movingDenied.Count > 0)
             {
-                Vector3 cam = cameraPosition;
-                s_sortCam = cam;
+                s_sortYou = focus;
                 s_sortSlots = _slots;
                 _movingDenied.Sort(NearerFirst);
                 foreach (int sl in _movingDenied)
-                    if (EvictFurther(sl, cam)) { evicted = true; EnsureDynSlot(sl); }
+                    if (EvictFurther(sl, focus)) { evicted = true; EnsureDynSlot(sl); }
                 // whoever ends up without a cube (denied, or evicted this frame) isn't drawn
                 for (int k = DynCandidates.Count - 1; k >= 0; k--)
                     if (DynFaces[DynCandidates[k]] != 0 && _dynPhysical[DynCandidates[k]] < 0)
@@ -532,7 +538,7 @@ namespace WiresShadows
             // Right before rendering, after anything (other mods too) has
             // moved the lights this frame.
             UploadLightPositions();
-            TiledFrame(cam); LitFrame(cam); Occlusion.Frame(cam); Instancing.Frame(cam); // every known point light in one pass (ShadowCache.Tiled; weather particles: ShadowCache.Particles)
+            TiledFrame(cam); LitFrame(cam); RoomFrame(cam); Occlusion.Frame(cam); Instancing.Frame(cam); // every known point light in one pass (ShadowCache.Tiled; weather particles: ShadowCache.Particles)
             if (!_framePending)
                 return;
             _framePending = false;
@@ -585,6 +591,7 @@ namespace WiresShadows
             // including the worst dense-base / post-teleport scenes.
             List<MovingGroupFaces> groupsForLight = _groupsBySlot[t.Slot];
             List<byte> masks = _masksBySlot[t.Slot];
+            float[] reach = groupsForLight.Count > 0 ? ReachOf(t, t.Slot) : null;
             for (int n = 0; n < groupsForLight.Count; n++)
             {
                 MovingGroupFaces saved = groupsForLight[n];
@@ -596,7 +603,17 @@ namespace WiresShadows
                     // requested for this light. This preserves every draw
                     // and avoids carrying irrelevant geometry into 6 passes.
                     int offset = k - grp.Start;
-                    int mask = (offset < saved.Tested ? masks[saved.Start + offset] : Casters[k].Faces(lp)) & faces;
+                    int mask;
+                    if (offset < saved.Tested) mask = masks[saved.Start + offset];
+                    else
+                    {
+                        // not looked at above, every side being needed already: behind the walls?
+                        mask = Casters[k].Faces(lp);
+                        if (mask != 0 && reach != null &&
+                            BehindWalls(reach, Casters[k].B.center - t.CacheCenter, Casters[k].Radius, t.NativeCacheRange))
+                            mask = 0;
+                    }
+                    mask &= faces;
                     if (mask == 0) continue;
                     if (counter < 0) counter = CountIndex(grp.Machine, t);
                     s_lightCasters.Add(new LightCaster(k, grp.Volatile ? mask | VolatileBit : mask, counter));

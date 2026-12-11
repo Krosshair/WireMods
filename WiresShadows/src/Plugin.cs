@@ -19,7 +19,7 @@ namespace WiresShadows
     {
         public const string Guid = "wire.valheim.shadows";
         public const string Name = "Wire's Shadows";
-        public const string Version = "0.8.3";
+        public const string Version = "0.9.0";
 
         private const string BundleResource = "wiresshadows.bundle"; // the shaders, built into the DLL
 
@@ -50,6 +50,8 @@ namespace WiresShadows
         internal static ConfigEntry<bool> BatchPieces, BatchRocks, BatchTrees;
         internal static ConfigEntry<bool> BurleyDiffuse;
         internal static ConfigEntry<bool> SmoothShading;
+        internal static ConfigEntry<int> InverseSquare;
+        internal static ConfigEntry<bool> FalloffOn;
         internal static ConfigEntry<bool> WeatherFacing;
         internal static ConfigEntry<bool> ContactShadowsOn;
         internal static ConfigEntry<bool> CloudShadowsOn;
@@ -89,7 +91,7 @@ namespace WiresShadows
             return _hidden.Bind(section, name, value, help);
         }
 
-        private const string General = "1 - General", Look = "2 - Look", Speed = "3 - Performance", Testing = "4 - Testing";
+        private const string General = "1 - General", Look = "2 - Look", Falloff = "2.1 - Light Falloff", Speed = "3 - Performance", Testing = "4 - Testing";
 
         // In-game menu: listed in the order bound here, the sections by their number.
         private ConfigEntry<T> Setting<T>(string section, string name, T value, ConfigDescription description, string was = null)
@@ -116,6 +118,8 @@ namespace WiresShadows
             Config.Save();
         }
 
+        private static void ApplyFalloff() =>
+            Shader.SetGlobalFloat("_WireInverseSquare", FalloffOn.Value ? InverseSquare.Value / 100f : 0f);
         private static void ApplySmooth(bool smooth)
         {
             if (smooth) Shader.EnableKeyword("WIRE_SMOOTH_ALL"); else Shader.DisableKeyword("WIRE_SMOOTH_ALL");
@@ -156,6 +160,15 @@ namespace WiresShadows
                 "Valheim's clouds shade the land under them, drifting as they do.");
             CloudShadowsOn.SettingChanged += (_, __) => CloudShadows.Apply();
 
+            // Light falloff: its own group under Look. Off by default (it is a matter of taste).
+            FalloffOn = Setting(Falloff, "Light falloff", false,
+                "Placed lights and torches fade the way real light does: brighter right by the flame, about the same half way out, a little darker at the edge of their reach. Off: Valheim's fade. Needs Enabled on.");
+            InverseSquare = Setting(Falloff, "Falloff strength", 50,
+                new ConfigDescription("How far toward real light's fade it goes. 0: Valheim's fade. 100: all the way. Does nothing while Light falloff is off.",
+                    new AcceptableValueRange<int>(0, 100)));
+            ApplyFalloff();
+            FalloffOn.SettingChanged += (_, __) => ApplyFalloff();
+            InverseSquare.SettingChanged += (_, __) => ApplyFalloff();
             LitParticles = DevSetting(Speed, "Weather lit in one pass", true,
                 "Rain, snow, mist and wind dust lit by every nearby point light in one draw, instead of Valheim drawing them again for each light (one more draw call per light per weather effect). Same look. Off: Valheim's way.");
             LitParticles.SettingChanged += (_, __) => ShadowCache.LitSettingChanged();
@@ -224,6 +237,7 @@ namespace WiresShadows
                     else if (cs.name == "WireContactShadows") ContactShadows.Compute = cs;
                     else if (cs.name == "WirePieceCull") Instancing.CullCompute = cs;
                     else if (cs.name == "WireOcclusion") Occlusion.Compute = cs;
+                    else if (cs.name == "WireShadowReach") ShadowCache.ReachCompute = cs;
             }
             if (_shader == null || !_shader.isSupported || ShadowCache.CasterShader == null ||
                 ShadowCache.CombineShader == null)

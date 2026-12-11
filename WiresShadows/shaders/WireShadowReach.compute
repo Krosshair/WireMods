@@ -1,0 +1,36 @@
+// How far the walls are from a light, in coarse: its cached shadow cube cut into 32 x 32 cells a
+// face, each holding the furthest of its texels (as a share of the light's range; 1 = open).
+// Something moving that is further than that in every cell it covers is already in shadow, so
+// the light needn't draw it (Reach.cs, which reads the cells with the same face layout).
+#pragma kernel Reach
+
+TextureCubeArray<float> _WireReachMap;
+SamplerState sampler_point_clamp;
+RWStructuredBuffer<float> _WireReach;
+float _WireReachCube;
+int _WireReachRes;
+
+[numthreads(64, 1, 1)]
+void Reach(uint3 id : SV_DispatchThreadID)
+{
+    uint x = id.x % 32, y = id.x / 32 % 32, face = id.x / 1024;
+    uint n = max((uint)_WireReachRes / 64, 1); // pairs of texels along a cell's side
+    float furthest = 0;
+    for (uint j = 0; j < n; j++)
+        for (uint i = 0; i < n; i++)
+        {
+            // the corner where four texels meet: all four are read at once
+            float2 st = (float2(x, y) + (float2(i, j) + 0.5) / n) / 16 - 1;
+            float s = st.x, t = st.y;
+            float3 d = face == 0 ? float3( 1, -t, -s)
+                     : face == 1 ? float3(-1, -t,  s)
+                     : face == 2 ? float3( s,  1,  t)
+                     : face == 3 ? float3( s, -1, -t)
+                     : face == 4 ? float3( s, -t,  1)
+                     :             float3(-s, -t, -1);
+            // the maps are reversed depth: 1 at the light, 0 at the end of its range
+            float4 four = _WireReachMap.Gather(sampler_point_clamp, float4(d, _WireReachCube));
+            furthest = max(furthest, 1 - min(min(four.x, four.y), min(four.z, four.w)));
+        }
+    _WireReach[id.x] = furthest;
+}

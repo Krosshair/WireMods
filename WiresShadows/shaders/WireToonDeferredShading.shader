@@ -41,6 +41,7 @@ Shader "Hidden/WireToonDeferredShading"
 
             #define WIRE_EYE _WireReceiverEye.xyz
             #include "WireLightShared.cginc"
+            #include "WireFalloff.cginc"
 
             // Wire's Shadows: the sunlight Valheim's own clouds hold back. The cloud pattern, its drift and its
             // opacity are worked out as Valheim's cloud shader does (Custom/Clouds, read from its compiled code),
@@ -185,6 +186,15 @@ Shader "Hidden/WireToonDeferredShading"
                 if (atten <= 0)
                     return half4(0, 0, 0, 1);
                 #endif
+                #if defined(POINT) || defined(POINT_COOKIE)
+                // Unity's falloff swapped for the other one, keeping what else is in atten (a cookie)
+                [branch] if (_WireInverseSquare > 0)
+                {
+                    float3 from = wpos - _LightPos.xyz;
+                    float at = dot(from, from) * _LightPos.w;
+                    atten *= lerp(1, WireInverseSquare(at, _LightPos.w) / max(tex2Dlod(_LightTextureB0, float4(at, at, 0, 0)).r, 1e-4), _WireInverseSquare);
+                }
+                #endif
 
                 half4 gbuffer0 = tex2D(_CameraGBufferTexture0, uv);
                 half4 gbuffer1 = tex2D(_CameraGBufferTexture1, uv);
@@ -216,6 +226,18 @@ Shader "Hidden/WireToonDeferredShading"
                     float realtime = WireUnityCube(WireLightRelative(cameraRelative, _LightPos.xyz), normal, faceNormal);
                     atten *= UnityMixRealtimeAndBakedShadows(realtime, UnityDeferredSampleShadowMask(uv), UnityComputeShadowFade(fadeDist));
                 }
+                #endif
+                // Valheim's sun shadows are 0.8 strong: a fifth of the sunlight gets into them. That
+                // stays, but not the sun's glint, which at a fifth still shone white indoors.
+                #if defined(DIRECTIONAL) && defined(SHADOWS_SCREEN)
+                if (_LightShadowData.r < 1)
+                    wireSourceSeen = saturate((atten - _LightShadowData.r) / (1 - _LightShadowData.r));
+                #endif
+                // nor when the haze at the horizon has swallowed the sun: Valheim's sky fades it out by
+                // its height alone (skybox.mat: _FogHeightMin 0.05, _FogHeightMax 0.6). Clouds dim it
+                // below, with the rest of its light.
+                #if defined(DIRECTIONAL) || defined(DIRECTIONAL_COOKIE)
+                wireSourceSeen *= smoothstep(0.05, 0.6, lightDir.y);
                 #endif
                 // after the shadow distance fade, so the clouds reach as far as the land does
                 #if defined(DIRECTIONAL) || defined(DIRECTIONAL_COOKIE)
