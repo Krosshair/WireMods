@@ -124,7 +124,7 @@ namespace WiresAcoustics
         // and evaluate the signed, clear-side Fresnel behavior via the
         // geometrical detour. Zero extra raycasts or extra update loops.
         internal static bool Illuminated(Record[] recs, Vector3 listener,
-            Vector3 source, out float gain, out float cutoff)
+            Vector3 source, out float gain, out Tone cutoff)
         {
             gain = 1f;
             cutoff = 22000f;

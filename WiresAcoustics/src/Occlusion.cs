@@ -26,7 +26,8 @@ namespace WiresAcoustics
         private struct StartResult
         {
             internal bool Ready, HasSpectrum;
-            internal float Occ, Gain, Cutoff, Coverage;
+            internal float Occ, Gain, Coverage;
+            internal Tone Cutoff;
             internal Block Block;
         }
 
@@ -35,7 +36,7 @@ namespace WiresAcoustics
             Run(z, src, existing, new StartResult { Ready = true, Occ = occ, Block = block });
 
         internal static AcousticFilter Resume(ZSFX z, AudioSource src, float occ, Block block,
-            float gain, float cutoff, float coverage, AcousticFilter existing = null) =>
+            float gain, Tone cutoff, float coverage, AcousticFilter existing = null) =>
             Run(z, src, existing, new StartResult { Ready = true, HasSpectrum = true,
                 Occ = occ, Block = block, Gain = gain, Cutoff = cutoff, Coverage = coverage });
 
@@ -148,7 +149,8 @@ namespace WiresAcoustics
             f.NativeReverbLoop = __instance.m_distanceReverb;
             f.Physical(Plugin.RealDistance.Value && !f.Voice && !ambience);
             Budget.Note(f, dist); // processed now if it's among the nearest playing sounds
-            float gain = 1f, cutoff = 22000f;
+            float gain = 1f;
+            Tone cutoff = 22000f;
             if (starting)
             {
                 f.StartedAt = Time.time;
@@ -288,10 +290,11 @@ namespace WiresAcoustics
             // collider, a longship (dozens of them) took the loss over and over and shut a sound out.
             for (int g = 0; g < s_groups; g++)
             {
-                if (Diffraction.RoundObstacle(GroupBox[g], from, to, out float gain, out float cut))
+                if (Diffraction.RoundObstacle(GroupBox[g], from, to, out float gain, out Tone cut))
                 {
                     b.BendGain *= gain;
-                    b.BendHigh *= SpectralPaths.Response(cut);
+                    b.BendHigh *= SpectralPaths.Response(cut.Cut);
+                    b.BendTop *= cut.Top;
                 }
                 else b.Soft += GroupW[g]; // you or the sound inside its box: the old weight
                 occ += GroupW[g];
@@ -372,33 +375,41 @@ namespace WiresAcoustics
                 src.spread.ToString("F0") + ", volume " + src.volume.ToString("F2") + shape);
         }
 
-        // Ambient-shelter low-pass remains separate from material transmission.
-        internal const float WallCut = 551.7f;
+        // The colour of a wall nobody has measured: a plank wall.
+        internal static Tone PlankWall
+        {
+            get
+            {
+                TransmissionEnergy(WearNTear.MaterialType.Wood, out float low, out float mid, out float top);
+                SpectralPaths.Decode(low, mid, top, out _, out Tone tone);
+                return tone;
+            }
+        }
 
         // Steam Audio C API IPLMaterial preset transmission ENERGY fractions.
         // WA's existing two-band filter uses low-frequency and mid-band
         // (~2 kHz) values; it cannot represent Steam Audio's third band.
         // Valheim material types map to the published Steam Audio presets.
         internal static void TransmissionEnergy(WearNTear.MaterialType material,
-            out float low, out float mid)
+            out float low, out float mid, out float top)
         {
             switch (material)
             {
                 case WearNTear.MaterialType.Stone:
                 case WearNTear.MaterialType.Ashstone:
                 case WearNTear.MaterialType.Marble:
-                    low = .015f; mid = .002f; return; // rock
+                    low = .015f; mid = .002f; top = .001f; return; // rock
                 case WearNTear.MaterialType.Iron:
-                    low = .200f; mid = .025f; return; // metal
+                    low = .200f; mid = .025f; top = .010f; return; // metal
                 case WearNTear.MaterialType.Ice:
-                    low = .060f; mid = .044f; return; // glass proxy
+                    low = .060f; mid = .044f; top = .011f; return; // glass proxy
                 case WearNTear.MaterialType.Wood:
                 case WearNTear.MaterialType.HardWood:
                 case WearNTear.MaterialType.Timberwood:
                 case WearNTear.MaterialType.Ancient:
-                    low = .070f; mid = .014f; return; // wood
+                    low = .070f; mid = .014f; top = .005f; return; // wood
                 default:
-                    low = .100f; mid = .050f; return; // Steam Audio generic
+                    low = .100f; mid = .050f; top = .030f; return; // Steam Audio generic
             }
         }
 
@@ -408,7 +419,7 @@ namespace WiresAcoustics
         private static void Loss(Solids.Info s, WearNTear part)
         {
             if (part == null || !s.Structural) return;
-            TransmissionEnergy(part.m_materialType, out float low, out float mid);
+            TransmissionEnergy(part.m_materialType, out float low, out float mid, out float top);
             if (s.AcousticProxy)
             {
                 // ASHRAE area-weighted composite transmission by ENERGY.
@@ -416,8 +427,9 @@ namespace WiresAcoustics
                 float phi = Mathf.Clamp01(s.OpenFraction);
                 low = phi + (1f - phi) * low;
                 mid = phi + (1f - phi) * mid;
+                top = phi + (1f - phi) * top;
             }
-            SpectralPaths.Decode(low, mid, out s.First, out s.Cut);
+            SpectralPaths.Decode(low, mid, top, out s.First, out s.Cut);
             s.Wall = true;
         }
         // What one line from the listener to a sound runs through.
@@ -428,13 +440,14 @@ namespace WiresAcoustics
             internal int Walls;       // how many walls counted
             internal float LastWall;  // how far along the line the last one was (SameWall)
             internal float ThroughHigh; // product of per-layer 2-kHz intensity transfers
+            internal float ThroughTop, BendTop; // the same at 16 kHz
             internal bool Terrain;    // the ground is in the way: a hill, worked out over its ridge
             internal float BendGain, BendHigh; // bend gain and 2-kHz intensity response
             internal bool HasWall;    // where the first and last walls were hit, and how much each takes
             internal Vector3 NearAt, NearN, FarAt, FarN;
             internal Solids.Info FirstBox; // measured single planar wall collider for analytic source coverage
             internal float NearGain, FarGain;
-            internal static Block Clear => new Block { Through = 1f, ThroughHigh = 1f, BendGain = 1f, BendHigh = 1f, LastWall = -10f };
+            internal static Block Clear => new Block { Through = 1f, ThroughHigh = 1f, ThroughTop = 1f, BendGain = 1f, BendHigh = 1f, BendTop = 1f, LastWall = -10f };
         }
 
         // One hit: a wall by what it measures, the ground marked for the ridge. False: part of the
@@ -450,6 +463,7 @@ namespace WiresAcoustics
                 // Serial wall transfers multiply at 2 kHz. Keep the
                 // high-band energy, NOT an approximate cutoff per layer.
                 b.ThroughHigh *= s.HighResponse;
+                b.ThroughTop *= s.Cut.Top;
                 return true;
             }
             if (s.Ground && !b.Terrain) { b.Terrain = true; b.Soft += w; } // undone by Ridge
@@ -579,15 +593,16 @@ namespace WiresAcoustics
             else System.Array.Clear(s_chunks, 0, captured);
             if (best <= 0f) return;
             b.Soft = Mathf.Max(0f, b.Soft - 1f); // the ground's weight, replaced by the ridge
-            Diffraction.Round(from, edge, to, out float g, out float c);
+            Diffraction.Round(from, edge, to, out float g, out Tone c);
             b.BendGain *= g;
-            b.BendHigh *= SpectralPaths.Response(c);
+            b.BendHigh *= SpectralPaths.Response(c.Cut);
+            b.BendTop *= c.Top;
         }
 
 
         // What's in the way as a gain and a low-pass (strength applied): soft layers by the table,
         // walls by what they measure, a hill by its ridge.
-        internal static void Wall(in Block b, out float gain, out float cutoff)
+        internal static void Wall(in Block b, out float gain, out Tone cutoff)
         {
             Muffle(b.Soft, out gain, out cutoff);
             float s = AcousticMath.OcclusionStrength;
@@ -598,12 +613,14 @@ namespace WiresAcoustics
             // consistently. Fit to the actual DSP ONCE per sound route.
             float dc = gain * gain;
             float high = SpectralPaths.HighEnergy(gain, cutoff);
+            float top = SpectralPaths.TopEnergy(gain, cutoff);
             if (b.Through < 1f)
             {
                 float g = Mathf.Pow(b.Through, s);
                 float energy = g * g;
                 dc *= energy;
                 high *= energy * Mathf.Pow(b.ThroughHigh, s);
+                top *= energy * Mathf.Pow(b.ThroughTop, s);
             }
             if (b.BendGain < 1f)
             {
@@ -611,11 +628,12 @@ namespace WiresAcoustics
                 float energy = g * g;
                 dc *= energy;
                 high *= energy * Mathf.Pow(b.BendHigh, s);
+                top *= energy * Mathf.Pow(b.BendTop, s);
             }
-            SpectralPaths.Decode(dc, high, out gain, out cutoff);
+            SpectralPaths.Decode(dc, high, top, out gain, out cutoff);
         }
 
-        internal static void Muffle(float occ, out float gain, out float cutoff)
+        internal static void Muffle(float occ, out float gain, out Tone cutoff)
         {
             float s = AcousticMath.OcclusionStrength;
             float x = Mathf.Clamp(occ, 0f, Gain.Length - 1);

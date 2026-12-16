@@ -403,7 +403,8 @@ namespace WiresAcoustics
                 }
                 AcousticFilter f = r.Filter != null ? r.Filter : r.Z.GetComponent<AcousticFilter>();
                 Occlusion.Block block = Occlusion.Block.Clear;
-                float occ, gain, cutoff, coverage;
+                float occ, gain, coverage;
+                Tone cutoff;
                 if (ClearStart(r))
                 {
                     // All submitted rays returned no collider. The clear
@@ -414,7 +415,7 @@ namespace WiresAcoustics
                     else
                     {
                         float energy = (r.VolumeN + 1f) * (1f / (r.VolumeN + 1f));
-                        SpectralPaths.Decode(energy, energy, out gain, out cutoff);
+                        SpectralPaths.Decode(energy, energy, energy, out gain, out cutoff);
                     }
                 }
                 else
@@ -442,7 +443,7 @@ namespace WiresAcoustics
                         AnalyticOcclusion.Bind(f,
                             block.FirstBox.C as BoxCollider, block.FirstBox, r.To);
                         if (AnalyticOcclusion.Evaluate(f, r.Eye, r.To,
-                            out float firstGain, out float firstCut,
+                            out float firstGain, out Tone firstCut,
                             out float firstCovered))
                         {
                             f.AnalyticActive = true;

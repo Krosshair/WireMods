@@ -156,11 +156,12 @@ namespace WiresAcoustics
             f.AnalyticPoseValid = false; // a new wall/material must be evaluated
             f.AnalyticLow = solid.First * solid.First;
             f.AnalyticMid = SpectralPaths.HighEnergy(solid.First,solid.Cut);
+            f.AnalyticTop = SpectralPaths.TopEnergy(solid.First,solid.Cut);
         }
 
         internal static bool Evaluate(AcousticFilter f, Vector3 listener,
                                       Vector3 source, out float gain,
-                                      out float cutoff, out float covered)
+                                      out Tone cutoff, out float covered)
         {
             gain = 1f; cutoff = 22000f; covered = 0f;
             if (f == null || f.AnalyticWall == null) return false;
@@ -177,33 +178,41 @@ namespace WiresAcoustics
                              out Vector3 edge)) return false;
 
             f.AnalyticEdgePoint = edge;
-            Transmission(covered, clearance, d1, d2, f.AnalyticLow, f.AnalyticMid,
-                AcousticMath.OcclusionStrength, out f.AnalyticBendShare, out float low, out float high);
-            SpectralPaths.Decode(low, high, out gain, out cutoff);
+            Transmission(covered, clearance, d1, d2, f.AnalyticLow, f.AnalyticMid, f.AnalyticTop,
+                AcousticMath.OcclusionStrength, out f.AnalyticBendShare, out float low, out float high,
+                out float top);
+            SpectralPaths.Decode(low, high, top, out gain, out cutoff);
             return true;
         }
 
         // Same Fresnel transmission and strength policy for synchronous and worker evaluations.
         internal static void Transmission(float covered, float clearance, float d1, float d2,
-            float wallLow, float wallMid, float strength, out float bend, out float low, out float high)
+            float wallLow, float wallMid, float wallTop, float strength, out float bend, out float low,
+            out float high, out float top)
         {
             float lowThrough = Mathf.Sqrt(Mathf.Clamp01(wallLow));
             float midThrough = Mathf.Sqrt(Mathf.Clamp01(wallMid));
+            float topThrough = Mathf.Sqrt(Mathf.Clamp01(wallTop));
             float lowAtEdge = covered > 0f
                 ? FresnelEdge.Intensity(clearance, d1, d2, 125f, lowThrough) : 1f;
             float midAtEdge = covered > 0f
                 ? FresnelEdge.Intensity(clearance, d1, d2, 2000f, midThrough) : 1f;
+            float topAtEdge = covered > 0f
+                ? FresnelEdge.Intensity(clearance, d1, d2, 16000f, topThrough) : 1f;
             low = 1f - covered * (1f - lowAtEdge);
+            top = 1f - covered * (1f - topAtEdge);
             float mid = 1f - covered * (1f - midAtEdge);
             bend = covered * Mathf.Max(0f, lowAtEdge - wallLow) / Mathf.Max(1e-6f, low);
             bend *= Mathf.Clamp01(strength);
-            if (strength <= 0f) { low = high = 1f; return; }
+            if (strength <= 0f) { low = high = top = 1f; return; }
             if (Mathf.Abs(strength - 1f) > 1e-5f)
             {
                 low = Mathf.Pow(Mathf.Max(1e-8f, low), strength);
                 mid = Mathf.Pow(Mathf.Max(1e-8f, mid), strength);
+                top = Mathf.Pow(Mathf.Max(1e-8f, top), strength);
             }
             high = Mathf.Min(low, mid);
+            top = Mathf.Min(high, top);
         }
 
         internal static bool Ready(AcousticFilter f) =>
@@ -226,7 +235,7 @@ namespace WiresAcoustics
             float strength = AcousticMath.OcclusionStrength;
             if (SamePose(f, listener, source, strength)) return;
             if(!Evaluate(f,listener,source,out float gain,
-                         out float cutoff,out float covered))
+                         out Tone cutoff,out float covered))
             {
                 f.AnalyticActive = false;
                 f.AnalyticPoseValid = false;
@@ -243,7 +252,7 @@ namespace WiresAcoustics
         }
 
         internal static void Apply(AcousticFilter f, Vector3 listener, Vector3 source, float strength,
-            float gain, float cutoff, float covered)
+            float gain, Tone cutoff, float covered)
         {
             f.AnalyticPoseValid = true;
             f.AnalyticLastEar = listener;
@@ -261,7 +270,7 @@ namespace WiresAcoustics
                     path,f.AnalyticIndirectCutoff,out gain,out cutoff);
             }
             if(Mathf.Abs(f.TargetGain-gain) > .0001f ||
-               Mathf.Abs(f.TargetCutoff-cutoff) > 1f)
+               f.ToneDiffers(cutoff))
             {
                 // Glides, as every change does (doors are rechecked as they swing).
                 f.Set(gain,cutoff,false);

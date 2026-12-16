@@ -129,7 +129,7 @@ void WireFirBlock8Fma(const float* hL,const float* hR,const float* xL,const floa
 
 
 // Four successive outputs in each 128-bit lane. Prefix expansion of
-// y[i]=a*x[i]+(1-a)*y[i-1]. The second stage consumes the first.
+// y[i]=a*x[i]+(1-a)*y[i-1]. The second stage consumes the first shelf.
 // No change to the transfer function, gain ramp, sample alignment or latency.
 static inline __m256 prefix4(__m256 x,__m256 previous,__m256 a,__m256 b,__m256 b2,__m256 powers){
  __m256 v=_mm256_mul_ps(x,a);
@@ -137,12 +137,15 @@ static inline __m256 prefix4(__m256 x,__m256 previous,__m256 a,__m256 b,__m256 b
  v=_mm256_fmadd_ps(b2,_mm256_castsi256_ps(_mm256_slli_si256(_mm256_castps_si256(v),8)),v);
  return _mm256_fmadd_ps(powers,previous,v);
 }
-int WireMonoStereoPrefix(const float* data,int n,bool stereo,float a,float g0,float g1,
+struct Pole { __m256 a,b,b2,powers; };
+static inline Pole pole(float a){
+ float b=1.f-a,b2=b*b,b3=b2*b,b4=b2*b2;__m128 pow=_mm_setr_ps(b,b2,b3,b4);
+ return {_mm256_set1_ps(a),_mm256_set1_ps(b),_mm256_set1_ps(b2),_mm256_insertf128_ps(_mm256_castps128_ps256(pow),pow,1)};
+}
+int WireMonoStereoPrefix(const float* data,int n,bool stereo,float a1,float a2,float d1,float d2,float g0,float g1,
  float& mono,float& mono2,float& side,float& side2,float* m,float* s){
- int count=n&~3;float b=1.f-a,b2=b*b,b3=b2*b,b4=b2*b2,inv=1.f/n,dg=g1-g0;
- __m128 pow=_mm_setr_ps(b,b2,b3,b4);
- __m256 powers=_mm256_insertf128_ps(_mm256_castps128_ps256(pow),pow,1);
- __m256 aa=_mm256_set1_ps(a),bb=_mm256_set1_ps(b),bb2=_mm256_set1_ps(b2);
+ int count=n&~3;float inv=1.f/n,dg=g1-g0;
+ const Pole one=pole(a1),two=pole(a2);const __m256 dd=_mm256_set1_ps(d1),ee=_mm256_set1_ps(d2);
  __m256 p=_mm256_setr_ps(mono,mono,mono,mono,side,side,side,side),q=_mm256_setr_ps(mono2,mono2,mono2,mono2,side2,side2,side2,side2);
  const __m128 half=_mm_set1_ps(.5f),gbase=_mm_set1_ps(g0),delta=_mm_set1_ps(dg),iv=_mm_set1_ps(inv);
  __m128i idx=_mm_setr_epi32(0,1,2,3);
@@ -152,11 +155,14 @@ int WireMonoStereoPrefix(const float* data,int n,bool stereo,float a,float g0,fl
   __m128 mid=_mm_mul_ps(_mm_add_ps(l,r),half);
   __m128 sd=stereo?_mm_mul_ps(_mm_sub_ps(l,r),half):_mm_setzero_ps();
   __m256 v=_mm256_insertf128_ps(_mm256_castps128_ps256(mid),sd,1);
-  p=prefix4(v,p,aa,bb,bb2,powers);q=prefix4(p,q,aa,bb,bb2,powers);
+  p=prefix4(v,p,one.a,one.b,one.b2,one.powers);
+  __m256 y=_mm256_fmadd_ps(dd,_mm256_sub_ps(v,p),p);
+  q=prefix4(y,q,two.a,two.b,two.b2,two.powers);
+  __m256 out=_mm256_fmadd_ps(ee,_mm256_sub_ps(y,q),q);
   __m128 gain=_mm_add_ps(gbase,_mm_mul_ps(delta,_mm_mul_ps(_mm_cvtepi32_ps(idx),iv)));
   idx=_mm_add_epi32(idx,_mm_set1_epi32(4));
-  _mm_storeu_ps(m+i,_mm_mul_ps(_mm256_castps256_ps128(q),gain));
-  if(stereo)_mm_storeu_ps(s+i,_mm_mul_ps(_mm256_extractf128_ps(q,1),gain));
+  _mm_storeu_ps(m+i,_mm_mul_ps(_mm256_castps256_ps128(out),gain));
+  if(stereo)_mm_storeu_ps(s+i,_mm_mul_ps(_mm256_extractf128_ps(out,1),gain));
   p=_mm256_permute_ps(p,0xff);q=_mm256_permute_ps(q,0xff);
  }
  mono=_mm_cvtss_f32(_mm256_castps256_ps128(p));mono2=_mm_cvtss_f32(_mm256_castps256_ps128(q));

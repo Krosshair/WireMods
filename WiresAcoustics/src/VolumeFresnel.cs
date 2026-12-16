@@ -10,8 +10,8 @@ namespace WiresAcoustics
         internal static bool Transfer(Vector3 listener, Vector3 source,
             Vector3 wallAt, Vector3 wallNormal,
             Vector3 edge, Vector3 openDirection, float maxSpan,
-            float wallGain, float wallCutoff, bool clearIsValid,
-            out float gain, out float cutoff, out float bent)
+            float wallGain, Tone wall, bool clearIsValid,
+            out float gain, out Tone cutoff, out float bent)
         {
             gain = 1f; cutoff = 22000f; bent = 0f;
             Vector3 direct = source - listener;
@@ -30,7 +30,7 @@ namespace WiresAcoustics
                 out float d1, out float d2);
             if (d1 <= .001f || d2 <= .001f) return false;
             FresnelEdge.Transfer(signed, d1, d2,
-                wallGain, wallCutoff, out gain, out cutoff, out bent);
+                wallGain, wall, out gain, out cutoff, out bent);
             return true;
         }
     }

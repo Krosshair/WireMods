@@ -22,7 +22,7 @@ namespace WiresAcoustics
     {
         internal static bool Ready { get; private set; }
         internal static float Gain { get; private set; } = 1f;
-        internal static float Cutoff { get; private set; } = 22000f;
+        internal static Tone Cutoff { get; private set; } = new Tone(22000f, 1f);
 
         private static float s_direct, s_boundary, s_high;
         private static int s_openDirections, s_wallDirections, s_surveys;
@@ -43,7 +43,7 @@ namespace WiresAcoustics
         // use the same Occlusion.Wall and SpectralPaths coefficients as
         // sound effects. No new physics and no artificial weather bass bed.
         internal static void Transfer(Solids.Info material,
-            out float gain, out float cutoff)
+            out float gain, out Tone cutoff)
         {
             if (material == null)
             {
@@ -64,7 +64,8 @@ namespace WiresAcoustics
             {
                 block.Walls = 1;
                 block.Through = material.First;
-                block.ThroughHigh = SpectralPaths.Response(material.Cut);
+                block.ThroughHigh = SpectralPaths.Response(material.Cut.Cut);
+                block.ThroughTop = material.Cut.Top;
             }
             else
                 block.Soft = material.Weight;
@@ -82,7 +83,7 @@ namespace WiresAcoustics
         internal static void Measure(Vector3[] directions,
             RaycastHit[] picked, bool[] hit)
         {
-            float low = 0f, high = 0f, reference = 0f;
+            float low = 0f, high = 0f, top = 0f, reference = 0f;
             float directEnergy = 0f, wallEnergy = 0f;
             int openings = 0, walls = 0;
             // Incoming energy and the fully open outdoor reference
@@ -95,7 +96,8 @@ namespace WiresAcoustics
                 float w = AngularWeight(directions[i].y);
                 if (w <= 0f) continue;
                 bool open = Room.Out(i);
-                float gain, cutoff;
+                float gain;
+                Tone cutoff;
                 if (open)
                 {
                     // A ray through a real arch, window or exterior region
@@ -120,6 +122,7 @@ namespace WiresAcoustics
                 float energy = w * gain * gain;
                 low += energy;
                 high += w * SpectralPaths.HighEnergy(gain, cutoff);
+                top += w * SpectralPaths.TopEnergy(gain, cutoff);
                 if (open) directEnergy += energy;
                 else wallEnergy += energy;
             }
@@ -127,8 +130,8 @@ namespace WiresAcoustics
             // The same low/high energy fit used by normal WA multipath
             // SFX. Material and aperture contributions share one filter.
             SpectralPaths.Decode(Normalize(low, reference),
-                Normalize(high, reference), out float outputGain,
-                out float outputCutoff);
+                Normalize(high, reference), Normalize(top, reference), out float outputGain,
+                out Tone outputCutoff);
             Gain = outputGain;
             Cutoff = outputCutoff;
             Ready = true;

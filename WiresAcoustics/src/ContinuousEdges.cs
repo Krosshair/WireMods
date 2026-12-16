@@ -44,7 +44,7 @@ namespace WiresAcoustics
         internal static bool EvaluateVolume(AcousticFilter f,
             Vector3 listener, Vector3 source,
             Unity.Collections.NativeArray<Vector3> sampled, int offset, int sampleCount,
-            out float gain, out float cutoff, out Vector3 heard)
+            out float gain, out Tone cutoff, out Vector3 heard)
         {
             gain = 1f; cutoff = 22000f; heard = source;
             if (sampleCount <= 0 || !f.EdgeModelValid || f.Records == null ||
@@ -64,7 +64,7 @@ namespace WiresAcoustics
                 if (count != 1) continue;
                 Vector3 edge = record.Edges[edgeIndex];
                 Vector3 openDir = Corners.Dir(record.N, edgeIndex);
-                float lowEnergy = 0f, highEnergy = 0f, bending = 0f;
+                float lowEnergy = 0f, highEnergy = 0f, topEnergy = 0f, bending = 0f;
                 bool complete = true;
                 float span = record.Span + Corners.Spacing;
                 for (int i = -1; i < sampleCount; i++)
@@ -73,19 +73,20 @@ namespace WiresAcoustics
                     if (!VolumeFresnel.Transfer(listener, point,
                         record.At, record.N, edge, openDir, span,
                         f.EdgeWallGain, f.EdgeWallCutoff, true,
-                        out float g, out float cut, out float bend))
+                        out float g, out Tone cut, out float bend))
                     {
                         complete = false;
                         break; // Try the other real wall before giving up.
                     }
                     lowEnergy += g * g;
                     highEnergy += SpectralPaths.HighEnergy(g, cut);
+                    topEnergy += SpectralPaths.TopEnergy(g, cut);
                     bending += bend;
                 }
                 if (!complete) continue;
                 float scale = 1f / (sampleCount + 1f);
                 SpectralPaths.Decode(lowEnergy * scale,
-                    highEnergy * scale, out gain, out cutoff);
+                    highEnergy * scale, topEnergy * scale, out gain, out cutoff);
                 float w = Mathf.Clamp01(bending * scale) *
                     Corners.LengthGain(listener, edge, source);
                 heard = Vector3.Lerp(source, edge, w);
@@ -139,7 +140,7 @@ namespace WiresAcoustics
             Vector3 edge = record.Edges[edgeIndex];
             if (!VolumeFresnel.Transfer(listener, source, record.At, record.N, edge,
                 Corners.Dir(record.N, edgeIndex), record.Span + Corners.Spacing,
-                f.EdgeWallGain, f.EdgeWallCutoff, false, out float gain, out float cutoff,
+                f.EdgeWallGain, f.EdgeWallCutoff, false, out float gain, out Tone cutoff,
                 out float bend)) return false;
 
             f.AcousticPath = "single-edge-fresnel";
@@ -164,7 +165,7 @@ namespace WiresAcoustics
                     Occlusion.Send(f, send);
             }
             if (Mathf.Abs(f.TargetGain - gain) > .0005f ||
-                Mathf.Abs(f.TargetCutoff - cutoff) > 1f)
+                f.ToneDiffers(cutoff))
             {
                 // Ordinary movement around an edge uses the continuous
                 // Fresnel response with the standard DSP glide. World-edit

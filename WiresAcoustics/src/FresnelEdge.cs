@@ -15,13 +15,13 @@ namespace WiresAcoustics
     // it is continuous and has the correct T=0/T=1 limits.
     //
     // The table is built ONCE, no trigonometry/allocations in live audio
-    // geometry evaluation. Existing DSP still reproduces only two bands.
+    // geometry evaluation. The DSP reproduces three bands.
     internal static class FresnelEdge
     {
-        private const float Speed = Doppler.Speed;
+        private const float Speed = 343.4f;
         private const float Highest = 8f, Step = .02f;
         private const int Count = 401;
-        private const float MidFrequency = 2000f;
+        private const float MidFrequency = 2000f, TopFrequency = 16000f;
         private static readonly float[] CosIntegral = new float[Count];
         private static readonly float[] SinIntegral = new float[Count];
 
@@ -101,23 +101,25 @@ namespace WiresAcoustics
         }
 
         internal static void Transfer(float clearance, float d1, float d2,
-                                      float wallGain, float wallCutoff,
-                                      out float gain, out float cutoff,
+                                      float wallGain, Tone wall,
+                                      out float gain, out Tone cutoff,
                                       out float bentFraction)
         {
             float tLow = Mathf.Clamp01(wallGain);
             // Wall cutoff already denotes WA's TWO-stage digital
             // lowpass. Match its measured 2-kHz energy response, rather
             // than silently assuming a continuous-time single pole.
-            float tHigh = tLow * Mathf.Sqrt(SpectralPaths.Response(wallCutoff));
+            float tHigh = tLow * Mathf.Sqrt(SpectralPaths.Response(wall.Cut));
+            float tTop = tLow * Mathf.Sqrt(wall.Top);
             float low = Intensity(clearance, d1, d2, 125f, tLow);
             float mid = Intensity(clearance, d1, d2, MidFrequency, tHigh);
+            float top = Intensity(clearance, d1, d2, TopFrequency, tTop);
             // The existing single gain + lowpass cannot represent spectral
             // boosts or interference notches. Cap safely rather than invent
             // extra filter degrees of freedom.
             // Convert measured intensity to the actual cascaded DSP
             // response instead of fitting a different one-pole filter.
-            SpectralPaths.Decode(low, Mathf.Min(low, mid), out gain, out cutoff);
+            SpectralPaths.Decode(low, Mathf.Min(low, mid), Mathf.Min(mid, top), out gain, out cutoff);
             // Direction is a perceptual proxy, not derived from the field's
             // acoustic intensity: only move toward the validated edge when
             // the wall has actually perturbed the direct field.

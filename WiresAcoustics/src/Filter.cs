@@ -30,8 +30,9 @@ namespace WiresAcoustics
         internal BoxCollider AnalyticWall;
         internal Vector3 AnalyticSource;
         internal int AnalyticWorldGen;
-        internal float AnalyticLow, AnalyticMid;
-        internal float AnalyticIndirectGain, AnalyticIndirectCutoff = 22000f;
+        internal float AnalyticLow, AnalyticMid, AnalyticTop;
+        internal float AnalyticIndirectGain;
+        internal Tone AnalyticIndirectCutoff = 22000f;
         internal float AnalyticBendShare;
         internal Vector3 AnalyticEdgePoint;
         internal bool AnalyticHasPortal, AnalyticActive;
@@ -142,7 +143,7 @@ namespace WiresAcoustics
         }
 
         private static volatile int s_channels, s_length;
-        private volatile float m_targetGain = 1f, m_targetCutoff = 22000f;
+        private volatile float m_targetGain = 1f, m_targetCutoff = 22000f, m_targetTop = 1f;
         private volatile bool m_snap = true;
         private volatile bool m_hrtf;
         internal bool Hrtf
@@ -193,7 +194,8 @@ namespace WiresAcoustics
         // Measured barrier data for position-dependent edge propagation.
         internal bool EdgeModelValid, EdgePositionKnown, EdgeCanOverride;
         internal int EdgeModelGen;
-        internal float EdgeWallGain, EdgeWallCutoff;
+        internal float EdgeWallGain;
+        internal Tone EdgeWallCutoff;
         internal Vector3 EdgeWallAt, EdgeWallNormal, EdgeModelSource;
         internal Vector3 EdgeLastListener, EdgeLastSource;
         // A playing loop's wall check runs when something changed, not on a clock (Occlusion.WatchLoop):
@@ -285,6 +287,22 @@ namespace WiresAcoustics
             set { if (m_nativeGroundDipHz == value) return; m_nativeGroundDipHz = value; NativeChanged(); }
         }
 
+        // How much a metre of one air absorbs against a metre of another's, across the octaves where
+        // the air does its work (1 to 16 kHz): the least-squares ratio of their ISO 9613-1 curves.
+        internal static float AirRatio(float celsius, float humidity, float otherCelsius, float otherHumidity)
+        {
+            var here = new AirMedium(celsius + 273.15, humidity);
+            var other = new AirMedium(otherCelsius + 273.15, otherHumidity);
+            double both = 0.0, otherOnly = 0.0;
+            for (double hz = 1000.0; hz <= 16000.0; hz *= 2.0)
+            {
+                double a = here.Absorption(hz), b = other.Absorption(hz);
+                both += a * b;
+                otherOnly += b * b;
+            }
+            return otherOnly > 1e-12 ? (float)(both / otherOnly) : 1f;
+        }
+
         internal void SetAir(float dist)
         {
             if (Plugin.DebugLog.Value) AirCutoff = AirAt(dist);
@@ -306,13 +324,14 @@ namespace WiresAcoustics
 
         // Anything for the callback to do; if not, Budget leaves it switched off (no cost at all).
         internal bool NeedsWork =>
-            m_hrtf || DspGain < .999f || DspCutoff < 20000f || m_targetGain < .999f || m_targetCutoff < 20000f || AirDistance > 1.5f || GroundDipDb > .2f ||
+            m_hrtf || DspGain < .999f || DspCutoff < 20000f || m_targetGain < .999f || m_targetCutoff < 20000f || m_targetTop < .999f || AirDistance > 1.5f || GroundDipDb > .2f ||
             DistanceGain < .999f || DistanceGain > 1.001f || SourceLevel < .999f || SourceLevel > 1.001f;
 
         internal static float AirAt(float dist)
         {
             if (!Plugin.Air.Value) return 22000f;
-            float[] air = Airs[AirWeather] ?? (Airs[AirWeather] = AirTable(Temperatures[AirWeather], Humidity));
+            int key = AirKey;
+            if (!Airs.TryGetValue(key, out float[] air)) Airs[key] = air = AirTable(KeyCelsius(key), KeyHumidity(key));
             float x = Mathf.Clamp(dist, 0f, AirMax) / AirStep;
             int i = Mathf.Min((int)x, air.Length - 2);
             return Mathf.Lerp(air[i], air[i + 1], x - i);
@@ -320,26 +339,23 @@ namespace WiresAcoustics
 
         // The air's absorption as ISO 9613-1 gives it, as the frequency it takes 3 dB off at each
         // distance (the low-pass's cutoff), every 2 m to 1 km, per weather (worked out the first time
-        // each is needed). The game has no thermometer, so its weather is matched to the real place
-        // it's modelled on (Ambience): warm = a Bergen July day (mean daily maximum 19.6 C), cold = a
-        // Bergen July night (mean daily minimum 12.4 C), freezing = the mountains in winter (Finse,
-        // 1210 m, January mean -8 C); humidity Bergen's July average, 75.6% (Bergen-Florida and
-        // Finsevatn normals, 1991-2020).
-        internal const int Warm = 0, Cold = 1, Freezing = 2;
-        private static volatile int s_airWeather;
-        internal static int AirWeather
+        // each is needed), per whole degree and 2% of humidity (Climate; at most 1.5 dB off per degree
+        // and 2.5 dB per 2% at 16 kHz and 150 m, the worst being hot and dry).
+        private static volatile int s_airKey = Key(16, 76);
+        internal static int AirKey => s_airKey;
+        internal static int Key(int celsius, int humidity) => (celsius + 100) * 64 + humidity / 2;
+        private static float KeyCelsius(int key) => key / 64 - 100;
+        private static float KeyHumidity(int key) => key % 64 * 2f;
+        internal static void SetAirWeather(int celsius, int humidity)
         {
-            get => s_airWeather;
-            set
-            {
-                if (s_airWeather == value) return;
-                s_airWeather = value;
-                SyncNativeAir();
-            }
+            int key = Key(celsius, humidity);
+            if (s_airKey == key) return;
+            s_airKey = key;
+            SyncNativeAir();
         }
-        private const float AirStep = 2f, AirMax = 1000f, Humidity = 75.6f;
-        private static readonly float[] Temperatures = { 19.6f, 12.4f, -8f };
-        private static readonly float[][] Airs = new float[3][];
+        private const float AirStep = 2f, AirMax = 1000f;
+        private static readonly System.Collections.Generic.Dictionary<int, float[]> Airs =
+            new System.Collections.Generic.Dictionary<int, float[]>();
 
         private static float[] AirTable(float celsius, float humidity)
         {
@@ -367,7 +383,8 @@ namespace WiresAcoustics
         // on a worker the first time. It runs after the muffling, so a wall and the air add up.
         private const int AirTaps = 16;
         private sealed class AirFilters { internal int Rate; internal float[] Taps; internal byte[] Count; internal float Bypass; }
-        private static readonly AirFilters[] s_airFilters = new AirFilters[3];
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, AirFilters> s_airFilters =
+            new System.Collections.Concurrent.ConcurrentDictionary<int, AirFilters>();
         private static int s_airMaking;
         private static volatile AirFilters s_airLast;
         private static readonly object s_nativeAirGate = new object();
@@ -392,9 +409,8 @@ namespace WiresAcoustics
 
         private static AirFilters AirFiltersNow()
         {
-            int w = AirWeather, rate = s_rate;
-            AirFilters t = System.Threading.Volatile.Read(ref s_airFilters[w]);
-            if (t != null && t.Rate == rate)
+            int w = AirKey, rate = s_rate;
+            if (s_airFilters.TryGetValue(w, out AirFilters t) && t.Rate == rate)
             {
                 if (!ReferenceEquals(s_airLast, t)) s_airLast = t;
                 return t;
@@ -403,14 +419,14 @@ namespace WiresAcoustics
                 System.Threading.Interlocked.CompareExchange(ref s_airMaking, 1, 0) == 0)
                 System.Threading.ThreadPool.QueueUserWorkItem(_ =>
                 {
-                    try { System.Threading.Volatile.Write(ref s_airFilters[w], MakeAirFilters(Temperatures[w], Humidity, rate)); }
+                    try { s_airFilters[w] = MakeAirFilters(KeyCelsius(w), KeyHumidity(w), rate); }
                     finally
                     {
                         System.Threading.Interlocked.Exchange(ref s_airMaking, 0);
                         SyncNativeAir();
                     }
                 });
-            // the weather's own is being made: the last one meanwhile
+            // this temperature's is being made: the last one meanwhile
             AirFilters last = s_airLast;
             return last != null && last.Rate == rate ? last : null;
         }
@@ -556,12 +572,13 @@ namespace WiresAcoustics
             if (Source.spread != want) Source.spread = want;
         }
 
-        private volatile float m_gain = 1f, m_cutoff = 22000f;
-        // The muffling's low-pass is two one-pole stages in a row (12 dB an octave): one stage left
-        // too much of the highs through a wall, it sounded quieter, not muffled. 8 channels each.
+        private volatile float m_gain = 1f, m_cutoff = 22000f, m_top = 1f;
+        // The muffling is two high shelves in a row (SpectralPaths.ShelvesFor): highs fall as far as
+        // the path says and then level off, as they do round an edge. 8 channels each.
         private const int MaxChannels = 8;
-        // each stage set higher so the pair is still 3 dB down at the cutoff: 1 / sqrt(sqrt(2) - 1)
-        private const float Stage = AcousticMath.FilterStage;
+        private SpectralPaths.Shelves m_shelves;
+        private float m_shelfCutoff = -1f, m_shelfTop;
+        private int m_shelfRate;
         // One per-emitter allocation, with the original independent state ranges.
         private const int LowState = 2 * MaxChannels;
         private const int AirCoefficients = LowState;
@@ -797,13 +814,17 @@ namespace WiresAcoustics
             Pan();
         }
 
-        internal void Set(float gain, float cutoff, bool snap)
+        internal bool ToneDiffers(Tone tone) =>
+            Mathf.Abs(m_targetCutoff - tone.Cut) > 1f || m_targetTop != tone.Top;
+
+        internal void Set(float gain, Tone tone, bool snap)
         {
             if (Plugin.DebugLog != null && Plugin.DebugLog.Value)
-                AcousticTrace.Record(this, m_targetGain, m_targetCutoff, gain, cutoff);
-            bool changed = m_targetGain != gain || m_targetCutoff != cutoff;
+                AcousticTrace.Record(this, m_targetGain, m_targetCutoff, gain, tone.Cut);
+            bool changed = m_targetGain != gain || m_targetCutoff != tone.Cut || m_targetTop != tone.Top;
             m_targetGain = gain;
-            m_targetCutoff = cutoff;
+            m_targetCutoff = tone.Cut;
+            m_targetTop = tone.Top;
             if (snap) m_snap = true;
             if (changed || snap) NativeChanged(snap);
             // A building change or a door: checked first (Batch), but faded in with the normal
@@ -852,7 +873,7 @@ namespace WiresAcoustics
             {
                 Flags = flags, Gain = m_targetGain * DistanceGain * SourceLevel,
                 Cutoff = m_targetCutoff, Air = AirDistance, Dip = GroundDipDb, Hz = GroundDipHz,
-                X = m_dx, Y = m_dy, Z = m_dz, Width = Width
+                X = m_dx, Y = m_dy, Z = m_dz, Width = Width, Top = m_targetTop
             };
         }
 
@@ -1160,12 +1181,12 @@ namespace WiresAcoustics
             if (channels <= 0 || channels > MaxChannels || data.Length < channels ||
                 data.Length % channels != 0) return;
             float tg = m_targetGain * DistanceGain * SourceLevel;
-            float tc = m_targetCutoff;
+            float tc = m_targetCutoff, tt = m_targetTop;
             bool restartAir = false;
             if (m_snap)
             {
                 m_snap = false;
-                m_gain = tg; m_cutoff = tc;
+                m_gain = tg; m_cutoff = tc; m_top = tt;
                 for (int c = 0; c < LowState; c++) m_state[c] = 0f;
                 m_primed = false;
                 restartAir = true;
@@ -1173,20 +1194,21 @@ namespace WiresAcoustics
 
             if (m_hrtf && channels == 2)
             {
-                Spatialize(data, channels, tg, tc);
+                Spatialize(data, channels, tg, tc, tt);
                 return;
             }
             int frames = data.Length / channels;
             float glide = Glide(frames);
             bool air = AirFilter(glide, restartAir), dip = DipFilter(glide, restartAir);
             m_primed = false;
-            if (!air && !dip && m_gain >= .999f && tg >= .999f && m_cutoff >= 20000f && tc >= 20000f)
+            if (!air && !dip && m_gain >= .999f && tg >= .999f && m_cutoff >= 20000f && tc >= 20000f && m_top >= .999f && tt >= .999f)
             {
                 // Untouched; the filter state follows the signal so closing it later doesn't click.
                 for (int c = 0; c < channels && data.Length >= channels; c++) m_state[c] = m_state[c + MaxChannels] = data[data.Length - channels + c];
                 return;
             }
-            SmoothOcclusion(glide, tg, tc, out float g0, out float g1, out float a);
+            SmoothOcclusion(glide, tg, tc, tt, out float g0, out float g1, out SpectralPaths.Shelves f);
+            float a1 = f.A1, a2 = f.A2, d1 = f.D1, d2 = f.D2;
             float inv = 1f / frames, dg = g1 - g0;
             // Through pointers: Mono checks the bounds of every array access, twice per sample per
             // channel here, and the audio thread runs this for every processed sound.
@@ -1199,9 +1221,10 @@ namespace WiresAcoustics
                         float g = g0 + dg * i * inv;
                         for (int c = 0; c < channels; c++, k++)
                         {
-                            float y1 = st[c] += a * (d[k] - st[c]);
-                            float y = st[c + MaxChannels] += a * (y1 - st[c + MaxChannels]);
-                            d[k] = y * g;
+                            float x = d[k], l1 = st[c] += a1 * (x - st[c]);
+                            float y = l1 + d1 * (x - l1);
+                            float l2 = st[c + MaxChannels] += a2 * (y - st[c + MaxChannels]);
+                            d[k] = (l2 + d2 * (y - l2)) * g;
                         }
                     }
                     if (air)
@@ -1215,19 +1238,24 @@ namespace WiresAcoustics
         // One identical state transition for plain DSP and binaural DSP.
         // Deliberately preserve the published arithmetic and evaluation order:
         // no retuning or alternate smoothing formula is introduced here.
-        private void SmoothOcclusion(float glide, float tg, float tc,
-            out float g0, out float g1, out float coefficient)
+        private void SmoothOcclusion(float glide, float tg, float tc, float tt,
+            out float g0, out float g1, out SpectralPaths.Shelves shelves)
         {
             g0 = m_gain;
             g1 = Mathf.Abs(tg - m_gain) < 1e-4f
                 ? tg : m_gain + (tg - m_gain) * glide;
             m_cutoff = AcousticMath.LogLerp(m_cutoff, tc, glide);
             m_gain = g1;
-            coefficient = m_cutoff >= 20000f ? 1f
-                : 1f - Mathf.Exp(-2f * Mathf.PI * m_cutoff * Stage / s_rate);
+            if (m_top != tt) m_top = AcousticMath.LogLerp(Mathf.Max(1e-6f, m_top), Mathf.Max(1e-6f, tt), glide);
+            if (m_shelfCutoff != m_cutoff || m_shelfTop != m_top || m_shelfRate != s_rate)
+            {
+                m_shelfCutoff = m_cutoff; m_shelfTop = m_top; m_shelfRate = s_rate;
+                m_shelves = SpectralPaths.ShelvesFor(m_cutoff, m_top, s_rate);
+            }
+            shelves = m_shelves;
         }
 
-        private void Spatialize(float[] dataArr, int ch, float tg, float tc)
+        private void Spatialize(float[] dataArr, int ch, float tg, float tc, float tt)
         {
             int frames = dataArr.Length / ch;
             if (frames == 0) return;
@@ -1235,8 +1263,9 @@ namespace WiresAcoustics
             // Same gain, cutoff and filter-coefficient transition as
             // non-HRTF signals; only the spatial processing afterward differs.
             float glide = Glide(frames);
-            SmoothOcclusion(glide, tg, tc, out float g0, out float g1,
-                out float aOcc);
+            SmoothOcclusion(glide, tg, tc, tt, out float g0, out float g1,
+                out SpectralPaths.Shelves f);
+            float a1 = f.A1, a2 = f.A2, d1 = f.D1, d2 = f.D2;
 
             Ears ears = Ears.Current;
             if (ears == null) return;
@@ -1266,16 +1295,18 @@ namespace WiresAcoustics
                 {
                     float g = g0 + dg * (i * invF);
                     float m = (data[k] + data[k + 1]) * .5f;
-                    mono += aOcc * (m - mono);
-                    mono2 += aOcc * (mono - mono2);
-                    monos[i] = mono2 * g;
+                    mono += a1 * (m - mono);
+                    float y = mono + d1 * (m - mono);
+                    mono2 += a2 * (y - mono2);
+                    monos[i] = (mono2 + d2 * (y - mono2)) * g;
                     // Stereo clips keep their width: the difference between their channels rides on top,
                     // muffled like the rest (mono clips have none).
                     if (!stereo) continue;
                     float side = (data[k] - data[k + 1]) * .5f;
-                    sideS += aOcc * (side - sideS);
-                    side2 += aOcc * (sideS - side2);
-                    sides[i] = side2 * g;
+                    sideS += a1 * (side - sideS);
+                    y = sideS + d1 * (side - sideS);
+                    side2 += a2 * (y - side2);
+                    sides[i] = (side2 + d2 * (y - side2)) * g;
                 }
                 if (AirFilter(glide, start))
                 {

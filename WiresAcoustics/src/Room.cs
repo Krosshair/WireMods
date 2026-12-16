@@ -65,14 +65,15 @@ namespace WiresAcoustics
         internal static float Closed; // how closed in from the outside's own sound (Measure)
         internal static float BuiltRoof; // distance-weighted coverage of actual overhead roof pieces, not intermediate floors
         // How rain on that roof sounds from below: through its own material (and a floor between, if any).
-        internal static float RoofGain = 1f, RoofCutoff = 22000f;
+        internal static float RoofGain = 1f;
+        internal static Tone RoofTone = new Tone(22000f, 1f);
         // What a surface lets through (its material, Occlusion.Loss); one without measured values (a small
         // or modded piece) as the generic material (Occlusion.TransmissionEnergy's default).
-        private static void Through(Solids.Info s, out float gain, out float cutoff)
+        private static void Through(Solids.Info s, out float gain, out Tone cutoff)
         {
-            if (s.First < 1f || s.Cut < 22000f) { gain = s.First; cutoff = s.Cut; return; }
-            Occlusion.TransmissionEnergy((WearNTear.MaterialType)(-1), out float low, out float mid);
-            SpectralPaths.Decode(low, mid, out gain, out cutoff);
+            if (s.First < 1f || s.Cut.Cut < 22000f) { gain = s.First; cutoff = s.Cut; return; }
+            Occlusion.TransmissionEnergy((WearNTear.MaterialType)(-1), out float low, out float mid, out float top);
+            SpectralPaths.Decode(low, mid, top, out gain, out cutoff);
         }
         // No additional casts: wind cover uses our current 64 measured
         // room directions; before the first complete measurement assume
@@ -86,10 +87,16 @@ namespace WiresAcoustics
         // What the walls round you let through of the outside, as the first wall a sound comes through
         // (amplitude; 0 in the open, where there are none). Ambience's muffled bed.
         internal static float WallBed;
+        // the colour of the same walls; a plank wall while there are none to measure
+        private static Tone s_wallTone;
+        private static bool s_wallKnown;
+        internal static Tone WallTone => s_wallKnown ? s_wallTone : Occlusion.PlankWall;
         // Where a sound is as much reverb as direct (the critical distance, Hopkins-Stryker as Arup
         // gives it): D = 0.057 sqrt(Q V / RT), Q = 1 for a sound sending all round, V the space's
         // volume (from the room rays, each ray's cone out to what it hit), RT the reverb time.
         internal static float Critical = 5f;
+        // How far the walls round you are on average (the same rays): the size of the space you are in.
+        internal static float Reach;
 
         // Judgement values (no source), so Valheim's rooms sound like the real rooms they stand for:
         // they're built at about twice real size (a warm basement room of 2 x 6 x 2 m becomes 8 x 12 x 2
@@ -430,6 +437,7 @@ namespace WiresAcoustics
             Closed = 0f;
             BuiltRoof = 0f;
             WallBed = 0f;
+            s_wallKnown = false;
             GroundSoftness = .5f;
             GroundReceiverHeight = 1.5f;
             GroundPorous = 1f;
@@ -531,11 +539,11 @@ namespace WiresAcoustics
             float hits = 0f;
             int roofRays = 0;
             float builtRoofRays = 0f;
-            float roofGainSum = 0f, roofCutLog = 0f, roofWeight = 0f;
+            float roofGainSum = 0f, roofCutLog = 0f, roofTopLog = 0f, roofWeight = 0f;
             float groundSoftSum = 0f, groundPorousSum = 0f, floorHeightSum = 0f, localFloorWeight = 0f;
             // The outside through the walls round you (Ambience's muffled bed): what the walls you're
             // surrounded by let through as the first wall a sound comes through (Occlusion), averaged.
-            float bedSum = 0f; int bedWalls = 0;
+            float bedSum = 0f, bedHigh = 0f, bedTop = 0f; int bedWalls = 0;
             float levelHits = 0f;
             float pathSum = 0f, alphaSum = 0f, escaped = 0f;
             float near0 = MaxDistance, near1 = MaxDistance, near2 = MaxDistance;
@@ -590,14 +598,15 @@ namespace WiresAcoustics
                         float w = (1f - Mathf.Clamp01(roof.OpenFraction)) *
                             WeatherAcoustics.RoofImpactWeight(height);
                         builtRoofRays += w;
-                        Through(roof, out float through, out float cut);
+                        Through(roof, out float through, out Tone tone);
                         if (!firstIsRoof)
                         {
-                            Through(hitSurface, out float g2, out float c2);
-                            through *= g2; cut = Mathf.Min(cut, c2);
+                            Through(hitSurface, out float g2, out Tone c2);
+                            through *= g2; tone = Tone.Darker(tone, c2);
                         }
                         roofGainSum += through * w;
-                        roofCutLog += Mathf.Log(Mathf.Max(20f, cut)) * w;
+                        roofCutLog += Mathf.Log(Mathf.Max(20f, tone.Cut)) * w;
+                        roofTopLog += Mathf.Log(Mathf.Max(1e-6f, tone.Top)) * w;
                         roofWeight += w;
                     }
                 }
@@ -668,7 +677,7 @@ namespace WiresAcoustics
                 if (wallRay >= 0)
                 {
                     Solids.Info s = Solids.Of(Picked[wallRay]);
-                    if (s != null && s.Wall) { bedSum += s.First * s.First; bedWalls++; }
+                    if (s != null && s.Wall) { bedSum += s.First * s.First; bedHigh += SpectralPaths.HighEnergy(s.First, s.Cut); bedTop += SpectralPaths.TopEnergy(s.First, s.Cut); bedWalls++; }
                 }
                 escaped += 1f - solidFraction;
                 if (solidFraction <= 0f) continue;
@@ -690,6 +699,7 @@ namespace WiresAcoustics
             float outside = openShare > 0f ? openShare / (openShare + naturalAlpha) : 0f;
             float closed = natural + built > 0f ? enclosure * Mathf.Lerp(1f - outside, 1f, built / (natural + built)) : 0f;
             float path = hits > 0 ? pathSum / hits : MaxDistance;
+            Reach = path;
             float alpha = hits > 0 ? alphaSum / hits : 1f;
             float alphaEff = Mathf.Max(.01f, (alphaSum + escaped) / Rays); // open directions let the sound out
             // Critical distance (how much reverb each sound gets) from the room as measured.
@@ -789,8 +799,10 @@ namespace WiresAcoustics
             Enclosure = enclosure;
             Closed = closed;
             BuiltRoof = roofRays > 0 ? builtRoofRays / roofRays : 0f;
-            if (roofWeight > 0f) { RoofGain = roofGainSum / roofWeight; RoofCutoff = Mathf.Exp(roofCutLog / roofWeight); }
+            if (roofWeight > 0f) { RoofGain = roofGainSum / roofWeight; RoofTone = new Tone(Mathf.Exp(roofCutLog / roofWeight), Mathf.Exp(roofTopLog / roofWeight)); }
             WallBed = bedWalls > 0 ? Mathf.Sqrt(bedSum / bedWalls) : 0f;
+            s_wallKnown = bedWalls > 0 && bedSum > 0f;
+            if (s_wallKnown) SpectralPaths.Decode(bedSum / bedWalls, bedHigh / bedWalls, bedTop / bedWalls, out _, out s_wallTone);
             Critical = Mathf.Lerp(Critical, critical, response);
             GroundSoftness = Mathf.Lerp(GroundSoftness,
                 localFloorWeight > 0f ? groundSoftSum / localFloorWeight : .5f,
@@ -991,7 +1003,8 @@ namespace WiresAcoustics
             internal Transform Root;
             internal bool Built, Structural, Tree, Ground, Wall, Static, AcousticProxy;
             internal float OpenFraction;
-            internal float Weight, First = 1f, Cut = 22000f, Absorb;
+            internal float Weight, First = 1f, Absorb;
+            internal Tone Cut = 22000f;
             private int m_responseRate;
             private float m_responseCut, m_response;
             internal float HighResponse
@@ -999,11 +1012,11 @@ namespace WiresAcoustics
                 get
                 {
                     int rate = SpectralPaths.SampleRate;
-                    if (m_responseRate != rate || m_responseCut != Cut)
+                    if (m_responseRate != rate || m_responseCut != Cut.Cut)
                     {
                         m_responseRate = rate;
-                        m_responseCut = Cut;
-                        m_response = SpectralPaths.Response(Cut);
+                        m_responseCut = Cut.Cut;
+                        m_response = SpectralPaths.Response(Cut.Cut);
                     }
                     return m_response;
                 }

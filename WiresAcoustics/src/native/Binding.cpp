@@ -100,7 +100,7 @@ struct NativeMeter {
  }
 };
 struct Inputs {
- int flags;float gain,cutoff,airDist,dipDb,dipHz,x,y,z,width;
+ int flags;float gain,cutoff,airDist,dipDb,dipHz,x,y,z,width,top;
 };
 enum { Prime=32 };
 struct InputSlot {Inputs p{};uint64_t snap=0,prime=0;};
@@ -165,7 +165,7 @@ struct BoundVoice {
   }
   // An enable transition clears HRTF priming, but not the occlusion glide.
   if(slot.prime!=usedPrime)dsp.primed=false;
-  p.gain=v.gain;p.cutoff=v.cutoff;p.airDist=v.airDist;p.dipDb=v.dipDb;p.dipHz=v.dipHz;
+  p.gain=v.gain;p.cutoff=v.cutoff;p.top=v.top;p.airDist=v.airDist;p.dipDb=v.dipDb;p.dipHz=v.dipHz;
   const AirTable* air=g_air.load(std::memory_order_seq_cst);
   if(air&&air->rate==p.rate){p.airId=air->id;p.entries=air->entries;p.airBypass=air->bypass;p.airTaps=air->taps.data();p.airCounts=air->counts.data();}
   const EarTable* ear=g_ear.load(std::memory_order_seq_cst);

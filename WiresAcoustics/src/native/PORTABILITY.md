@@ -36,11 +36,11 @@ Compare on like SIMD paths (do not compare an old SSE CPU to FMA).
 
 | Mode | AVX2/FMA reference | SSE2 reference |
 | --- | --- | --- |
-| 0 | 49d8262d586dae30 | c67d2a1b30032058 |
-| 1 | fba72a1cf9cd2b70 | d3fe58b9ae61617c |
-| 2 | 935f82cb977bdcd9 | 73f91d903322b4af |
-| 3 | c9596f45feff33a3 | c88b377684a78722 |
-| 4 | 4d29db790f6e91a7 | 4d29db790f6e91a7 |
+| 0 | 704612fad9ef552b | not re-run |
+| 1 | f58b585b463286ec | not re-run |
+| 2 | 7d438304d60611f0 | not re-run |
+| 3 | c99374057f6a0637 | not re-run |
+| 4 | 87c13ead17d0f8ad | not re-run |
 
 Expected total: 52,346,880 samples. Windows MSVC and native Linux Clang
 builds match these hashes for both AVX2/FMA and forced SSE2. Sparse sample

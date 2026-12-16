@@ -14,7 +14,7 @@ namespace WiresAcoustics
         {
             internal AnalyticOcclusion.Snapshot Space;
             internal Vector3 Size, Scale, Listener, Source;
-            internal float Radius, WallLow, WallMid, Strength;
+            internal float Radius, WallLow, WallMid, WallTop, Strength;
         }
         private struct Meta
         {
@@ -22,12 +22,12 @@ namespace WiresAcoustics
             internal BoxCollider Box;
             internal Vector3 Listener, Source, BoundSource;
             internal int Generation;
-            internal float WallLow, WallMid, Strength;
+            internal float WallLow, WallMid, WallTop, Strength;
         }
         private struct Output
         {
             internal bool Valid, Failed;
-            internal float Covered, Bend, Low, High;
+            internal float Covered, Bend, Low, High, Top;
             internal Vector3 Edge;
         }
         private static Input[] s_inputs = new Input[128];
@@ -75,14 +75,14 @@ namespace WiresAcoustics
                 Size = wall.size,
                 Scale = t.lossyScale, Listener = listener,
                 Source = center, Radius = radius,
-                WallLow = f.AnalyticLow, WallMid = f.AnalyticMid,
+                WallLow = f.AnalyticLow, WallMid = f.AnalyticMid, WallTop = f.AnalyticTop,
                 Strength = strength
             };
             s_meta[s_count] = new Meta
             {
                 Filter = f, Box = wall, Listener = listener, Source = source,
                 BoundSource = f.AnalyticSource, Generation = f.AnalyticWorldGen,
-                WallLow = f.AnalyticLow, WallMid = f.AnalyticMid,
+                WallLow = f.AnalyticLow, WallMid = f.AnalyticMid, WallTop = f.AnalyticTop,
                 Strength = strength
             };
             s_count++;
@@ -127,15 +127,15 @@ namespace WiresAcoustics
         // MonoBehaviour, AudioSource, configuration or Unity scene access.
         private static Output Compute(Input s)
         {
-            Output result = new Output { Edge = s.Source, Low = 1f, High = 1f };
+            Output result = new Output { Edge = s.Source, Low = 1f, High = 1f, Top = 1f };
             result.Valid = AnalyticOcclusion.Coverage(s.Space, s.Size, s.Scale, s.Listener,
                 s.Source, s.Radius, out float covered, out float clearance, out float d1, out float d2,
                 out Vector3 edge);
             if (!result.Valid || (d1 == 0f && d2 == 0f)) return result;
             result.Covered = covered;
             result.Edge = edge;
-            AnalyticOcclusion.Transmission(covered, clearance, d1, d2, s.WallLow, s.WallMid,
-                s.Strength, out result.Bend, out result.Low, out result.High);
+            AnalyticOcclusion.Transmission(covered, clearance, d1, d2, s.WallLow, s.WallMid, s.WallTop,
+                s.Strength, out result.Bend, out result.Low, out result.High, out result.Top);
             return result;
         }
 
@@ -156,6 +156,7 @@ namespace WiresAcoustics
                     f.AnalyticSource != m.BoundSource ||
                     Mathf.Abs(f.AnalyticLow - m.WallLow) > 1e-5f ||
                     Mathf.Abs(f.AnalyticMid - m.WallMid) > 1e-5f ||
+                    Mathf.Abs(f.AnalyticTop - m.WallTop) > 1e-5f ||
                     Mathf.Abs(AcousticMath.OcclusionStrength - m.Strength) > 1e-5f ||
                     (Hearing.At - m.Listener).sqrMagnitude > 1f ||
                     (f.transform.position - m.Source).sqrMagnitude > 1f)
@@ -178,7 +179,7 @@ namespace WiresAcoustics
                 }
                 f.AnalyticEdgePoint = r.Edge;
                 f.AnalyticBendShare = r.Bend;
-                SpectralPaths.Decode(r.Low, r.High, out float gain, out float cutoff);
+                SpectralPaths.Decode(r.Low, r.High, r.Top, out float gain, out Tone cutoff);
                 AnalyticOcclusion.Apply(f, m.Listener, m.Source, m.Strength, gain, cutoff, r.Covered);
             }
             s_count = 0;

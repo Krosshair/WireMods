@@ -10,14 +10,15 @@ namespace WiresAcoustics
     // as the loss at 125 Hz (the gain) and a low-pass taking the rest of the loss at 2 kHz.
     internal static class Diffraction
     {
-        private const float Step = .05f, Max = 50f, Cap = 20f, Sound = Doppler.Speed;
-        private static readonly float[] Gains, MidEnergies;
+        private const float Step = .05f, Max = 50f, Cap = 20f, Sound = 343.4f;
+        private static readonly float[] Gains, MidEnergies, TopEnergies;
 
         static Diffraction()
         {
             int n = (int)(Max / Step) + 1;
             Gains = new float[n];
             MidEnergies = new float[n];
+            TopEnergies = new float[n];
             for (int i = 0; i < n; i++)
             {
                 float delta = i * Step;
@@ -26,6 +27,7 @@ namespace WiresAcoustics
                 // Store the physically calculated high-band ENERGY, not a
                 // cutoff fitted to an unrelated one-pole response.
                 MidEnergies[i] = Mathf.Pow(10f, -Loss(delta, 2000f) / 10f);
+                TopEnergies[i] = Mathf.Pow(10f, -Loss(delta, 16000f) / 10f);
             }
         }
 
@@ -42,7 +44,7 @@ namespace WiresAcoustics
         // trunk): the three ways added by energy, as ISO 9613-2 does for a barrier of limited width
         // (over the top and round each vertical edge). Each way by the formula above, from the thing's
         // box. A thin trunk barely matters (all three ways are short), a boulder does.
-        internal static bool RoundObstacle(Bounds b, Vector3 listener, Vector3 sound, out float gain, out float cutoff)
+        internal static bool RoundObstacle(Bounds b, Vector3 listener, Vector3 sound, out float gain, out Tone cutoff)
         {
             gain = 1f; cutoff = 22000f;
             if (b.Contains(listener) || b.Contains(sound)) return false;
@@ -55,18 +57,19 @@ namespace WiresAcoustics
             float w = Mathf.Abs(b.extents.x * perp.x) + Mathf.Abs(b.extents.z * perp.z);
             float off = Vector3.Dot(b.center - p, perp);
             float direct = Mathf.Sqrt(len2);
-            float low = 0f, mid = 0f;
+            float low = 0f, mid = 0f, top = 0f;
             for (int k = 0; k < 3; k++)
             {
                 Vector3 e = k == 0 ? new Vector3(p.x, Mathf.Max(p.y, b.max.y), p.z) : p + perp * (k == 1 ? off + w : off - w);
                 float delta = Mathf.Max(0f, (e - listener).magnitude + (sound - e).magnitude - direct);
                 low += Mathf.Pow(10f, -Loss(delta, 125f) / 10f);
                 mid += Mathf.Pow(10f, -Loss(delta, 2000f) / 10f);
+                top += Mathf.Pow(10f, -Loss(delta, 16000f) / 10f);
             }
             // Three distinct paths can sum above unity. Do not cap
             // 125-Hz and 2-kHz energies separately: that alters the
             // spectral ratio. Decode applies one common energy scale.
-            SpectralPaths.Decode(low, mid, out gain, out cutoff);
+            SpectralPaths.Decode(low, mid, top, out gain, out cutoff);
             return true;
         }
 
@@ -75,7 +78,7 @@ namespace WiresAcoustics
         // its middle. If the straight line from you to the sound passes through it, the sound isn't
         // in the edge's shadow and loses only what Kurze and Anderson give for the lit side: from
         // 5 dB right at the edge to nothing from N = 0.2 on (N from how far the line clears it).
-        internal static void Opening(Vector3 listener, Vector3 middle, Vector3 facing, float radius, Vector3 sound, out float gain, out float cutoff)
+        internal static void Opening(Vector3 listener, Vector3 middle, Vector3 facing, float radius, Vector3 sound, out float gain, out Tone cutoff)
         {
             Vector3 d = sound - listener;
             float along = Vector3.Dot(d, facing), at = Vector3.Dot(middle - listener, facing);
@@ -90,8 +93,10 @@ namespace WiresAcoustics
             bool lit = along > 1e-4f && at < along && o <= radius;
             float low = lit ? Lit(delta, 125f) : Loss(delta, 125f);
             float mid = lit ? Lit(delta, 2000f) : Loss(delta, 2000f);
+            float top = lit ? Lit(delta, 16000f) : Loss(delta, 16000f);
             SpectralPaths.Decode(Mathf.Pow(10f, -low / 10f),
-                                 Mathf.Pow(10f, -mid / 10f), out gain, out cutoff);
+                                 Mathf.Pow(10f, -mid / 10f),
+                                 Mathf.Pow(10f, -top / 10f), out gain, out cutoff);
         }
 
         // Kurze and Anderson on the lit side of an edge (a negative Fresnel number, as |N| here).
@@ -109,12 +114,14 @@ namespace WiresAcoustics
         // shadow boundary, falling continuously to 0 dB as clearance
         // grows. This complements Round() on the shadowed side; no
         // arbitrary binary blocked/clear crossfade is involved.
-        internal static void LitEdge(float detour, out float gain, out float cutoff)
+        internal static void LitEdge(float detour, out float gain, out Tone cutoff)
         {
             float low = Lit(detour, 125f);
             float high = Lit(detour, 2000f);
+            float top = Lit(detour, 16000f);
             SpectralPaths.Decode(Mathf.Pow(10f, -low / 10f),
-                                 Mathf.Pow(10f, -high / 10f), out gain, out cutoff);
+                                 Mathf.Pow(10f, -high / 10f),
+                                 Mathf.Pow(10f, -top / 10f), out gain, out cutoff);
         }
 
         // The detour round an edge that loses as much at 125 Hz as "gain" (amplitude). Past the
@@ -139,18 +146,19 @@ namespace WiresAcoustics
 
         // Shadow-side diffraction evaluated from a geometric detour, independent
         // of any discrete blocked/clear state or a raycast result.
-        internal static void RoundDetour(float delta, out float gain, out float cutoff)
+        internal static void RoundDetour(float delta, out float gain, out Tone cutoff)
         {
             float x = Mathf.Clamp(delta, 0f, Max) / Step;
             int i = Mathf.Min((int)x, Gains.Length - 2);
             float t = x - i;
             gain = Mathf.Lerp(Gains[i], Gains[i + 1], t);
             float high = Mathf.Lerp(MidEnergies[i], MidEnergies[i + 1], t);
-            SpectralPaths.Decode(gain * gain, high, out gain, out cutoff);
+            float top = Mathf.Lerp(TopEnergies[i], TopEnergies[i + 1], t);
+            SpectralPaths.Decode(gain * gain, high, top, out gain, out cutoff);
         }
 
         // Existing API retained for routed geometry checks.
-        internal static void Round(Vector3 listener, Vector3 edge, Vector3 sound, out float gain, out float cutoff)
+        internal static void Round(Vector3 listener, Vector3 edge, Vector3 sound, out float gain, out Tone cutoff)
         {
             float delta = (edge - listener).magnitude + (sound - edge).magnitude - (sound - listener).magnitude;
             RoundDetour(delta, out gain, out cutoff);

@@ -87,7 +87,7 @@ namespace WiresAcoustics
         private static int s_entranceCount;
         private static readonly Vector3[] s_entrancePoints = new Vector3[Portals.Routes];
         private static readonly float[] s_entranceGain = new float[Portals.Routes];
-        private static readonly float[] s_entranceCutoff = new float[Portals.Routes];
+        private static readonly Tone[] s_entranceCutoff = new Tone[Portals.Routes];
         private static int s_entranceRays, s_entranceObstructed;
         private static readonly Dictionary<(Vector3 At, Vector3 N, int Dir, int K, int Gen), int> ProbeCommands =
             new Dictionary<(Vector3, Vector3, int, int, int), int>();
@@ -536,16 +536,16 @@ namespace WiresAcoustics
         // assigned a binary state.
         internal static float DirectWalls(NativeArray<RaycastCommand> cmds,
             NativeArray<RaycastHit> hits, int cmd, Vector3 to,
-            ref Occlusion.Block b, out float gain, out float cutoff,
+            ref Occlusion.Block b, out float gain, out Tone cutoff,
             out float coverage)
         {
             Occlusion.Block b0 = b, b1 = b, b2 = b;
             float o0 = Ray(cmds, hits, cmd, to, ref b0);
             float o1 = Ray(cmds, hits, cmd + 1, to, ref b1);
             float o2 = Ray(cmds, hits, cmd + 2, to, ref b2);
-            Occlusion.Wall(b0, out float g0, out float c0);
-            Occlusion.Wall(b1, out float g1, out float c1);
-            Occlusion.Wall(b2, out float g2, out float c2);
+            Occlusion.Wall(b0, out float g0, out Tone c0);
+            Occlusion.Wall(b1, out float g1, out Tone c1);
+            Occlusion.Wall(b2, out float g2, out Tone c2);
             bool h0 = b0.Walls > 0 || b0.Terrain || b0.Soft > 0f ||
                       b0.Through < 1f || b0.BendGain < 1f;
             bool h1 = b1.Walls > 0 || b1.Terrain || b1.Soft > 0f ||
@@ -565,11 +565,11 @@ namespace WiresAcoustics
         // A window is a PROPAGATION ROUTE, never an emitting source.
         internal static float PortalTransfer(Vector3 ear, Vector3 source,
             Portals.Portal portal, float directCoverage,
-            float entranceGain, float entranceCut,
-            float exitGain, float exitCut, out float cutoff)
+            float entranceGain, Tone entranceCut,
+            float exitGain, Tone exitCut, out Tone cutoff)
         {
             Diffraction.Opening(ear, portal.Point, portal.Dir, portal.Radius,
-                source, out float bendGain, out float bendCut);
+                source, out float bendGain, out Tone bendCut);
             SpectralPaths.Cascade(exitGain, exitCut, entranceGain, entranceCut,
                 out float gain, out cutoff);
             SpectralPaths.Cascade(gain, cutoff, bendGain, bendCut,
@@ -579,7 +579,7 @@ namespace WiresAcoustics
         }
 
         private static float DirectWalls(int cmd, Vector3 to,
-            ref Occlusion.Block b, out float gain, out float cutoff,
+            ref Occlusion.Block b, out float gain, out Tone cutoff,
             out float coverage) =>
             DirectWalls(s_cmds, s_hits, cmd, to, ref b,
                         out gain, out cutoff, out coverage);
@@ -590,19 +590,21 @@ namespace WiresAcoustics
         internal static bool AccumulateVolume(NativeArray<RaycastCommand> cmds,
             NativeArray<RaycastHit> hits, NativeArray<Vector3> points, int first,
             int pointOffset, int count, ref Occlusion.Block direct, ref float occ,
-            ref float gain, ref float cutoff, ref float coverage, bool singleWall)
+            ref float gain, ref Tone cutoff, ref float coverage, bool singleWall)
         {
             float lowEnergy = gain * gain;
             float highEnergy = SpectralPaths.HighEnergy(gain, cutoff);
+            float topEnergy = SpectralPaths.TopEnergy(gain, cutoff);
             float covered = coverage, obstruction = occ;
             for (int v = 0; v < count; v++)
             {
                 Occlusion.Block part = Occlusion.Block.Clear;
                 float localOcc = Ray(cmds, hits, first + v, points[pointOffset + v], ref part);
-                Occlusion.Wall(part, out float g, out float cut);
+                Occlusion.Wall(part, out float g, out Tone cut);
                 if (part.Walls > 1 || part.Terrain || part.Soft > 0f) singleWall = false;
                 lowEnergy += g * g;
                 highEnergy += SpectralPaths.HighEnergy(g, cut);
+                topEnergy += SpectralPaths.TopEnergy(g, cut);
                 covered += part.Walls > 0 || part.Terrain || part.Soft > 0f ||
                     part.Through < 1f || part.BendGain < 1f ? 1f : 0f;
                 obstruction += localOcc;
@@ -611,7 +613,7 @@ namespace WiresAcoustics
                     direct.FirstBox = part.FirstBox;
             }
             float inv = 1f / (count + 1f);
-            SpectralPaths.Decode(lowEnergy * inv, highEnergy * inv, out gain, out cutoff);
+            SpectralPaths.Decode(lowEnergy * inv, highEnergy * inv, topEnergy * inv, out gain, out cutoff);
             coverage = covered * inv;
             occ = obstruction * inv;
             return singleWall;
@@ -771,7 +773,8 @@ namespace WiresAcoustics
                 float occ = 0f;
                 Occlusion.Own = f.ShapeRoot != null ? f.ShapeRoot.root : null;
                 Occlusion.Block direct = Occlusion.Block.Clear;
-                float directGain = 1f, directCut = 22000f, directCoverage = 0f;
+                float directGain = 1f, directCoverage = 0f;
+                Tone directCut = 22000f;
                 if (on) occ = DirectWalls(r.First, r.To, ref direct,
                     out directGain, out directCut, out directCoverage);
                 bool volumeSingleWall = direct.Walls <= 1 &&
@@ -790,7 +793,7 @@ namespace WiresAcoustics
                         AnalyticOcclusion.Bind(f, direct.FirstBox.C as BoxCollider,
                                                direct.FirstBox, r.To);
                     if (AnalyticOcclusion.Evaluate(f, r.Listener, r.To,
-                        out float areaGain, out float areaCut, out float areaCovered))
+                        out float areaGain, out Tone areaCut, out float areaCovered))
                     {
                         directGain = areaGain;
                         directCut = areaCut;
@@ -808,7 +811,8 @@ namespace WiresAcoustics
                 // The direct sound (through the walls) and the best way round (an opening, a corner)
                 // are both heard: neither stops the other. The way round is picked by how loud
                 // it arrives, and the two add up by energy.
-                float pathGain = 0f, pathCutoff = 22000f, pathOcc = 0f;
+                float pathGain = 0f, pathOcc = 0f;
+                Tone pathCutoff = 22000f;
                 Vector3 pathAt = r.To;
                 int bestKind = 0; // 1 opening, 2 corner
                 bool clearEdgePath = false; // only extrapolate validated unobstructed detours
@@ -817,12 +821,12 @@ namespace WiresAcoustics
                 // not the ranking of the portals in the room-ray scan.
                 // Combine distinct openings by energy, not sample amplitude.
                 float openingEnergy = 0f, openingPrecedence = 0f;
-                float cornerEnergy = 0f, cornerHigh = 0f, cornerOccSum = 0f;
+                float cornerEnergy = 0f, cornerHigh = 0f, cornerTop = 0f, cornerOccSum = 0f;
                 Vector3 cornerPosition = Vector3.zero;
                 int cornerCount = 0;
                 bool allCornerLegsClear = true;
                 float pathDispersion = 0f;
-                float openingHigh = 0f, openingOccSum = 0f;
+                float openingHigh = 0f, openingTop = 0f, openingOccSum = 0f;
                 Vector3 openingDirection = Vector3.zero;
                 int openingCount = 0;
                 // Route command ranges can be shared with other requests.
@@ -847,7 +851,7 @@ namespace WiresAcoustics
                         Portals.Portal p = k == 0 ? r.P0 : k == 1 ? r.P1 : k == 2 ? r.P2 : r.P3;
                         Occlusion.Block leg = Occlusion.Block.Clear;
                         float total = DirectWalls(k == 0 ? r.P0Ray : k == 1 ? r.P1Ray : k == 2 ? r.P2Ray : r.P3Ray, r.To, ref leg,
-                            out float openingGain, out float openingCut,
+                            out float openingGain, out Tone openingCut,
                             out _);
                         // Shared with the distributed environmental
                         // field: exactly the same serial wall/diffraction
@@ -870,6 +874,7 @@ namespace WiresAcoustics
                                 p.Point, directEnergy, energy);
                             openingEnergy += energy;
                             openingHigh += SpectralPaths.HighEnergy(openingGain, openingCut);
+                            openingTop += SpectralPaths.TopEnergy(openingGain, openingCut);
                             openingOccSum += energy * total;
                             openingCount++;
                         }
@@ -889,7 +894,7 @@ namespace WiresAcoustics
                         // Physically distinct routes combine their energies;
                         // spectral loss and remaining obstruction are
                         // energy-weighted. Both remain bounded downstream.
-                        SpectralPaths.Decode(openingEnergy, openingHigh,
+                        SpectralPaths.Decode(openingEnergy, openingHigh, openingTop,
                                              out pathGain, out pathCutoff);
                         pathOcc = openingOccSum / openingEnergy;
                     }
@@ -906,11 +911,11 @@ namespace WiresAcoustics
                     Occlusion.Block legB = Occlusion.Block.Clear;
                     Occlusion.Round = true; Occlusion.RoundAt = p;
                     float total = DirectWalls(s_edgeEntrance[i * Corners.MaxEdges + k], p, ref legA,
-                        out float cg, out float cc, out float coverA);
+                        out float cg, out Tone cc, out float coverA);
                     total += DirectWalls(s_edgeExit[i * Corners.MaxEdges + k], r.To, ref legB,
-                        out float exitGain, out float exitCut, out float coverB);
+                        out float exitGain, out Tone exitCut, out float coverB);
                     Occlusion.Round = false;
-                    Diffraction.Round(r.Listener, p, r.To, out float bg, out float bc);
+                    Diffraction.Round(r.Listener, p, r.To, out float bg, out Tone bc);
                     // Physically consecutive legs and diffraction are
                     // serial, even when only part of a leg is obstructed.
                     SpectralPaths.Cascade(cg, cc, exitGain, exitCut,
@@ -923,6 +928,7 @@ namespace WiresAcoustics
                         float ce = cg * cg;
                         cornerEnergy += ce;
                         cornerHigh += SpectralPaths.HighEnergy(cg, cc);
+                        cornerTop += SpectralPaths.TopEnergy(cg, cc);
                         cornerOccSum += ce * total;
                         cornerPosition += ce * p;
                         cornerCount++;
@@ -944,7 +950,7 @@ namespace WiresAcoustics
                 // compete with them.
                 if (openingCount == 0 && cornerCount > 0 && cornerEnergy > 1e-8f)
                 {
-                    SpectralPaths.Decode(cornerEnergy, cornerHigh,
+                    SpectralPaths.Decode(cornerEnergy, cornerHigh, cornerTop,
                                          out pathGain, out pathCutoff);
                     pathOcc = cornerOccSum / cornerEnergy;
                     pathAt = cornerPosition / cornerEnergy;
@@ -954,9 +960,10 @@ namespace WiresAcoustics
                 // Missing or still-running edge probes must never preserve
                 // an obsolete unobstructed value. Apply the direct path
                 // now; newly found diffraction paths update it afterward.
-                float gain = directGain, cutoff = directCut;
+                float gain = directGain;
+                Tone cutoff = directCut;
                 if (on && !blocked && Corners.Illuminated(f.Records,
-                    r.Listener, r.To, out float litGain, out float litCut))
+                    r.Listener, r.To, out float litGain, out Tone litCut))
                 {
                     // Clear-side diffraction fades continuously to unity
                     // as the ray clears a known physical wall edge.
@@ -1010,7 +1017,7 @@ namespace WiresAcoustics
                     ContinuousEdges.EvaluateVolume(f, r.Listener, r.To,
                         s_volumePoints, r.VolumeOwner * SourceVolume.MaxSamples,
                         r.VolumeN, out float edgeGain,
-                        out float edgeCut, out Vector3 edgeHeard))
+                        out Tone edgeCut, out Vector3 edgeHeard))
                 {
                     gain = edgeGain;
                     cutoff = edgeCut;

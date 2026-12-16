@@ -32,7 +32,7 @@ namespace WiresAcoustics
         internal struct Inputs
         {
             internal int Flags;
-            internal float Gain, Cutoff, Air, Dip, Hz, X, Y, Z, Width;
+            internal float Gain, Cutoff, Air, Dip, Hz, X, Y, Z, Width, Top;
         }
 
         [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]

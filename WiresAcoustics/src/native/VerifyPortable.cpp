@@ -25,7 +25,7 @@ static void* symbol(void* h,const char* s){return dlsym(h,s);}
 #if defined(__x86_64__) || defined(_M_X64)
 #include <xmmintrin.h>
 #endif
-struct Inputs { int flags; float gain,cutoff,air,dip,hz,x,y,z,width; };
+struct Inputs { int flags; float gain,cutoff,air,dip,hz,x,y,z,width,top; };
 template<class T> T get(void* h,const char* s){auto p=symbol(h,s);if(!p)throw std::runtime_error(s);return reinterpret_cast<T>(p);}
 static void check(bool b,const char* s){if(!b)throw std::runtime_error(s);}
 static uint32_t random32(uint32_t& s){s^=s<<13;s^=s>>17;s^=s<<5;return s;}
@@ -39,7 +39,7 @@ static Inputs target(int mode,int b,int v){
  if(mode==0&&b%12<4) b-=b%12; // both settled and moving directions
  return {flags,gain,float(500+(v*997+b*389)%21500),float(4+(v*13+b*7)%45),
   float(v%3==0?3:0),350.f,float((v*17+b*3)%101-50)/64.f,
-  float((v*3+b*5)%41-20)/64.f,float((v*19+b*7)%101-50)/64.f,float(v%4)/8.f};
+  float((v*3+b*5)%41-20)/64.f,float((v*19+b*7)%101-50)/64.f,float(v%4)/8.f,1.f/(1+(v+b/5)%9)};
 }
 int main(int argc,char** argv){
  try{

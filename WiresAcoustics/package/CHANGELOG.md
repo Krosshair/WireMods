@@ -1,3 +1,10 @@
+## 0.11.0
+
+* Improved: muffled sounds are shaped much closer to how sound really bends round corners and passes through walls, with the lows, mids and highs each worked out on their own. The highs drop as far as the path calls for and then level off, instead of falling away ever more steeply, so what's behind a doorframe, a corner or a wall keeps far more of its detail and is easier to recognise. Stone, wood, metal and other materials also differ in how much of the top end they let through.
+* Improved: indoors, the outdoor ambience, the sea and rain on your roof take their muffling from what your walls and roof are made of, instead of one fixed dullness.
+* Improved: sound now depends on the temperature and humidity of where you are, the time of day and the weather. They change how much the air dulls far sounds and how fast sound travels, blending smoothly from one biome to the next and toward the sea along coasts. On clear, calm nights sounds carry farther, and under a high sun they fade sooner. The air along a sound's path is worked out from the space it is in and the one you are in, by how sheltered each is and whether a fire or hearth heats it, so a sound inside a warm shack in the cold doesn't get the cold air.
+* Improved: out at sea, sound on calm, clear days carries as far as on a clear night, since the sun doesn't warm the water the way it warms the ground.
+
 ## 0.10.4
 
 * Performance: Native SIMD acoustic processing now also supports Linux x64 and macOS (Intel and Apple Silicon) through Unity's managed audio callback, replacing the slower managed DSP fallback on compatible systems.

@@ -14,7 +14,7 @@ namespace WiresAcoustics
             return 1f / (1f + h * h / 20.25f);
         }
 
-        // The roof's gain and low-pass come from the survey (Room.RoofGain, RoofCutoff): the materials
+        // The roof's gain and low-pass come from the survey (Room.RoofGain, RoofTone): the materials
         // the rain is heard through. They shape the EXISTING Valheim rain recording only.
 
         // Room.BuiltRoof: how much of the sky above is roofed (the outermost built surface,
@@ -33,14 +33,14 @@ namespace WiresAcoustics
         // it cannot attenuate that exterior field or turn it into a second
         // separate recording. No old global indirect-rain volume floor.
         internal static void BlendRoof(float exteriorGain,
-            float exteriorCutoff, float roofPresence,
-            out float gain, out float cutoff)
+            Tone exterior, float roofPresence,
+            out float gain, out Tone tone)
         {
             float mix = Mathf.Clamp01(roofPresence);
             gain = Mathf.Lerp(exteriorGain,
                 Mathf.Max(exteriorGain, Room.RoofGain), mix);
-            cutoff = AcousticMath.LogLerp(exteriorCutoff,
-                Mathf.Max(exteriorCutoff, Room.RoofCutoff), mix);
+            Tone roof = Room.RoofTone;
+            tone = Tone.Between(exterior, new Tone(Mathf.Max(exterior.Cut, roof.Cut), Mathf.Max(exterior.Top, roof.Top)), mix);
         }
 
         // Ordinary non-rain ambient/wind copies retain their existing

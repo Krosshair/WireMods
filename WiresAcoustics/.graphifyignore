@@ -16,3 +16,7 @@ WORK_*.js
 *.jpg
 *.mp4
 *.gz
+tools/test/
+src_old*/
+stage*/
+release/

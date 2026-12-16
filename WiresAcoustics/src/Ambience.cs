@@ -29,7 +29,8 @@ namespace WiresAcoustics
             (!string.IsNullOrEmpty(ForcedEnv(EnvMan.instance)) || !string.IsNullOrEmpty(EnvZone.GetEnvironment()));
         private const int Openings = 2;
         private const float OutsideBy = 1f; // how far outside its opening a copy sits (m)
-        private static float s_gain = 1f, s_cutoff = 22000f, s_inside;
+        private static float s_gain = 1f, s_inside;
+        private static Tone s_cutoff = new Tone(22000f, 1f);
         // Rain stays audible through the roof and walls. This adjusts only
         // the original ambience bed, not window voices, wind or bird calls.
         // The weather blend follows the actual environment without switching
@@ -268,8 +269,6 @@ namespace WiresAcoustics
         // From the room measurement (every 0.2 s).
         internal static void Update(AudioMan man, float closed)
         {
-            // the game's own cold and freezing (what its status effects go by), for the air (Filter)
-            AcousticFilter.AirWeather = EnvMan.IsFreezing() ? AcousticFilter.Freezing : EnvMan.IsCold() ? AcousticFilter.Cold : AcousticFilter.Warm;
             float s = AcousticMath.OcclusionStrength;
             // glided there over a second (a room ray or two changing near a window moved it in
             // steps, so the bed jumped)
@@ -428,21 +427,22 @@ namespace WiresAcoustics
 
         // A loop as the bed through the walls: muffled from all round, no direction.
         private static void Bed(AudioSource src, float gain = 1f,
-            float cutoff = 22000f, bool weatherBed = false)
+            Tone? tone = null, bool weatherBed = false)
         {
             if (src == null) return;
             gain = weatherBed ? gain : gain * s_gain;
-            cutoff = weatherBed ? cutoff : Mathf.Min(cutoff, s_cutoff);
+            Tone cutoff = tone ?? 22000f;
+            if (!weatherBed) cutoff = Tone.Darker(cutoff, s_cutoff);
             AcousticFilter f = src.GetComponent<AcousticFilter>();
             if (f == null)
             {
-                if (gain >= .999f && cutoff >= 20000f) return;
+                if (gain >= .999f && cutoff.Clear) return;
                 f = src.gameObject.AddComponent<AcousticFilter>();
             }
             f.Kind = AcousticFilter.Kinds.Ambient;
             if (s_inside > 0f && f.Hrtf && src != null && AudioMan.instance != null && src != WindLoop(AudioMan.instance)) f.Hrtf = false;
             f.Set(gain, cutoff, false);
-            bool want = f.Hrtf || gain < .999f || cutoff < 20000f ||
+            bool want = f.Hrtf || gain < .999f || !cutoff.Clear ||
                         Mathf.Abs(f.SourceLevel - 1f) > .001f;
             if (!f.enabled) f.enabled = true;
             f.Active = want;
@@ -460,13 +460,15 @@ namespace WiresAcoustics
         private static float s_openingMixTarget, s_openingMix;
         private static AudioClip s_routedAmbientClip; // bound when the weather recording really starts
         private static AudioClip s_lastRainClip; // suppress rain copies while vanilla fades weather out
-        private static float s_bedGain = -1f, s_bedCut = -1f, s_windGain = -1f, s_windCut = -1f;
+        private static float s_bedGain = -1f, s_windGain = -1f;
+        private static Tone s_bedCut, s_windCut;
         // Room measurements update discretely (~5 Hz). Give the
         // distributed exterior field its own smooth time response before
         // the existing 150 ms audio-thread filter glide. Ordinary placed
         // SFX and immediate build-piece geometry remain unchanged.
         private const float FieldTau = .38f;
-        private static float s_fieldGain = 1f, s_fieldCutoff = 22000f;
+        private static float s_fieldGain = 1f;
+        private static Tone s_fieldCutoff = new Tone(22000f, 1f);
         private static bool s_fieldPrimed;
         // Roof rays fluctuate when the 64-direction room survey intersects
         // a beam or seam. Attack fairly promptly, but hold the effect
@@ -492,7 +494,7 @@ namespace WiresAcoustics
             float s = AcousticMath.OcclusionStrength;
             float k = Mathf.Min(1f, s) * s_inside;
             s_gain = Mathf.Clamp(Mathf.Lerp(1f, Mathf.Pow(Room.WallBed, s), s_inside), 0f, 1f);
-            s_cutoff = AcousticMath.LogLerp(22000f, Occlusion.WallCut, k);
+            s_cutoff = Tone.Between(22000f, Room.WallTone, k);
             // Rain is still striking exterior walls and the roof: preserve
             // the broad rainfall texture through the structure. Its original
             // audio loop remains continuous and filtered, never replaced by
@@ -539,20 +541,20 @@ namespace WiresAcoustics
                 if (!s_fieldPrimed)
                 {
                     s_fieldGain = s_bedGain >= 0f ? s_bedGain : 1f;
-                    s_fieldCutoff = s_bedCut >= 80f ? s_bedCut : 22000f;
+                    s_fieldCutoff = s_bedCut.Cut >= 80f ? s_bedCut : 22000f;
                     s_fieldPrimed = true;
                 }
                 float fallbackGain = s_gain *
                     (1f - Mathf.Clamp01(s_openingMix));
                 float fieldGainTarget = fieldActive ?
                     EnvironmentalField.Gain : fallbackGain;
-                float fieldCutTarget = fieldActive ?
+                Tone fieldCutTarget = fieldActive ?
                     EnvironmentalField.Cutoff : s_cutoff;
                 float response = 1f - Mathf.Exp(
                     -Mathf.Max(0f, dt) / FieldTau);
                 s_fieldGain = Mathf.Lerp(s_fieldGain,
                     fieldGainTarget, response);
-                s_fieldCutoff = AcousticMath.LogLerp(
+                s_fieldCutoff = Tone.Between(
                     s_fieldCutoff, fieldCutTarget, response);
             }
             else s_fieldPrimed = false;
@@ -570,29 +572,30 @@ namespace WiresAcoustics
                 -Mathf.Max(0f, dt) / roofTau);
             s_roofPresence = Mathf.Lerp(s_roofPresence,
                 roofTarget, roofResponse);
-            float rainGain = s_fieldGain, rainCut = s_fieldCutoff;
+            float rainGain = s_fieldGain;
+            Tone rainCut = s_fieldCutoff;
             if (rainPlaying)
                 WeatherAcoustics.BlendRoof(
                     s_fieldGain, s_fieldCutoff, s_roofPresence,
                     out rainGain, out rainCut);
-            float ambientCut = rainPlaying ?
+            Tone ambientCut = rainPlaying ?
                 rainCut :
                 Plugin.Wind.Value &&
                 IsWindTexture(outdoor != null ? outdoor.clip : null) ?
-                Mathf.Min(s_cutoff, windCut) : s_cutoff;
+                Tone.Darker(s_cutoff, windCut) : s_cutoff;
             float diffuseBed = rainPlaying ?
                 rainGain :
                 s_gain * (1f - Mathf.Clamp01(s_openingMix));
             if (s_placeLoop) { diffuseBed = 1f; ambientCut = 22000f; }
             if (Mathf.Abs(diffuseBed - s_bedGain) > 1e-4f ||
-                Mathf.Abs(ambientCut - s_bedCut) > .5f)
+                ambientCut.Differs(s_bedCut))
             {
                 s_bedGain = diffuseBed; s_bedCut = ambientCut;
-                Bed(outdoor, gain: diffuseBed, cutoff: ambientCut, weatherBed: true);
+                Bed(outdoor, gain: diffuseBed, tone: ambientCut, weatherBed: true);
             }
-            if (Mathf.Abs(s_gain * windGain - s_windGain) > 1e-4f || Mathf.Abs(Mathf.Min(windCut, s_cutoff) - s_windCut) > .5f)
+            if (Mathf.Abs(s_gain * windGain - s_windGain) > 1e-4f || Tone.Darker(windCut, s_cutoff).Differs(s_windCut))
             {
-                s_windGain = s_gain * windGain; s_windCut = Mathf.Min(windCut, s_cutoff);
+                s_windGain = s_gain * windGain; s_windCut = Tone.Darker(windCut, s_cutoff);
                 Bed(WindLoop(man), windGain, windCut);
             }
         }
@@ -710,7 +713,7 @@ namespace WiresAcoustics
         // The filter's callback only while there's something to do.
         private static void Need(AcousticFilter f)
         {
-            bool want = f.Hrtf || s_gain < .999f || s_cutoff < 20000f;
+            bool want = f.Hrtf || s_gain < .999f || !s_cutoff.Clear;
             if (!f.enabled) f.enabled = true;
             f.Active = want;
         }
@@ -729,8 +732,10 @@ namespace WiresAcoustics
             s_identifiedWindClip = null; s_identifiedIsWind = false;
             s_exposureWindFrom = Vector3.zero; s_windWay = Vector3.zero;
             s_exposureTarget = s_exposure = 1f;
-            s_bedGain = s_bedCut = s_windGain = s_windCut = -1f;
+            s_bedGain = s_windGain = -1f;
+            s_bedCut = s_windCut = default;
             s_fieldGain = 1f; s_fieldCutoff = 22000f;
+            Climate.Reset();
             s_fieldPrimed = false;
             s_roofPresence = 0f;
             for (int o = 0; o < Slots; o++)

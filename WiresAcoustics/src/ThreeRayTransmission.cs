@@ -17,9 +17,9 @@ namespace WiresAcoustics
             UnityEngine.Mathf.Sqrt(UnityEngine.Mathf.Clamp01(coverage));
 
         internal static void Combine(
-            float g0, float c0, float g1, float c1, float g2, float c2,
+            float g0, Tone c0, float g1, Tone c1, float g2, Tone c2,
             bool hit0, bool hit1, bool hit2,
-            out float gain, out float cutoff, out float coverage)
+            out float gain, out Tone cutoff, out float coverage)
         {
             const float center = .5f, other = .25f;
             float dc = center * g0 * g0 +
@@ -27,7 +27,10 @@ namespace WiresAcoustics
             float high = center * SpectralPaths.HighEnergy(g0, c0) +
                          other * SpectralPaths.HighEnergy(g1, c1) +
                          other * SpectralPaths.HighEnergy(g2, c2);
-            SpectralPaths.Decode(dc, high, out gain, out cutoff);
+            float top = center * SpectralPaths.TopEnergy(g0, c0) +
+                        other * SpectralPaths.TopEnergy(g1, c1) +
+                        other * SpectralPaths.TopEnergy(g2, c2);
+            SpectralPaths.Decode(dc, high, top, out gain, out cutoff);
             coverage = (hit0 ? center : 0f) +
                        (hit1 ? other : 0f) + (hit2 ? other : 0f);
         }

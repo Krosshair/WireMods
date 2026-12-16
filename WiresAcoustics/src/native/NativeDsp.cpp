@@ -286,54 +286,104 @@ struct Params {
  const float* airTaps;
  const uint8_t* airCounts;
  const float* hL;const float* hR;const float* sinc;bool zeroSinc=false;
+ float top=1.f;
 };
 enum { Hrtf=1,Stereo=2,Snap=4,Active=8,Callback=16 };
-int WireMonoStereoPrefix(const float*,int,bool,float,float,float,float&,float&,float&,float&,float*,float*);
-static void filterMonoStereo(const float* data,int n,bool stereo,float a,float g0,float g1,float& mono,float& mono2,float& side,float& side2,float* m,float* s){
+// The muffling filter: two first-order high shelves in a row. Each keeps a one-pole
+// low-pass (l) and puts out l + d * (in - l). SpectralPaths.ShelvesFor is the same.
+struct Shelves { float a1=1.f,a2=1.f,d1=1.f,d2=1.f; };
+// Fitted against Kurze-Anderson edge diffraction at 125 Hz - 16 kHz.
+static const double ShelfLow=250.,ShelfHigh=2000.,MidHz=2000.,TopHz=16000.;
+// One shelf's pole at one frequency: at depth g it passes A*g*g+B*g+C of the energy.
+struct Pole {
+ double A,B,C;
+ Pole(double hz,double at,double rate){
+  double a=1.-std::exp(-2.*3.14159265358979323846*hz/rate);
+  double w=2.*3.14159265358979323846*std::min(at,rate*(at>8000.?.45:.49))/rate;
+  double br=1.-(1.-a)*std::cos(w),bi=(1.-a)*std::sin(w),q=br*br+bi*bi,re=a*br/q,sq=a*a/q;
+  A=1.-2.*re+sq;B=2.*(re-sq);C=sq;
+ }
+ double power(double g)const{return (A*g+B)*g+C;}
+ double depth(double p)const{double g=(-B+std::sqrt(std::max(0.,B*B-4.*A*(C-p))))/(2.*A);return std::min(1.,std::max(0.,g));}
+};
+// cutoff stands for the energy kept at 2 kHz next to the lows (two one-pole stages at it),
+// top is the energy kept at 16 kHz.
+static Shelves shelvesFor(float cutoff,float top,int rate){
+ Shelves f;if(cutoff>=20000.f&&top>=.999f)return f;
+ double mid=1.;
+ if(cutoff<20000.f){
+  double K=2.*(1.-std::cos(2.*3.14159265358979323846*std::min(MidHz,rate*.49)/rate));
+  double a=1.-std::exp(-2.*3.14159265358979323846*std::max(1.f,cutoff)*1.5538/rate),p=a*a/(a*a+(1.-a)*K);mid=p*p;
+ }
+ double d1=0.,d2=0.,scale=1.;
+ const Pole one(ShelfLow,MidHz,rate),two(ShelfHigh,MidHz,rate);
+ if(mid<=one.C*two.C){
+  // Darker than full-depth shelves reach: both corners move down instead.
+  double lo=0.,hi=1.;
+  for(int i=0;i<30;i++){double m=(lo+hi)*.5;if(Pole(ShelfLow*m,MidHz,rate).C*Pole(ShelfHigh*m,MidHz,rate).C>mid)hi=m;else lo=m;}
+  scale=(lo+hi)*.5;
+ }else{
+  const Pole oneTop(ShelfLow,TopHz,rate),twoTop(ShelfHigh,TopHz,rate);
+  auto topAt=[&](double g){return oneTop.power(g)*twoTop.power(two.depth(mid/one.power(g)));};
+  double lo=one.depth(mid),hi=one.depth(std::min(1.,mid/two.C));
+  if(top>=topAt(lo))d1=lo;
+  else if(top<=topAt(hi))d1=hi;
+  else{for(int i=0;i<24;i++){double m=(lo+hi)*.5;if(topAt(m)>top)lo=m;else hi=m;}d1=(lo+hi)*.5;}
+  d2=two.depth(mid/one.power(d1));
+ }
+ f.a1=(float)(1.-std::exp(-2.*3.14159265358979323846*ShelfLow*scale/rate));
+ f.a2=(float)(1.-std::exp(-2.*3.14159265358979323846*ShelfHigh*scale/rate));
+ f.d1=(float)d1;f.d2=(float)d2;return f;
+}
+int WireMonoStereoPrefix(const float*,int,bool,float,float,float,float,float,float,float&,float&,float&,float&,float*,float*);
+static void filterMonoStereo(const float* data,int n,bool stereo,const Shelves& f,float g0,float g1,float& mono,float& mono2,float& side,float& side2,float* m,float* s){
+ const float a1=f.a1,a2=f.a2,d1=f.d1,d2=f.d2;
  float inv=1.f/n,dg=g1-g0;
  // Virtual voices often submit exact zero PCM for thousands of blocks.
  // Within this fallback, skip a recurrence only after its next state
  // is bit-for-bit equal. The caller handles FTZ and inaudible tails.
- if(sameZeroPair(data,n)&&a>=0.f&&a<=1.f&&std::isfinite(g0)&&std::isfinite(g1)&&std::isfinite(dg)&&
+ if(sameZeroPair(data,n)&&a1>=0.f&&a1<=1.f&&a2>=0.f&&a2<=1.f&&d1>=0.f&&d1<=1.f&&d2>=0.f&&d2<=1.f&&std::isfinite(g0)&&std::isfinite(g1)&&std::isfinite(dg)&&
     std::isfinite(mono)&&std::isfinite(mono2)&&(!stereo||(std::isfinite(side)&&std::isfinite(side2)))){
   float v=(data[0]+data[1])*.5f,w=(data[0]-data[1])*.5f;
   for(int i=0;i<n;i++){
    float pm=mono,pq=mono2,ps=side,pt=side2;
-   mono+=a*(v-mono);mono2+=a*(mono-mono2);
-   if(stereo){side+=a*(w-side);side2+=a*(side-side2);}
+   mono+=a1*(v-mono);float y=mono+d1*(v-mono);mono2+=a2*(y-mono2);
+   const float out=mono2+d2*(y-mono2);float sout=0.f;
+   if(stereo){side+=a1*(w-side);float t=side+d1*(w-side);side2+=a2*(t-side2);sout=side2+d2*(t-side2);}
    if((i&31)==0&&sameBits(pm,mono)&&sameBits(pq,mono2)&&(!stereo||(sameBits(ps,side)&&sameBits(pt,side2)))){
     if(dg==0.f){
      float gainNow=g0+dg*0.f;
-     std::fill(m+i,m+n,mono2*gainNow);if(stereo)std::fill(s+i,s+n,side2*gainNow);
+     std::fill(m+i,m+n,out*gainNow);if(stereo)std::fill(s+i,s+n,sout*gainNow);
     }else{
-     for(;i<n;i++){float gainNow=g0+dg*(i*inv);m[i]=mono2*gainNow;if(stereo)s[i]=side2*gainNow;}
+     for(;i<n;i++){float gainNow=g0+dg*(i*inv);m[i]=out*gainNow;if(stereo)s[i]=sout*gainNow;}
     }
     return;
    }
-   float gainNow=g0+dg*(i*inv);m[i]=mono2*gainNow;if(stereo)s[i]=side2*gainNow;
+   float gainNow=g0+dg*(i*inv);m[i]=out*gainNow;if(stereo)s[i]=sout*gainNow;
   }
   return;
  }
- if(s_fma&&n>=16&&a>=.005f&&a<=1.f&&(_mm_getcsr()&_MM_ROUND_MASK)==_MM_ROUND_NEAREST){
-  int i=WireMonoStereoPrefix(data,n,stereo,a,g0,g1,mono,mono2,side,side2,m,s);
+ if(s_fma&&n>=16&&a1>=.005f&&a1<=1.f&&a2>=.005f&&a2<=1.f&&(_mm_getcsr()&_MM_ROUND_MASK)==_MM_ROUND_NEAREST){
+  int i=WireMonoStereoPrefix(data,n,stereo,a1,a2,d1,d2,g0,g1,mono,mono2,side,side2,m,s);
   for(;i<n;i++){
    float gainNow=g0+dg*(i*inv),v=(data[i*2]+data[i*2+1])*.5f;
-   mono+=a*(v-mono);mono2+=a*(mono-mono2);m[i]=mono2*gainNow;
-   if(stereo){v=(data[i*2]-data[i*2+1])*.5f;side+=a*(v-side);side2+=a*(side-side2);s[i]=side2*gainNow;}
+   mono+=a1*(v-mono);float y=mono+d1*(v-mono);mono2+=a2*(y-mono2);m[i]=(mono2+d2*(y-mono2))*gainNow;
+   if(stereo){v=(data[i*2]-data[i*2+1])*.5f;side+=a1*(v-side);y=side+d1*(v-side);side2+=a2*(y-side2);s[i]=(side2+d2*(y-side2))*gainNow;}
   }
   return;
  }
  if(stereo){
    __m128 p=_mm_setr_ps(mono,side,0,0),q=_mm_setr_ps(mono2,side2,0,0);
-   const __m128 aa=_mm_set1_ps(a),half=_mm_set1_ps(.5f);
+   const __m128 aa=_mm_set1_ps(a1),bb=_mm_set1_ps(a2),dd=_mm_set1_ps(d1),ee=_mm_set1_ps(d2),half=_mm_set1_ps(.5f);
    for(int i=0;i<n;i++){
      __m128 lr=_mm_castsi128_ps(_mm_loadl_epi64((const __m128i*)(data+2*i)));
      __m128 rl=_mm_shuffle_ps(lr,lr,_MM_SHUFFLE(2,3,0,1));
      __m128 v=_mm_mul_ps(_mm_unpacklo_ps(_mm_add_ps(lr,rl),_mm_sub_ps(lr,rl)),half);
      p=_mm_add_ps(p,_mm_mul_ps(aa,_mm_sub_ps(v,p)));
-     q=_mm_add_ps(q,_mm_mul_ps(aa,_mm_sub_ps(p,q)));
+     __m128 y=_mm_add_ps(p,_mm_mul_ps(dd,_mm_sub_ps(v,p)));
+     q=_mm_add_ps(q,_mm_mul_ps(bb,_mm_sub_ps(y,q)));
      float gainNow=g0+dg*(i*inv);
-     __m128 out=_mm_mul_ps(q,_mm_set1_ps(gainNow));
+     __m128 out=_mm_mul_ps(_mm_add_ps(q,_mm_mul_ps(ee,_mm_sub_ps(y,q))),_mm_set1_ps(gainNow));
      m[i]=_mm_cvtss_f32(out);s[i]=_mm_cvtss_f32(_mm_shuffle_ps(out,out,0x55));
    }
    mono=_mm_cvtss_f32(p);side=_mm_cvtss_f32(_mm_shuffle_ps(p,p,0x55));
@@ -341,7 +391,7 @@ static void filterMonoStereo(const float* data,int n,bool stereo,float a,float g
  }else{
    for(int i=0;i<n;i++){
      float gainNow=g0+dg*(i*inv),v=(data[2*i]+data[2*i+1])*.5f;
-     mono+=a*(v-mono);mono2+=a*(mono-mono2);m[i]=mono2*gainNow;
+     mono+=a1*(v-mono);float y=mono+d1*(v-mono);mono2+=a2*(y-mono2);m[i]=(mono2+d2*(y-mono2))*gainNow;
    }
  }
 }
@@ -350,7 +400,7 @@ struct Dsp {
  int maxN,maxPast,maxFrames;
  Ear ear;
  float state[173]={};
- float gain=1.f,cutoff=22000.f,airDist=-1.f,airX=0,dipDb=0,dipHz=350.f;
+ float gain=1.f,cutoff=22000.f,top=1.f,airDist=-1.f,airX=0,dipDb=0,dipHz=350.f;
  bool primed=false,airOn=false,dipOn=false,snap=true;
  int airId=0,airGroups=4,dipRate=0;
  float mono=0,mono2=0,side=0,side2=0,glide=0;
@@ -358,7 +408,7 @@ struct Dsp {
  bool idle=false;
  int idleFrames=0;
  Params idleParams{};
- float smoothA=0.f,smoothCutoff=-1.f;
+ Shelves smooth;float smoothCutoff=-1.f,smoothTop=1.f;
  int smoothRate=0;
  unsigned smoothRound=0;
  bool idleMatches(const Params& p,int n)const{
@@ -366,7 +416,7 @@ struct Dsp {
   return idle&&primed&&!snap&&!(p.flags&Snap)&&ear.initialized&&n==idleFrames&&
    p.rate==q.rate&&p.flags==q.flags&&p.airId==q.airId&&p.entries==q.entries&&
    p.earId==q.earId&&p.taps==q.taps&&p.past==q.past&&
-   p.gain==q.gain&&p.cutoff==q.cutoff&&p.airDist==q.airDist&&p.airBypass==q.airBypass&&
+   p.gain==q.gain&&p.cutoff==q.cutoff&&p.top==q.top&&p.airDist==q.airDist&&p.airBypass==q.airBypass&&
    p.dipDb==q.dipDb&&p.dipHz==q.dipHz&&p.x==q.x&&p.y==q.y&&p.z==q.z&&
    p.amount==q.amount&&p.delayL==q.delayL&&p.delayR==q.delayR&&p.zeroSinc==q.zeroSinc&&
    p.airTaps==q.airTaps&&p.airCounts==q.airCounts&&p.hL==q.hL&&p.hR==q.hR&&p.sinc==q.sinc;
@@ -435,14 +485,15 @@ struct Dsp {
   }
   cp(b+n,history,15);
  }
- void Smooth(const Params& p,float g,float& g0,float& g1,float& a){
+ void Smooth(const Params& p,float g,float& g0,float& g1,Shelves& shelves){
   g0=gain;g1=std::abs(p.gain-gain)<1e-4f?p.gain:gain+(p.gain-gain)*g;if(cutoff!=p.cutoff)cutoff=loglerp(cutoff,p.cutoff,g);gain=g1;
+  if(top!=p.top)top=loglerp(std::max(1e-6f,top),std::max(1e-6f,p.top),g);
   unsigned round=_mm_getcsr()&_MM_ROUND_MASK;
-  if(smoothRate!=p.rate||smoothCutoff!=cutoff||smoothRound!=round){
-   smoothRate=p.rate;smoothCutoff=cutoff;smoothRound=round;
-   smoothA=cutoff>=20000.f?1.f:1.f-expf64(-2.f*3.14159265358979323846f*cutoff*1.5538f/p.rate);
+  if(smoothRate!=p.rate||smoothCutoff!=cutoff||smoothTop!=top||smoothRound!=round){
+   smoothRate=p.rate;smoothCutoff=cutoff;smoothTop=top;smoothRound=round;
+   smooth=shelvesFor(cutoff,top,p.rate);
   }
-  a=smoothA;
+  shelves=smooth;
  }
  bool run(float* data,int n,int ch,const Params& p){
   if(!data||n<=0||n>maxFrames||ch<=0||ch>8||p.rate<=0)return false;
@@ -460,13 +511,13 @@ struct Dsp {
   #endif
   if(p.flags&Snap)snap=true;
   idle=false;
-  float oldGain=gain,oldCutoff=cutoff,oldAir=airDist,oldDip=dipDb,oldHz=dipHz;
+  float oldTop=top,oldGain=gain,oldCutoff=cutoff,oldAir=airDist,oldDip=dipDb,oldHz=dipHz;
   if((p.flags&Callback)&&gain<1e-4f&&p.gain<1e-4f){std::fill(data,data+n*ch,0.f);gain=p.gain;std::fill(state,state+16,0.f);primed=false;return true;}
   bool restart=snap;
-  if(snap){snap=false;gain=p.gain;cutoff=p.cutoff;std::fill(state,state+16,0.f);primed=false;}
-  float g=Glide(n,p.rate),g0,g1,a;
+  if(snap){snap=false;gain=p.gain;cutoff=p.cutoff;top=p.top;std::fill(state,state+16,0.f);primed=false;}
+  float g=Glide(n,p.rate),g0,g1;Shelves f;
   if((p.flags&Hrtf)&&ch==2){
-   Smooth(p,g,g0,g1,a);
+   Smooth(p,g,g0,g1,f);
    if(!p.hL||!p.hR)return true;
    if(p.taps<8||p.taps%8||p.taps>maxN||p.past<15||p.past>maxPast)return false;
    if(ear.N!=p.taps||ear.past!=p.past){ear.N=p.taps;ear.past=p.past;ear.initialized=false;}
@@ -476,7 +527,7 @@ struct Dsp {
    bool zero=n>=16&&(_mm_getcsr()&_MM_ROUND_MASK)==_MM_ROUND_NEAREST&&
       (bits(mono)&0x7fffffffu)<=bits(1e-20f)&&(bits(mono2)&0x7fffffffu)<=bits(1e-20f)&&
       (!stereo||((bits(side)&0x7fffffffu)<=bits(1e-20f)&&(bits(side2)&0x7fffffffu)<=bits(1e-20f)))&&
-      a>=0.f&&a<=1.f&&g0>=1e-4f&&g1>=1e-4f&&g0<=16.f&&g1<=16.f&&
+      f.a1>=0.f&&f.a1<=1.f&&f.a2>=0.f&&f.a2<=1.f&&f.d1>=0.f&&f.d1<=1.f&&f.d2>=0.f&&f.d2<=1.f&&g0>=1e-4f&&g1>=1e-4f&&g0<=16.f&&g1<=16.f&&
       std::isfinite(g1-g0)&&zeroBits(data,2*n);
    if(zero){
     mono=mono2=0.f;if(stereo)side=side2=0.f;
@@ -504,7 +555,7 @@ struct Dsp {
      if(ear.advanceZero(data,n,p.x,p.y,p.z,p.amount,start,p.earId,p.hL,p.hR,p.delayL,p.delayR,p.sinc,p.zeroSinc,stereo)){
       // Only a fixed control state qualifies: never freeze a gain/filter
       // glide or a change in direction. Store the complete input key.
-      idle=!(p.flags&Snap)&&sameBits(oldGain,gain)&&sameBits(oldCutoff,cutoff)&&
+      idle=!(p.flags&Snap)&&sameBits(oldGain,gain)&&sameBits(oldCutoff,cutoff)&&sameBits(oldTop,top)&&
        sameBits(oldAir,airDist)&&sameBits(oldDip,dipDb)&&sameBits(oldHz,dipHz);
       if(idle){idleParams=p;idleFrames=n;}
       return true;
@@ -512,16 +563,16 @@ struct Dsp {
      materialize();
     }
    }else{
-    filterMonoStereo(data,n,stereo,a,g0,g1,mono,mono2,side,side2,m,s);
+    filterMonoStereo(data,n,stereo,f,g0,g1,mono,mono2,side,side2,m,s);
     if(AirFilter(p,g,start)){Air(m,1,n,state+16,state+32,airGroups);if(stereo)Air(s,1,n,state+16,state+47,airGroups);}
     if(DipFilter(p,g,start)){Dip(m,1,n,state+152,state+157);if(stereo)Dip(s,1,n,state+152,state+159);}
    }
    return ear.run(m,stereo?s:nullptr,data,n,p.x,p.y,p.z,p.amount,start,p.earId,p.hL,p.hR,p.delayL,p.delayR,p.sinc,p.zeroSinc);
   }
   bool air=AirFilter(p,g,restart),dip=DipFilter(p,g,restart);primed=false;
-  if(!air&&!dip&&gain>=.999f&&p.gain>=.999f&&cutoff>=20000.f&&p.cutoff>=20000.f){for(int c=0;c<ch;c++)state[c]=state[c+8]=data[(n-1)*ch+c];return true;}
-  Smooth(p,g,g0,g1,a);float inv=1.f/n,dg=g1-g0;
-  for(int i=0,k=0;i<n;i++){float gainNow=g0+dg*i*inv;for(int c=0;c<ch;c++,k++){float y1=state[c]+=a*(data[k]-state[c]);float y=state[c+8]+=a*(y1-state[c+8]);data[k]=y*gainNow;}}
+  if(!air&&!dip&&gain>=.999f&&p.gain>=.999f&&cutoff>=20000.f&&p.cutoff>=20000.f&&top>=.999f&&p.top>=.999f){for(int c=0;c<ch;c++)state[c]=state[c+8]=data[(n-1)*ch+c];return true;}
+  Smooth(p,g,g0,g1,f);float inv=1.f/n,dg=g1-g0;
+  for(int i=0,k=0;i<n;i++){float gainNow=g0+dg*i*inv;for(int c=0;c<ch;c++,k++){float x=data[k],l1=state[c]+=f.a1*(x-state[c]),y=l1+f.d1*(x-l1);float l2=state[c+8]+=f.a2*(y-state[c+8]);data[k]=(l2+f.d2*(y-l2))*gainNow;}}
   if(air)for(int c=0;c<ch;c++)Air(data+c,ch,n,state+16,state+32+c*15,airGroups);
   if(dip)for(int c=0;c<ch;c++)Dip(data+c,ch,n,state+152,state+157+2*c);
   return true;

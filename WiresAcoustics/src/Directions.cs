@@ -131,7 +131,11 @@ namespace WiresAcoustics
                 Vector3 wind = Vector3.zero;
                 if (slow && EnvMan.instance != null) wind = EnvMan.instance.GetWindDir() * EnvMan.instance.GetWindIntensity();
                 bool real = Plugin.RealDistance.Value, doppler = real && Plugin.DopplerOn.Value;
-                bool carry = slow && Plugin.Wind.Value;
+                if (slow) Climate.Step();
+                // the temperature bends sound like a wind from every side would
+                float thermal = real ? Climate.ThermalWind : 0f;
+                bool carry = slow && (Plugin.Wind.Value || thermal != 0f);
+                if (!Plugin.Wind.Value) wind = Vector3.zero;
                 float exposure = carry && Plugin.Occlusion.Value ? Ambience.WindExposure : 1f;
                 float hr = Room.GroundReceiverHeight, porous = Room.GroundPorous, softness = Room.GroundSoftness;
                 GroundTerms receiver = slow && real && !(porous <= .01f) ? GroundTerms.At(hr) : default;
@@ -147,9 +151,9 @@ namespace WiresAcoustics
                     if (slow && f.Placed)
                     {
                         float carryDb = carry ? WindCarryDb(12f * Vector3.Dot(wind,
-                            new Vector3(er.x, er.y, er.z)), er.w, exposure, softness, hr, true) : 0f;
+                            new Vector3(er.x, er.y, er.z)) + thermal, er.w, exposure, softness, hr, true) : 0f;
                         f.DistanceGain = f.PastRange(er.w) * (carryDb == 0f ? 1f : Mathf.Pow(10f, carryDb / 20f));
-                        f.SetAir(er.w);
+                        f.SetAir(Plugin.Air.Value ? Climate.PathLength(er.w, !f.Walls.Near) : er.w);
                         Ground(f, worldSource, real, hr, porous, receiver);
                     }
                     // a playing loop: its wall check again if you or it moved, or a building changed

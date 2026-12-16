@@ -164,7 +164,8 @@ namespace WiresAcoustics
             float s = AcousticMath.OcclusionStrength;
             float k = Mathf.Min(1f, s);
             float gain = Mathf.Lerp(1f, Mathf.Lerp(Sheltered, 1f, s_exposure), k);
-            float cut = AcousticMath.LogLerp(22000f, Mathf.Lerp(Occlusion.WallCut, 22000f, s_exposure), k);
+            // sheltered, it's coloured like your walls (a plank wall's where there are none)
+            Tone cut = Tone.Between(22000f, Tone.Between(Room.WallTone, 22000f, s_exposure), k);
             f.Set(gain, cut, false);
             f.Routed = way.sqrMagnitude > 0f;
             f.RoutePoint = listener + Vector3.Slerp(d / dist, way.sqrMagnitude > 0f ? way : d / dist, .5f) * dist;
