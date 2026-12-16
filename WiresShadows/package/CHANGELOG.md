@@ -1,3 +1,10 @@
+## 0.9.1
+
+* Fixed: contact shadows not showing since 0.8.0.
+* Improved: faster uploads of scattered changes to instanced geometry.
+* Improved: less CPU work validating textures and sorting vegetation.
+* Improved: reflection probes skip indirect batches on excluded layers.
+
 ## 0.9.0
 
 * Added: Light falloff, a group under Look with a switch (off by default) and a Falloff strength slider (50 by default). Lights then fade the way real light does: brighter right by the flame, a little darker at the edge of their reach.

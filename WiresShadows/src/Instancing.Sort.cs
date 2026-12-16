@@ -16,7 +16,7 @@ namespace WiresShadows
         private static bool s_sortedOnce;
         private static int s_sortNext = -1; // the next batch of a pass under way
         private static byte[] s_sortKeys = new byte[256];
-        private static Inst[] s_sortMembers = new Inst[256], s_sorted = new Inst[256];
+        private static Inst[] s_sorted = new Inst[256];
         private static readonly int[] s_sortCount = new int[256]; // members in each distance step
 
         // The squared distance's exponent and top two mantissa bits: each step about 10% farther than the
@@ -52,7 +52,6 @@ namespace WiresShadows
             {
                 int size = Mathf.NextPowerOfTwo(n);
                 s_sortKeys = new byte[size];
-                s_sortMembers = new Inst[size];
                 s_sorted = new Inst[size];
             }
             Array.Clear(s_sortCount, 0, 256);
@@ -60,12 +59,11 @@ namespace WiresShadows
             {
                 Inst m = b.Members[i];
                 int step = DistanceStep((m.Box.center - eye).sqrMagnitude);
-                s_sortMembers[i] = m;
                 s_sortKeys[i] = (byte)step;
                 s_sortCount[step]++;
             }
             for (int step = 0, at = 0; step < 256; step++) { int c = s_sortCount[step]; s_sortCount[step] = at; at += c; }
-            for (int i = 0; i < n; i++) s_sorted[s_sortCount[s_sortKeys[i]]++] = s_sortMembers[i];
+            for (int i = 0; i < n; i++) s_sorted[s_sortCount[s_sortKeys[i]]++] = b.Members[i];
             int first = -1, last = -1;
             for (int i = 0; i < n; i++)
             {
@@ -76,7 +74,6 @@ namespace WiresShadows
                 if (first < 0) first = i;
                 last = i;
             }
-            Array.Clear(s_sortMembers, 0, n);
             Array.Clear(s_sorted, 0, n);
             if (first >= 0) { Dirty(b, first); Dirty(b, last); } // Send uploads the range
             return true;
@@ -86,7 +83,6 @@ namespace WiresShadows
         {
             s_sortedOnce = false;
             s_sortNext = -1;
-            Array.Clear(s_sortMembers, 0, s_sortMembers.Length);
             Array.Clear(s_sorted, 0, s_sorted.Length);
         }
     }

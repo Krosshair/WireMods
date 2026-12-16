@@ -62,6 +62,10 @@ namespace WiresShadows
         private static readonly Dictionary<Texture2D,TrackedTexture> s_trackedTextures =
             new Dictionary<Texture2D,TrackedTexture>();
         private static readonly HashSet<Texture2D> s_dirtyTextures = new HashSet<Texture2D>();
+        // The dictionary serves mutation notifications. A contiguous list
+        // avoids enumerating its hash-table entries during the frame check.
+        private static readonly List<(Texture2D Texture,TrackedTexture Tracked)> s_textureScan =
+            new List<(Texture2D,TrackedTexture)>();
 
         private static void TrackTexture(TextureChannel channel,int slice)
         {
@@ -70,6 +74,7 @@ namespace WiresShadows
             {
                 tracked=new TrackedTexture{State=TextureState.Read(texture)};
                 s_trackedTextures.Add(texture,tracked);
+                s_textureScan.Add((texture,tracked));
             }
             foreach(var use in tracked.Uses)
                 if(ReferenceEquals(use.Channel,channel) && use.Slice==slice)return;
@@ -331,9 +336,9 @@ namespace WiresShadows
         private static bool RefreshTextureArrays()
         {
             if(s_trackedTextures.Count==0)return true;
-            foreach(var pair in s_trackedTextures)
+            foreach(var pair in s_textureScan)
             {
-                Texture2D t=pair.Key;TrackedTexture tracked=pair.Value;
+                Texture2D t=pair.Texture;TrackedTexture tracked=pair.Tracked;
                 if(t==null)return false;
                 if(!s_textureNotificationsReady || tracked.Dirty || t.updateCount!=tracked.State.Update ||
                     t.activeMipmapLimit!=tracked.State.Limit)s_dirtyTextures.Add(t);
@@ -361,7 +366,7 @@ namespace WiresShadows
             foreach(MaterialFamily family in s_arrayFamilies)
                 foreach(TextureChannel channel in family.Channels)
                     if(channel?.Array!=null)UnityEngine.Object.Destroy(channel.Array);
-            s_arrayFamilies.Clear();s_trackedTextures.Clear();s_dirtyTextures.Clear();
+            s_arrayFamilies.Clear();s_trackedTextures.Clear();s_textureScan.Clear();s_dirtyTextures.Clear();
         }
     }
 }

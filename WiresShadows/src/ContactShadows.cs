@@ -155,11 +155,10 @@ namespace WiresShadows
             s_cb.SetComputeVectorParam(Compute, Ray0Id, ray0);
             s_cb.SetComputeVectorParam(Compute, RayXId, across);
             s_cb.SetComputeVectorParam(Compute, RayYId, down);
-            // Where the sun's mask is in full shadow already, the apply below cannot darken it: it
-            // writes lerp(1, contact, strength), never under 1 - strength, into 8 bits and keeps the
-            // darker one. The active target here is that mask. .4: the lowest byte Direct3D may round it to.
-            s_cb.SetComputeTextureParam(Compute, trace, MaskId, BuiltinRenderTextureType.CurrentActive);
-            s_cb.SetComputeFloatParam(Compute, FloorId, (Mathf.Floor((1f - sun.shadowStrength) * 255f + .4f) + .25f) / 255f);
+            // The sun's mask is not read here to skip pixels already in shadow: bound to the compute pass,
+            // it left the draw below going nowhere in the built game (the Unity editor hid that).
+            s_cb.SetComputeTextureParam(Compute, trace, MaskId, Texture2D.whiteTexture);
+            s_cb.SetComputeFloatParam(Compute, FloorId, -1f);
             BuildDispatches(lp, w, h);
             s_cb.SetComputeVectorParam(Compute, LightId, s_light);
             for (int i = 0; i < s_count; i++)

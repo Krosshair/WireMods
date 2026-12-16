@@ -2,7 +2,7 @@ using UnityEngine;
 
 namespace WiresShadows
 {
-    // For Wire's Radiance, when it asks (_WireWantsRoom): the lights round the camera, each with
+    // For Wire's Lustre, when it asks (_WireWantsRoom): the lights round the camera, each with
     // its cached shadow, which says how far the walls are every way from it. Reflections follows a
     // reflected ray to those walls and lights the spot it reaches.
     internal sealed partial class ShadowCache

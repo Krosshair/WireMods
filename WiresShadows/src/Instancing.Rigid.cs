@@ -52,6 +52,7 @@ namespace WiresShadows
         private sealed class RigidSource
         {
             internal MeshRenderer R;
+            internal GameObject Object;
             internal MeshFilter Filter;
             internal ItemDrop Item;
             internal bool IsItem;
@@ -64,6 +65,7 @@ namespace WiresShadows
             internal List<Material> PackedMaterials;
             internal int Frame = -1;
             internal bool Owned;
+            internal int Loans;
             internal int Index;
             internal readonly List<RigidMembership> Members = new List<RigidMembership>(2);
         }
@@ -93,7 +95,15 @@ namespace WiresShadows
         private static readonly Dictionary<Material,bool> s_rigidMaterialFrame = new Dictionary<Material,bool>();
         private static readonly Dictionary<Shader,int[]> s_rigidPropertyIds = new Dictionary<Shader,int[]>();
         private static readonly System.Reflection.FieldInfo s_allDrops = AccessTools.Field(typeof(ItemDrop),"s_instances");
-        private static int s_rigidFrame = -1, s_rigidLend;
+        private sealed class RigidLoan
+        {
+            internal Camera Camera;
+            internal bool All;
+            internal readonly List<RigidSource> Sources = new List<RigidSource>();
+        }
+        private static readonly Stack<RigidLoan> s_rigidLoans = new Stack<RigidLoan>();
+        private static readonly Stack<RigidLoan> s_rigidLoanFree = new Stack<RigidLoan>();
+        private static int s_rigidFrame = -1, s_rigidOwnedLayers, s_rigidAllLoans;
         private static bool s_rigidApiFailed, s_rigidRunning;
         private static MaterialPropertyBlock s_rigidZero, s_rigidBlock;
         // Unity desktop shader variants default to 500; native submission may split further.
@@ -107,7 +117,7 @@ namespace WiresShadows
         {
             s.Owned=own;
             if(s.R!=null && !s_byRenderer.ContainsKey(s.R))
-                s.R.forceRenderingOff=(own && !s_paused && s_rigidLend==0) || FarLandsLink.Hides(s.R);
+                s.R.forceRenderingOff=(own && !s_paused && s_rigidAllLoans==0 && s.Loans==0) || FarLandsLink.Hides(s.R);
         }
 
         internal static void RigidRegisterItem(ItemDrop item)
@@ -133,7 +143,7 @@ namespace WiresShadows
             foreach(Material m in s_rigidMats) if(!RigidMaterial(m)){compatible=false;break;}
             s_rigidMats.Clear();
             if(!compatible)return;
-            var source=new RigidSource {R=r,Filter=mf,Item=item,IsItem=item!=null,Index=s_rigidSources.Count};
+            var source=new RigidSource {R=r,Object=r.gameObject,Filter=mf,Item=item,IsItem=item!=null,Index=s_rigidSources.Count};
             s_rigidByRenderer.Add(r,source);
             s_rigidSources.Add(source);
             if(item!=null)
@@ -248,6 +258,8 @@ namespace WiresShadows
         private static void RigidPause()
         {
             s_rigidRunning=false;
+            RigidEndLoans(false);
+            s_rigidOwnedLayers=0;
             foreach(RigidSource s in s_rigidSources)
             {
                 ReleasePacked(s);
@@ -261,27 +273,64 @@ namespace WiresShadows
             RigidPause();
             s_rigidSources.Clear();s_rigidByRenderer.Clear();s_rigidItems.Clear();
             s_rigidGroups.Clear();s_rigidFree.Clear();s_rigidMemberFree.Clear();s_rigidDrawn.Clear();s_rigidDeferred.Clear();s_rigidMaterialFrame.Clear();s_rigidPropertyIds.Clear();
-            s_rigidFrame=-1;s_rigidLend=0;
+            s_rigidFrame=-1;s_rigidLoanFree.Clear();
             Camera.onPreCull-=RigidOtherCamera;
             Camera.onPostRender-=RigidOtherCameraDone;
         }
 
-        // All auxiliary cameras keep the original renderers, including the
-        // rain mask and reflection probes. The native batches are main-only.
+        // Lend only originals that can be seen by the auxiliary camera.
+        // Nested renders can see different layers, so keep each loan separate.
         private static void RigidOtherCamera(Camera cam)
         {
             if(cam==Utils.GetMainCamera() || s_paused || s_rigidSources.Count==0) return;
-            if(s_rigidLend++!=0) return;
+            int mask=cam.cullingMask;
+            RigidLoan loan=s_rigidLoanFree.Count>0?s_rigidLoanFree.Pop():new RigidLoan();
+            loan.Camera=cam;
+            s_rigidLoans.Push(loan);
+            // The last main submission's layer union is only a hint for using
+            // the old all-renderer path, never a reason to omit a renderer.
+            // A layer change between cameras therefore cannot hide anything.
+            loan.All=mask==-1 || s_rigidOwnedLayers!=0 && (mask & s_rigidOwnedLayers)==s_rigidOwnedLayers;
+            if(loan.All)
+            {
+                if(s_rigidAllLoans++==0)
+                    foreach(RigidSource s in s_rigidSources)
+                        if(s.Owned && s.Loans==0 && s.R!=null && !FarLandsLink.Hides(s.R))s.R.forceRenderingOff=false;
+                return;
+            }
+            if(mask==0)return;
             foreach(RigidSource s in s_rigidSources)
-                if(s.Owned && s.R!=null && !FarLandsLink.Hides(s.R)) s.R.forceRenderingOff=false;
+            {
+                if(!s.Owned || s.Object==null || (mask & (1 << s.Object.layer))==0 || s.R==null)continue;
+                loan.Sources.Add(s);
+                if(s.Loans++==0 && s_rigidAllLoans==0 && !FarLandsLink.Hides(s.R))s.R.forceRenderingOff=false;
+            }
+        }
+
+        private static void RigidReturnLoan(bool restore)
+        {
+            RigidLoan loan=s_rigidLoans.Pop();
+            if(loan.All)
+            {
+                if(--s_rigidAllLoans==0 && restore)
+                    foreach(RigidSource s in s_rigidSources)
+                        if(s.Owned && s.Loans==0 && s.R!=null)RigidSetOwned(s,true);
+            }
+            else
+                foreach(RigidSource s in loan.Sources)
+                    if(--s.Loans==0 && restore && s_rigidAllLoans==0 && s.Owned && s.R!=null)RigidSetOwned(s,true);
+            loan.Sources.Clear();loan.Camera=null;s_rigidLoanFree.Push(loan);
+        }
+
+        private static void RigidEndLoans(bool restore)
+        {
+            while(s_rigidLoans.Count!=0)RigidReturnLoan(restore);
         }
 
         private static void RigidOtherCameraDone(Camera cam)
         {
-            if(cam==Utils.GetMainCamera() || s_rigidLend==0) return;
-            if(--s_rigidLend!=0) return;
-            foreach(RigidSource s in s_rigidSources)
-                if(s.Owned && s.R!=null) RigidSetOwned(s,true);
+            if(s_rigidLoans.Count==0 || s_rigidLoans.Peek().Camera!=cam)return;
+            RigidReturnLoan(true);
         }
 
         private static bool RigidMaterial(Material m)
@@ -323,7 +372,7 @@ namespace WiresShadows
             MeshRenderer r=s.R;
             mesh=s.Filter!=null?s.Filter.sharedMesh:null;
             fragmentZero=false;
-            if(mesh==null || !r.enabled || !r.gameObject.activeInHierarchy ||
+            if(mesh==null || !r.enabled || !s.Object.activeInHierarchy ||
                 r.isPartOfStaticBatch || r.probeAnchor!=null ||
                 r.lightProbeProxyVolumeOverride!=null || r.lightmapIndex>=0 && r.lightmapIndex<65534 ||
                 r.realtimeLightmapIndex>=0 && r.realtimeLightmapIndex<65534 ||
@@ -373,7 +422,8 @@ namespace WiresShadows
             int frame=Time.frameCount;
             if(s_rigidFrame==frame) return;
             s_rigidFrame=frame;
-            s_rigidLend=0;
+            RigidEndLoans(true);
+            s_rigidOwnedLayers=0;
             if(s_paused || !Plugin.BatchPieces.Value || s_rigidApiFailed ||
                 !SystemInfo.supportsInstancing || cam.actualRenderingPath!=RenderingPath.DeferredShading ||
                 GraphicsSettings.GetShaderMode(BuiltinShaderType.DeferredReflections)==BuiltinShaderMode.Disabled)
@@ -412,7 +462,7 @@ namespace WiresShadows
                     s.Previous=s.Current;s.Current=current;s.Frame=frame;
                     Vector3 pos=current.MultiplyPoint3x4(mesh.bounds.center);
                     var key=new RigidKey {
-                        Mesh=mesh,Layer=r.gameObject.layer,Priority=r.rendererPriority,
+                        Mesh=mesh,Layer=s.Object.layer,Priority=r.rendererPriority,
                         RenderingLayer=r.renderingLayerMask,Cast=r.shadowCastingMode,
                         Probes=r.lightProbeUsage,Reflections=r.reflectionProbeUsage,
                         Motion=r.motionVectorGenerationMode,Receive=r.receiveShadows,
@@ -421,6 +471,7 @@ namespace WiresShadows
                         // No distance or count-based eligibility threshold.
                         CellX=Mathf.FloorToInt(pos.x/24f),CellY=Mathf.FloorToInt(pos.y/24f),CellZ=Mathf.FloorToInt(pos.z/24f)
                     };
+                    s_rigidOwnedLayers |= 1 << key.Layer;
                     var data=new RigidData {objectToWorld=current,prevObjectToWorld=s.Previous};
                     if(TryRigidIndirect(s,key,data,cam))
                     {

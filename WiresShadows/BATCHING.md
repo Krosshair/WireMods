@@ -59,7 +59,7 @@ Stay in place with `forceRenderingOff`. Gameplay and colliders untouched.
 - Rain mask (every 1 s): Piece/Rock groups drawn from batches by `Hidden/WireRainMask`; other groups
   have originals switched on for that render.
 - Reflection probe: draws the batches (NOT the originals, whatever the header comment in Instancing.cs says),
-  except Rigid things, whose originals are lent to every non-main camera.
+  except Rigid things, whose originals are lent only to relevant auxiliary views. A full-view fast path conservatively restores all if the last main submission layer union is included; narrower views check live layer values. Nested cameras track their loans separately.
 - `Pause` (benchmark) and FarLands hiding are handled through the same switch.
 
 ## Sun culling (D3D11, setting "Sun cascade selection")

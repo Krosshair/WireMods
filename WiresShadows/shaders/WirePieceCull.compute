@@ -3,6 +3,9 @@
 // range: the sun sees what the camera doesn't.
 // Cull marks each piece; Compact then writes each batch's lists in its own fixed member order, so
 // pieces overlapping at the same depth always draw in the same order (no flicker between them).
+#pragma kernel Scatter128
+#pragma kernel Scatter64
+#pragma kernel Scatter16
 #pragma kernel Cull
 #pragma kernel CompactTiles
 #pragma kernel CompactPack
@@ -640,3 +643,22 @@ void SunPack(uint3 g:SV_GroupID,uint t:SV_GroupIndex)
     uint start=job.y*256;
     for(uint k=t;k<SunTotal;k+=64)_WireSunList[b.shown+SunPrior+k]=_WireSunTemp[b.shown+start+k];
 }
+// Sparse CPU updates are deduplicated by DirtySlots. Copy the full row as
+// integer bits so matrices, flags, and UV offsets retain their exact values.
+struct WireScatter128 { uint4 a,b,c,d,e,f,g,h; };
+struct WireScatter64 { uint4 a,b,c,d; };
+StructuredBuffer<uint> _WireScatterIds;
+StructuredBuffer<WireScatter128> _WireScatterSource128;
+RWStructuredBuffer<WireScatter128> _WireScatterDest128;
+StructuredBuffer<WireScatter64> _WireScatterSource64;
+RWStructuredBuffer<WireScatter64> _WireScatterDest64;
+StructuredBuffer<uint4> _WireScatterSource16;
+RWStructuredBuffer<uint4> _WireScatterDest16;
+uint _WireScatterCount, _WireScatterWidth;
+#define WIRE_SCATTER(N) \
+[numthreads(64,1,1)] void Scatter##N(uint3 group:SV_GroupID,uint thread:SV_GroupIndex) \
+{ uint i=(group.x+group.y*_WireScatterWidth)*64+thread; \
+  if(i<_WireScatterCount)_WireScatterDest##N[_WireScatterIds[i]]=_WireScatterSource##N[i]; }
+WIRE_SCATTER(128)
+WIRE_SCATTER(64)
+WIRE_SCATTER(16)

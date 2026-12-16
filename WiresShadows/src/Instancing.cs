@@ -81,6 +81,24 @@ namespace WiresShadows
             private readonly List<int> slots = new List<int>();
             private bool[] marked = new bool[256];
             private bool ordered = true;
+            private readonly List<(int Start,int Count)> ranges = new List<(int,int)>();
+            private GraphicsBuffer scatterIds, scatterRows;
+            private uint[] indices;
+            private System.Array packed;
+            private int scatterKernel = -1, scatterSourceId, scatterDestId;
+            private bool scatterChecked;
+            private static readonly int ScatterCountId = Shader.PropertyToID("_WireScatterCount"),
+                ScatterWidthId = Shader.PropertyToID("_WireScatterWidth"),
+                ScatterIdsId = Shader.PropertyToID("_WireScatterIds");
+
+            internal void Release()
+            {
+                scatterIds?.Release(); scatterRows?.Release();
+                scatterIds = scatterRows = null;
+                indices = null; packed = null; scatterChecked = false; scatterKernel = -1;
+                ranges.Clear(); Clear();
+            }
+
             internal int Count => slots.Count;
             internal void Add(int slot)
             {
@@ -113,16 +131,18 @@ namespace WiresShadows
                     buffer.SetData(data,start,start,lastSlot-start+1);
                     Clear();return;
                 }
+                ranges.Clear();
                 for (int i = 1; i < slots.Count; i++)
                 {
                     int slot = slots[i];
                     // Measured DX11 upload crossover: merging an 8 KiB gap was
                     // faster than two native calls for both 64- and 128-byte items.
                     if (slot - end - 1 <= gap) { end = slot; continue; }
-                    buffer.SetData(data, start, start, end - start + 1);
+                    ranges.Add((start,end-start+1));
                     start = end = slot;
                 }
-                buffer.SetData(data, start, start, end - start + 1);
+                ranges.Add((start,end-start+1));
+                SendRanges(buffer,data);
                 Clear();
             }
             // Dense, unordered touches (streaming/removal) already have an
@@ -143,15 +163,73 @@ namespace WiresShadows
                     buffer.SetData(data,first,first,last-first+1);
                     return true;
                 }
+                ranges.Clear();
                 int start=first,end=first;
                 for(int slot=first+1;slot<=last;slot++)
                 {
                     if(!marked[slot])continue;
                     if(slot-end-1<=gap){end=slot;continue;}
-                    buffer.SetData(data,start,start,end-start+1);
+                    ranges.Add((start,end-start+1));
                     start=end=slot;
                 }
-                buffer.SetData(data,start,start,end-start+1);
+                ranges.Add((start,end-start+1));
+                SendRanges(buffer,data);
+                return true;
+            }
+            private void SendRanges<T>(GraphicsBuffer buffer,T[] data) where T:struct
+            {
+                long covered=0;
+                foreach(var range in ranges) covered+=range.Count;
+                // Cost model measured on D3D11: a small SetData ~2 us,
+                // scatter setup ~10 us, packing ~20 ns/row plus transfer.
+                // Keep direct spans when their estimated cost is lower.
+                long spanNs=2000L*ranges.Count+covered*buffer.stride/10;
+                long scatterNs=10000L+slots.Count*(20L+(buffer.stride+4)/10);
+                // Require a twofold predicted win: the near-crossover cases
+                // varied by driver synchronization in the alternating tests.
+                if (spanNs>2*scatterNs && Scatter(buffer,data)) return;
+                foreach(var range in ranges)buffer.SetData(data,range.Start,range.Start,range.Count);
+            }
+
+            private bool Scatter<T>(GraphicsBuffer buffer,T[] data) where T:struct
+            {
+                // Other graphics APIs retain the existing upload path until
+                // measured. Old bundles also retain that path.
+                if (!scatterChecked)
+                {
+                    scatterChecked=true;
+                    if(SystemInfo.graphicsDeviceType==GraphicsDeviceType.Direct3D11 && CullCompute!=null)
+                    {
+                        string name="Scatter"+buffer.stride;
+                        if(CullCompute.HasKernel(name))
+                        {
+                            scatterKernel=CullCompute.FindKernel(name);
+                            scatterSourceId=Shader.PropertyToID("_WireScatterSource"+buffer.stride);
+                            scatterDestId=Shader.PropertyToID("_WireScatterDest"+buffer.stride);
+                        }
+                    }
+                }
+                if(scatterKernel<0)return false;
+                int count=slots.Count;
+                if(scatterRows==null || scatterRows.count<count)
+                {
+                    scatterIds?.Release();scatterRows?.Release();
+                    int capacity=Mathf.NextPowerOfTwo(count);
+                    scatterIds=new GraphicsBuffer(GraphicsBuffer.Target.Structured,capacity,4);
+                    scatterRows=new GraphicsBuffer(GraphicsBuffer.Target.Structured,capacity,buffer.stride);
+                    indices=new uint[capacity];packed=new T[capacity];
+                }
+                var rows=(T[])packed;
+                for(int i=0;i<count;i++){int slot=slots[i];indices[i]=(uint)slot;rows[i]=data[slot];}
+                scatterIds.SetData(indices,0,0,count);
+                scatterRows.SetData(rows,0,0,count);
+                var cs=CullCompute;
+                int groups=(count+63)/64,width=Mathf.Min(groups,65535);
+                cs.SetInt(ScatterCountId,count);cs.SetInt(ScatterWidthId,width);
+                cs.SetBuffer(scatterKernel,ScatterIdsId,scatterIds);
+                cs.SetBuffer(scatterKernel,scatterSourceId,scatterRows);
+                cs.SetBuffer(scatterKernel,scatterDestId,buffer);
+                cs.Dispatch(scatterKernel,width,(groups+width-1)/width,1);
                 return true;
             }
         }
@@ -902,7 +980,7 @@ namespace WiresShadows
             s_pools.Clear(); s_poolList.Clear(); s_poolUploads.Clear(); s_poolReclaims.Clear(); s_geometryReclaims.Clear(); s_spots.Clear(); s_nextSpotId = 0;
             s_gen++; s_reading = 0; s_meshWait.Clear();
             s_pending.Clear(); s_pendingSet.Clear();
-            s_freeSlots.Clear(); s_slots = s_liveEnd = 0; s_matrixDirty.Clear(); s_itemDirty.Clear(); s_uvDirty.Clear();
+            s_freeSlots.Clear(); s_slots = s_liveEnd = 0; s_matrixDirty.Release(); s_itemDirty.Release(); s_uvDirty.Release();
             s_uvBuf?.Release(); s_uvBuf = null;
             foreach (GraphicsBuffer g in new[] { s_instBuf, s_itemBuf, s_argsBuf, s_batchBuf, s_listBuf, s_lodBuf, s_visBuf, s_memberBuf, s_faceIdBuf, s_faceArgsBuf, s_faceListBuf, s_fadeStateBuf, s_fadeBuf }) g?.Release();
             ClearCompactTiles();
@@ -2653,10 +2731,13 @@ namespace WiresShadows
         private static void ProbeDraw(Camera c)
         {
             if (!s_active || s_paused || c.cameraType != CameraType.Reflection || s_argsBuf == null) return;
+            int mask = c.cullingMask;
+            if (mask == 0) return;
             for (int i = 0; i < s_groupList.Count; i++)
             {
                 Group g = s_groupList[i];
-                if (g.Key.Dynamic || !g.HasBox || !g.Screen || !g.Casts || g.ShadowParts==0) continue;
+                if (g.Key.Dynamic || !g.HasBox || !g.Screen || !g.Casts || g.ShadowParts==0 ||
+                    (mask & (1 << g.Rp.layer)) == 0) continue;
                 RenderParams rp = g.Rp;
                 rp.camera = c;
                 Graphics.RenderMeshIndirect(rp, g.P.M, s_argsBuf, g.Batches.Count, g.FirstShadow);

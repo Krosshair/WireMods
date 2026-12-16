@@ -291,6 +291,9 @@ function Publish-GitHub {
             & git add -A -- "$Mod" tools/Publish.ps1 tools/mods.json .gitignore ':(exclude,glob)**/backup/**' ':(exclude,glob)**/backup_*/**' ':(exclude,glob)**/MOD_CONTEXT.md' ':(exclude,glob)**/*.bak' ':(exclude,glob)**/*.etl' ':(exclude,glob)**/*.etlx' | Out-Null
         }
         if ($LASTEXITCODE -ne 0) { return 'FAILED: git add' }
+        # Code graphs, test scratch and set-aside files stay on this PC, also ones staged earlier.
+        & git reset -q -- ':(glob)**/graphify-out/**' ':(glob)**/tools/test/**' ':(glob)**/tools/ao_smudge/**' ':(glob)**/_removed/**' | Out-Null
+        if ($LASTEXITCODE -ne 0) { return 'FAILED: git reset' }
         # Inspect only added/modified staged files, not deletions.
         $staged = @(& git diff --cached --name-only --diff-filter=ACMR)
         if ($LASTEXITCODE -ne 0) { return 'FAILED: cannot inspect staged files' }

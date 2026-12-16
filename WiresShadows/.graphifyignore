@@ -14,3 +14,6 @@ package/
 *.dll
 *.png
 *.jpg
+tools/test/
+src_old*/
+stage*/
