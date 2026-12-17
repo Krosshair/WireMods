@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.4.4
+- Fixed: Valheim's cursor no longer flashes for a moment when the cursor appears, such as when opening the inventory or menu.
+
 ## 0.4.3
 - Fixed: the system cursor no longer briefly switches back to Valheim's cursor after mouse movement or button release on Windows/Proton.
 - Restores the native cursor only when mouse input changes its handle. No per-frame polling.

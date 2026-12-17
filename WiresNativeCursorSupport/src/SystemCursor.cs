@@ -28,6 +28,13 @@ namespace WiresNativeCursorSupport
             Refresh();
         }
 
+        // the same cursor again, after something else may have replaced it
+        internal static void Reassert()
+        {
+            s_current = null;
+            Refresh();
+        }
+
         internal static void Refresh()
         {
             if (!s_enabled) return;

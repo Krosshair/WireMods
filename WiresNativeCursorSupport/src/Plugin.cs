@@ -12,7 +12,7 @@ namespace WiresNativeCursorSupport
     {
         public const string Guid = "wire.valheim.nativecursorsupport";
         public const string Name = "Wire's Native Cursor";
-        public const string Version = "0.4.3";
+        public const string Version = "0.4.4";
 
         internal const string PrefKey = "WireNativeCursorSupport";
 
@@ -57,11 +57,16 @@ namespace WiresNativeCursorSupport
                 Logger.LogWarning("No row in the Accessibility settings: " + ex.Message);
             }
 
+            // Unity shows its own cursor the moment the game reveals it, with no mouse message to
+            // put ours back on
+            ZCursor.IsVisibleChanged += SystemCursor.Reassert;
+
             SystemCursor.Apply(RuntimeEnabled);
         }
 
         private void OnDestroy()
         {
+            ZCursor.IsVisibleChanged -= SystemCursor.Reassert;
             SystemCursor.Shutdown();
             _harmony?.UnpatchSelf();
             _harmony = null;
