@@ -28,7 +28,7 @@ namespace WiresShadows
             LitTilesYId = Shader.PropertyToID("_WireLitTilesY");
 
         private static bool LitWanted =>
-            Plugin.LitParticles != null && Plugin.LitParticles.Value && Plugin.UseShader.Value &&
+            Plugin.UseShader.Value &&
             LitParticlesShader != null && LitParticlesShader.isSupported;
 
         private static readonly AccessTools.FieldRef<EnvMan, GameObject[]> CurrentPSystems =

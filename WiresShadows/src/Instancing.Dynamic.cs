@@ -31,8 +31,8 @@ namespace WiresShadows
             internal int Integer;
         }
 
-        private static readonly Dictionary<(Material,bool),DynamicMaterial> s_dynamicMaterials =
-            new Dictionary<(Material,bool),DynamicMaterial>();
+        private static readonly Dictionary<Material,DynamicMaterial> s_dynamicMaterials =
+            new Dictionary<Material,DynamicMaterial>();
         private static readonly List<Material> s_packedMaterials=new List<Material>(4);
         private static readonly int[] ExtraDynamicProperties =
         {
@@ -60,7 +60,7 @@ namespace WiresShadows
             a.Type==b.Type && ReferenceEquals(a.Texture,b.Texture) &&
             a.Integer==b.Integer && SameVectorBits(a.Value,b.Value);
 
-        private static DynamicMaterial CaptureDynamicMaterial(Material original,bool fragmentZero)
+        private static DynamicMaterial CaptureDynamicMaterial(Material original)
         {
             Shader shader=original.shader;
             var state=new DynamicMaterial
@@ -84,11 +84,6 @@ namespace WiresShadows
             for(int i=0;i<state.PassNames.Length;i++)
             { state.PassNames[i]=original.GetPassName(i);state.PassEnabled[i]=original.GetShaderPassEnabled(state.PassNames[i]); }
             state.Copy=new Material(original){name=original.name+" (dynamic source)",hideFlags=HideFlags.HideAndDontSave};
-            if(fragmentZero)
-            {
-                if(state.Copy.HasProperty("_RippleDistance"))state.Copy.SetFloat("_RippleDistance",0f);
-                if(state.Copy.HasProperty("_ValueNoise"))state.Copy.SetFloat("_ValueNoise",0f);
-            }
             return state;
         }
 
@@ -144,11 +139,10 @@ namespace WiresShadows
             if(spot.Bad || !spot.Ready)return false;
             foreach(Material original in s_rigidMats)
             {
-                var materialKey=(original,key.FragmentZero);
-                if(!s_dynamicMaterials.TryGetValue(materialKey,out DynamicMaterial state))
+                if(!s_dynamicMaterials.TryGetValue(original,out DynamicMaterial state))
                 {
-                    state=CaptureDynamicMaterial(original,key.FragmentZero);
-                    s_dynamicMaterials.Add(materialKey,state);
+                    state=CaptureDynamicMaterial(original);
+                    s_dynamicMaterials.Add(original,state);
                 }
                 if(!DynamicMaterialMatches(state,Time.frameCount))return false;
                 s_packedMaterials.Add(state.Copy);

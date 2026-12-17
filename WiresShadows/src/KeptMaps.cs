@@ -28,7 +28,7 @@ namespace WiresShadows
         {
             int sl = t.Slot;
             if (sl < 0 || sl >= MaxSlots || _mapTier[sl] < 0f || t.Light == null || !t.Ready || t.Dirty || t.Staged ||
-                t.DoorFaces != 0 || t.Tiny || Movable(t) ||
+                t.DirtyFaces != 0 || t.Tiny || Movable(t) ||
                 !ByLight.TryGetValue(t.Light, out Tracked own) || own != t) // a promotion's stand-in: never taken again
                 return false;
             DropKept(t);
@@ -102,46 +102,89 @@ namespace WiresShadows
 {
     internal sealed partial class ShadowCache
     {
-        private const float TerrainSettle = 0.5f; // s after the last edit: the game rebuilds the ground a moment later
-
-        // Ground dug, raised or levelled near lights: their maps still had the old ground. Redrawn once the
-        // digging pauses (each edit pushes it back), so carving doesn't redraw on every swing.
-        internal static void TerrainChanged(Vector3 pos, float radius)
+        // Ground dug, raised or levelled, or scenery chopped or mined: whatever stood or lay in this
+        // box changed. The same path as a building piece, redrawing only that patch, at once.
+        internal static void AreaChanged(Bounds box)
         {
-            ShadowCache c = Instance;
-            if (c == null || !c._active) return;
-            NoteChange(pos, radius);
-            foreach (Tracked t in c._slots)
+            if (Instance == null || !Instance._active) return;
+            Notify(ChangeKind.Area, null, box.center, null, box);
+        }
+    }
+
+    // Which pieces of ground have an edit waiting for their new mesh.
+    internal static class TerrainEdits
+    {
+        private static readonly System.Collections.Generic.Dictionary<Heightmap, (Vector3 Pos, float Radius)> Waiting =
+            new System.Collections.Generic.Dictionary<Heightmap, (Vector3, float)>();
+
+        internal static void Note(Heightmap ground, Vector3 pos, float radius)
+        {
+            if (ground != null) Waiting[ground] = (pos, radius);
+        }
+
+        // The ground's lowest and highest point round the edit, as its mesh is now.
+        private static bool Heights(Heightmap ground, Vector3 pos, float radius, ref Bounds box, ref bool any)
+        {
+            if (!ground.TryGetComponent(out MeshFilter filter) || filter.sharedMesh == null) return false;
+            Matrix4x4 m = filter.transform.localToWorldMatrix;
+            foreach (Vector3 v in filter.sharedMesh.vertices)
             {
-                if (t == null || t.Light == null) continue;
-                float reach = Range(t) + radius;
-                if ((t.Center - pos).sqrMagnitude > reach * reach) continue;
-                if (t.Face >= 0) { c.AbortStage(t); t.Face = -1; }
-                t.Dirty = true;
-                t.DirtyAt = Time.time + TerrainSettle;
-                t.SizeOnly = false;
+                Vector3 w = m.MultiplyPoint3x4(v);
+                if (Mathf.Abs(w.x - pos.x) > radius || Mathf.Abs(w.z - pos.z) > radius) continue;
+                if (any) box.Encapsulate(w); else { box = new Bounds(w, Vector3.zero); any = true; }
             }
-            c.WakeRenders();
+            return any;
+        }
+
+        [HarmonyLib.HarmonyPatch(typeof(Heightmap), "RebuildRenderMesh")]
+        private static class Rebuilt
+        {
+            private static void Prefix(Heightmap __instance, out (Bounds Box, bool Any) __state)
+            {
+                __state = default;
+                if (Waiting.TryGetValue(__instance, out var edit))
+                    Heights(__instance, edit.Pos, edit.Radius, ref __state.Box, ref __state.Any);
+            }
+
+            private static void Postfix(Heightmap __instance, (Bounds Box, bool Any) __state)
+            {
+                // Valheim rebuilds the ground in the same mesh: its lowered copy (OnePass.Lowered) is out of date.
+                if (__instance.TryGetComponent(out MeshFilter filter)) ShadowCache.GroundChanged(filter.sharedMesh);
+                if (!Waiting.TryGetValue(__instance, out var edit)) return;
+                Waiting.Remove(__instance);
+                Bounds box = __state.Box;
+                bool any = __state.Any;
+                if (!Heights(__instance, edit.Pos, edit.Radius, ref box, ref any)) return;
+                // the surface drawn sits up to its material's Displacement off the mesh
+                if (__instance.TryGetComponent(out MeshRenderer r) && r.sharedMaterial != null &&
+                    r.sharedMaterial.HasProperty("_Displacement"))
+                    box.Expand(2f * r.sharedMaterial.GetFloat("_Displacement"));
+                ShadowCache.AreaChanged(box);
+            }
         }
     }
 
     [HarmonyLib.HarmonyPatch(typeof(TerrainComp), "DoOperation")]
     internal static class TerrainEdited
     {
-        private static void Postfix(Vector3 pos, TerrainOp.Settings modifier)
+        private static void Postfix(Heightmap ___m_hmap, Vector3 pos, TerrainOp.Settings modifier)
         {
             if (modifier == null || (!modifier.m_level && !modifier.m_raise && !modifier.m_smooth)) return; // paint only: same shape
-            ShadowCache.TerrainChanged(pos, modifier.GetRadius() + 1f);
+            TerrainEdits.Note(___m_hmap, pos, modifier.GetRadius() + 1f);
         }
     }
 
-    // Valheim rebuilds a piece of ground in the same mesh: its lowered copy (OnePass.Lowered) is out of date.
-    [HarmonyLib.HarmonyPatch(typeof(Heightmap), "RebuildRenderMesh")]
-    internal static class GroundRebuilt
+    // Someone else's edit, arriving here.
+    [HarmonyLib.HarmonyPatch(typeof(TerrainComp), "Load")]
+    internal static class TerrainReceived
     {
-        private static void Postfix(Heightmap __instance)
+        private static void Prefix(int ___m_operations, out int __state) => __state = ___m_operations;
+
+        private static void Postfix(bool __result, int __state, Heightmap ___m_hmap, int ___m_operations,
+            Vector3 ___m_lastOpPoint, float ___m_lastOpRadius)
         {
-            if (__instance.TryGetComponent(out MeshFilter filter)) ShadowCache.GroundChanged(filter.sharedMesh);
+            if (__result && ___m_operations == __state + 1)
+                TerrainEdits.Note(___m_hmap, ___m_lastOpPoint, ___m_lastOpRadius + 1f);
         }
     }
 

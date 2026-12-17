@@ -12,12 +12,12 @@ namespace WiresShadows
         private static void QueueFullFaces(Tracked t, int mask)
         {
             t.BoundedFaces &= ~mask;
-            t.DoorFaces |= mask;
+            t.DirtyFaces |= mask;
         }
 
         private static void ClearDirtyFaces(Tracked t)
         {
-            t.DoorFaces = t.BoundedFaces = 0;
+            t.DirtyFaces = t.BoundedFaces = 0;
         }
 
         private static void QueueBoundedFaces(Tracked t, int mask, Bounds box)
@@ -27,7 +27,7 @@ namespace WiresShadows
             {
                 int bit = 1 << face;
                 if ((mask & bit) == 0) continue;
-                if ((t.DoorFaces & bit) == 0)
+                if ((t.DirtyFaces & bit) == 0)
                 {
                     t.FaceDamage[face] = box;
                     t.BoundedFaces |= bit;
@@ -35,12 +35,12 @@ namespace WiresShadows
                 else if ((t.BoundedFaces & bit) != 0)
                     t.FaceDamage[face].Encapsulate(box);
             }
-            t.DoorFaces |= mask;
+            t.DirtyFaces |= mask;
         }
 
         private Rect? CachedDamageRegion(Tracked t, int tier, int face, float range)
         {
-            if (t.Dirty || !t.DoorPrepared || t.RenderCube >= 0 ||
+            if (t.Dirty || !t.ListsReady || t.RenderCube >= 0 ||
                 (t.BoundedFaces & (1 << face)) == 0 ||
                 !t.NativeCacheRange.Equals(range)) return null;
             int size = TierRes(tier);
@@ -80,7 +80,7 @@ namespace WiresShadows
 
         // Bound flat fixed meshes and the actual instanced Piece/Rock ripple
         // geometry. Unverified displacement and animated geometry remain full.
-        private static bool BoundedPiece(Piece piece, out Bounds box)
+        private static bool BoundedPiece(Piece piece, out Bounds box, bool tinted = false)
         {
             box = default;
             if (piece == null || piece.GetComponent<Rigidbody>() != null ||
@@ -94,7 +94,7 @@ namespace WiresShadows
                 foreach (Renderer r in s_damageRenderers)
                 {
                     if (r == null || r is ParticleSystemRenderer || r is TrailRenderer || r is LineRenderer) continue;
-                    if (!(r is MeshRenderer) || r.isPartOfStaticBatch || r.HasPropertyBlock() ||
+                    if (!(r is MeshRenderer) || r.isPartOfStaticBatch || r.HasPropertyBlock() && !tinted ||
                         !r.TryGetComponent(out MeshFilter mf) || mf.sharedMesh == null || IsClothRenderer(r)) return false;
                     if (!TryBoundMesh(r.localToWorldMatrix, default, mf.sharedMesh.bounds, 0f, out Bounds world))
                         return false;
@@ -135,6 +135,10 @@ namespace WiresShadows
         private static bool TakeBoundedChange(Object who, out Bounds box)
         {
             box = default;
+            // A look change: every part of the piece, shown or not. The highlight's property block
+            // only tints, so it doesn't widen what has to be redrawn.
+            if (s_change == ChangeKind.Swapped)
+                return who is Component part && BoundedPiece(part.transform.root.GetComponent<Piece>(), out box, true);
             if (!(who is Piece piece)) return false;
             if (s_change == ChangeKind.Broken)
             {

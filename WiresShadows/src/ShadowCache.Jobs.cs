@@ -296,7 +296,7 @@ namespace WiresShadows
         // gathers its casters again before its next face.
         internal static void BatchesGone()
         {
-            foreach (Tracked t in Lights) t.DoorPrepared = false;
+            foreach (Tracked t in Lights) t.ListsReady = false;
             ClearPreps();
         }
 

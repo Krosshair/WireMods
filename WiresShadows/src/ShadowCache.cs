@@ -41,7 +41,7 @@ namespace WiresShadows
             internal bool Item;          // on an item (dropped, placed or on a stand): never shaded by it
             internal ItemStand Stand;    // the stand holding it, if any
             internal float LitAt = -10f;  // when it was last switched on
-            internal bool Instant;       // next render shows at full strength
+            internal bool Instant;       // just lit: its new map is drawn whole and shows at the flame's strength
             internal bool Temporary;     // a passing effect (an attack's fire, a spell): lights, but never gets a shadow map
             internal int ReleasedFrame = -1;
             internal float NearEligibleSince = -1f; // far map has remained eligible for near promotion
@@ -63,10 +63,10 @@ namespace WiresShadows
             internal bool Dirty;         // waiting for a full re-render
             internal float DirtyAt;      // not before this time (bursts of changes coalesce)
             internal int Face = -1;      // face being rendered, -1 when idle
-            internal int DoorFaces;      // dirty persistent faces
+            internal int DirtyFaces;      // dirty persistent faces
             internal int BoundedFaces;
             internal Bounds[] FaceDamage; // world bounds accumulated until the face is published
-            internal bool DoorPrepared;  // the caster lists are current (gathered, plus pieces placed since)
+            internal bool ListsReady;  // the caster lists are current (gathered, plus pieces placed since)
             // Pieces placed or broken in reach since the lists were gathered: a placed one is sorted
             // into them on its own; a broken one needs nothing (gone, the camera can't draw it) but
             // its near-plane stand-ins (FindProxies).
@@ -606,7 +606,7 @@ namespace WiresShadows
             {
                 // A cancelled rebuild must not relabel the old depth map.
                 t.Center = t.CacheCenter;
-                t.DoorPrepared = false;
+                t.ListsReady = false;
                 t.SizeOnly = false;
             }
             t.Staged = false;

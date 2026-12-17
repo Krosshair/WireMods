@@ -20,7 +20,7 @@ namespace WiresShadows
         internal static Shader MaskShader;
 
         private static bool Wanted =>
-            Plugin.OcclusionCulling != null && Plugin.OcclusionCulling.Value && Plugin.UseShader.Value &&
+            Plugin.UseShader.Value &&
             Compute != null && MaskShader != null && MaskShader.isSupported && SystemInfo.supportsComputeShaders;
 
         // The pyramid is a quarter of the screen's size and drawn every other frame (picked).
@@ -233,13 +233,10 @@ namespace WiresShadows
             EnsureTargets(w, h);
             // level 0: the depth, with the moving things painted out
             RenderTexture level0 = s_direct ? s_hiz : s_levels[0];
-            GpuBench.Begin(cb,GpuBench.Scope.Mask);
             cb.Blit(BuiltinRenderTextureType.CameraTarget, level0, s_mask, 1);
             cb.SetRenderTarget(level0);
             cb.SetViewProjectionMatrices(cam.worldToCameraMatrix, cam.projectionMatrix);
             DrawMovers(cb);
-            GpuBench.End(cb,GpuBench.Scope.Mask);
-            GpuBench.Begin(cb,GpuBench.Scope.Pyramid);
             // the rest of the pyramid
             int levels = s_hiz.mipmapCount;
             if (s_direct)
@@ -267,7 +264,6 @@ namespace WiresShadows
             for (int m = 0; m < s_levels.Length; m++)
                 cb.CopyTexture(s_levels[m], 0, 0, s_hiz, 0, m);
             }
-            GpuBench.End(cb,GpuBench.Scope.Pyramid);
             Matrix4x4 proj = cam.projectionMatrix;
             Matrix4x4 vp = GL.GetGPUProjectionMatrix(proj, false) * cam.worldToCameraMatrix;
             float near = cam.nearClipPlane, far = cam.farClipPlane;

@@ -7,7 +7,7 @@ namespace WiresShadows
 {
     // Trees, rocks and bushes are drawn into the cached maps like buildings. One that's chopped down,
     // broken or picked left its shadow there; now the lights reaching it are redrawn, the way edited
-    // ground does it (TerrainChanged). Felled logs roll and get pushed, so they're in the moving maps.
+    // ground does it (AreaChanged). Felled logs roll and get pushed, so they're in the moving maps.
     internal sealed partial class ShadowCache
     {
         // A networked object is really gone (not unloaded with its zone, which doesn't come through
@@ -37,7 +37,7 @@ namespace WiresShadows
                 else { all = b; any = true; }
             }
             ChangedPieceRenderers.Clear();
-            if (any) TerrainChanged(all.center, all.extents.x);
+            if (any) AreaChanged(all);
         }
 
         // Part of a deposit mined away.
@@ -45,7 +45,7 @@ namespace WiresShadows
         {
             if (part == null || !part.gameObject.activeInHierarchy) return;
             Bounds b = part.bounds;
-            TerrainChanged(b.center, b.extents.magnitude);
+            AreaChanged(b);
         }
 
         // ---- Scenery without a collider ----
@@ -118,7 +118,7 @@ namespace WiresShadows
                 if (t == null || t.Light == null) continue;
                 float reach = Range(t) + 4f;
                 foreach (Renderer r in made.Renderers)
-                    if (r.bounds.SqrDistance(t.Center) < reach * reach) { t.DoorPrepared = false; break; }
+                    if (r.bounds.SqrDistance(t.Center) < reach * reach) { t.ListsReady = false; break; }
             }
         }
 

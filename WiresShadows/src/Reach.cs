@@ -31,6 +31,7 @@ namespace WiresShadows
                 ReachCompute.SetBuffer(0, "_WireReach", _reachBuffer);
                 ReachCompute.SetFloat("_WireReachCube", cube);
                 ReachCompute.SetInt("_WireReachRes", _pool[tier].width);
+                Trace.Note("  wall copy asked, light #" + t.Light.GetInstanceID());
                 ReachCompute.Dispatch(0, 6 * ReachCells * ReachCells / 64, 1, 1);
                 AsyncGPUReadback.Request(_reachBuffer, r =>
                 {
@@ -41,6 +42,27 @@ namespace WiresShadows
                 });
             }
             return null;
+        }
+
+        // The same test the moving shadows use: a change wholly behind what this light already has
+        // stored can't show in its map, so nothing is redrawn for it.
+        private bool Unseen(Tracked t, Bounds changed)
+        {
+            if (t.Slot < 0) return false;
+            float near = NearPlane(t);
+            // right by the light, where its stand-ins are
+            if (near > 0.06f && changed.SqrDistance(t.CacheCenter) <= near * near) return false;
+            float[] walls = ReachOf(t, t.Slot);
+            return walls != null && BehindWalls(walls, changed.center - t.CacheCenter, changed.extents.magnitude, t.NativeCacheRange);
+        }
+
+        // The copy is asked for as soon as a map is finished, so it's there before anything changes.
+        private void KeepWalls()
+        {
+            if (!_active) return;
+            foreach (Tracked t in _slots)
+                if (t != null && t.Ready && !t.Dirty && t.Face < 0 && t.DirtyFaces == 0 && t.Slot >= 0)
+                    ReachOf(t, t.Slot);
         }
 
         private void ReleaseReach()

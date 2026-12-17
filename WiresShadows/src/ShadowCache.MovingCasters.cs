@@ -35,7 +35,6 @@ namespace WiresShadows
         {
             SearchRead(); // last frame's worker-thread search (ShadowCache.Jobs)
             if (s_newLights.Count > 0) LightsTogether();
-            if (s_strongestThisFrame && !PlacedThisFrame) { s_strongestThisFrame = false; FinishStrongest(); }
             LateUpdateWork();
             if (_active) SearchSchedule();
         }
@@ -479,8 +478,8 @@ namespace WiresShadows
         // New shadows fade in over a second, like vanilla's LightLod does.
         private void Update()
         {
-            if (s_strongestPending && Time.frameCount >= s_removedFrame + 2) { s_strongestPending = false; FinishStrongest(); } // a removal, a frame later than it could be
             if (_wakeAtFrame != 0 && Time.frameCount >= _wakeAtFrame) { _wakeAtFrame = 0; WakeRenders(); }
+            KeepWalls();
             bool changed = false;
             foreach (Tracked t in _slots)
             {
@@ -535,16 +534,21 @@ namespace WiresShadows
             if (Plugin.UseShader.Value) PrepareReceiverProjection(cam);
             if (cam != Utils.GetMainCamera())
                 return;
+            Trace.Frame();
             // Right before rendering, after anything (other mods too) has
             // moved the lights this frame.
             UploadLightPositions();
-            TiledFrame(cam); LitFrame(cam); RoomFrame(cam); Occlusion.Frame(cam); Instancing.Frame(cam); // every known point light in one pass (ShadowCache.Tiled; weather particles: ShadowCache.Particles)
+            Trace.Begin(6); TiledFrame(cam); LitFrame(cam); RoomFrame(cam); Trace.End(6, "tiled+particles+room"); Trace.Begin(6); Occlusion.Frame(cam); Trace.End(6, "occlusion"); Trace.Begin(6); Instancing.Frame(cam); Trace.End(6, "instancing frame (includes change work above)"); // every known point light in one pass (ShadowCache.Tiled; weather particles: ShadowCache.Particles)
+            // What you just did, drawn before this frame shows: the batches now have it, and
+            // what was broken is gone (Unity removes it before drawing).
+            Trace.Begin(7);
+            if (s_additions.Count > 0) DrawAdditions();
+            Trace.End(7, "added pieces");
+            if (s_redrawNow) { s_redrawNow = false; RedrawNow(); }
             if (!_framePending)
                 return;
             _framePending = false;
-            GpuBench.Begin(GpuBench.Scope.Moving);
             Graphics.ExecuteCommandBuffer(_frameCb);
-            GpuBench.End(GpuBench.Scope.Moving);
         }
         private Material _casterMaterial;
 

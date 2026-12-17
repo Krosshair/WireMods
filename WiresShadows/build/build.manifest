@@ -1,24 +1,9 @@
 ManifestFileVersion: 0
-UnityVersion: 6000.0.75f1
-CRC: 1049753671
+UnityVersion: 6000.0.85f2
+CRC: 4044934794
 HashAppended: 0
 AssetBundleManifest:
   AssetBundleInfos:
     Info_0:
       Name: wirelightocclusion
-      Dependencies: {}
-    Info_1:
-      Name: wirereflections
-      Dependencies: {}
-    Info_2:
-      Name: wireacoustics
-      Dependencies: {}
-    Info_3:
-      Name: wirecameratweaks
-      Dependencies: {}
-    Info_4:
-      Name: wirercas
-      Dependencies: {}
-    Info_5:
-      Name: wireradiance
       Dependencies: {}

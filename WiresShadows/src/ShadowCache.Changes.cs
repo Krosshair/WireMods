@@ -197,10 +197,15 @@ namespace WiresShadows
             return before;
         }
 
+        // The frame a look last changed: its batched model only switches just before that frame is
+        // drawn, so no face is redrawn until the next one, or it kept the old shadow.
+        private static int s_swapFrame = -1;
+
         internal static void PartsSwapped(Component who, Bounds? knownBounds = null)
         {
             if (s_sharedGeometry) ClearRootGeometry();
             if (Instance == null || who == null) return;
+            s_swapFrame = Time.frameCount;
             Bounds all;
             if (knownBounds.HasValue) all = knownBounds.Value;
             else
@@ -236,6 +241,21 @@ namespace WiresShadows
             SwappedRenderers.Clear();
             try { Notify(ChangeKind.Swapped, root, who.transform.position, who, all); }
             finally { SwappedParts.Clear(); }
+        }
+
+        // A chest's lid flipping: as quick as something you placed, and only the part of each face
+        // round the chest is redrawn. Chests on ships and carts keep the ordinary way.
+        internal static void LidFlipped(Container chest)
+        {
+            Transform root = chest.transform.root;
+            if (root.GetComponent<Piece>() == null || root.GetComponent<Rigidbody>() != null)
+            {
+                PieceChanged(chest.transform.position, 0f, chest);
+                return;
+            }
+            s_interaction++;
+            try { PartsSwapped(chest); }
+            finally { s_interaction--; }
         }
 
         // The changed object taken out of one light's lists and put back as it is now, the rest kept.
@@ -345,7 +365,7 @@ namespace WiresShadows
         // What a light's lists need for this change, short of searching again; false: they need it.
         private static bool PatchLists(Tracked t, bool proxyChanged, ref SwapPatch patch)
         {
-            if (!t.DoorPrepared) return false;
+            if (!t.ListsReady) return false;
             switch (s_change)
             {
                 case ChangeKind.Placed:
@@ -355,7 +375,9 @@ namespace WiresShadows
                 // a machine's moving parts (a spinning wheel, a refinery): the piece itself came in as
                 // placed, and its sorting hides them (SortRoot); nothing to search
                 case ChangeKind.Machine: return true;
-                case ChangeKind.Swapped: t.ProxiesStale = true; return Resort(t, s_changeRoot, ref patch);
+                // ground and scenery: what's gone or moved is skipped when drawn
+                case ChangeKind.Area: t.ProxiesStale |= proxyChanged; return true;
+                case ChangeKind.Swapped: t.ProxiesStale |= proxyChanged; return Resort(t, s_changeRoot, ref patch);
             }
             return false;
         }
@@ -374,7 +396,7 @@ namespace WiresShadows
                 patch.AddPlaced(t);
             }
             else if (!t.AddedRoots.Contains(root))
-                t.AddedRoots.Add(root); // sorted in before its next face is drawn (RenderDoorFace)
+                t.AddedRoots.Add(root); // sorted in before its next face is drawn (RedrawFace)
             return true;
         }
 
@@ -384,7 +406,7 @@ namespace WiresShadows
             if (cache == null) return;
             Bounds affected = default;
             bool hasBounds = false;
-            if (s_change == ChangeKind.Swapped) { affected = s_changeBounds; hasBounds = true; }
+            if (s_change == ChangeKind.Swapped || s_change == ChangeKind.Area) { affected = s_changeBounds; hasBounds = true; }
             else if (who is Component piece)
             {
                 ChangedPieceRenderers.Clear();
@@ -408,20 +430,28 @@ namespace WiresShadows
             }
             Bounds damage = default;
             bool boundedChange = false;
-            if (s_change == ChangeKind.Broken)
+            // ground and scenery have no object to ask: the box itself is what changed
+            if (s_change == ChangeKind.Area) { damage = affected; boundedChange = true; }
+            else if (s_change == ChangeKind.Broken)
                 boundedChange = TakeBoundedChange(who, out damage);
-            else if (Interacting && s_change == ChangeKind.Placed)
+            else if (s_change == ChangeKind.Swapped || Interacting && s_change == ChangeKind.Placed)
                 boundedChange = TakeBoundedChange(who, out damage);
             if (boundedChange)
             {
-                if (hasBounds) affected.Encapsulate(damage); else { affected = damage; hasBounds = true; }
-                damage = affected;
+                // A look change keeps the faces it chose (narrowed for some wear); only the rectangle
+                // takes in the whole piece.
+                if (s_change == ChangeKind.Swapped) damage.Encapsulate(affected);
+                else if (hasBounds) affected.Encapsulate(damage); else { affected = damage; hasBounds = true; }
+                if (s_change != ChangeKind.Swapped) damage = affected;
             }
             // The kept maps and active slots use the same affected extent.
             Vector3 changeCenter = hasBounds ? affected.center : position;
             float extent = hasBounds ? affected.extents.magnitude : 0f;
             float changeRadius = hasBounds ? extent + 0.05f : 1f;
             NoteChange(changeCenter, extent + 4f);
+            Trace.Note("box " + affected.size + ", bounded=" + boundedChange);
+            // yours, or ground and scenery whoever changed it: shown without waiting
+            bool now = Interacting || s_change == ChangeKind.Area;
             bool dirtied = false;
             SwapPatch patch = default;
             try
@@ -430,7 +460,7 @@ namespace WiresShadows
                 {
                     if (t == null || t.Light == null) continue;
                     // a changed look matters only to a light that reaches it: its map holds nothing further
-                    float reach = Range(t) + (s_change == ChangeKind.Swapped ? 0f : 4f);
+                    float reach = Range(t) + (s_change == ChangeKind.Swapped || s_change == ChangeKind.Area ? 0f : 4f);
                     float reach2 = reach * reach;
                     Vector3 nearest = hasBounds ? affected.ClosestPoint(t.Center) : position;
                     // A pending gather can have a different center from the published map.
@@ -446,33 +476,47 @@ namespace WiresShadows
                         Vector3 p = hasBounds ? affected.ClosestPoint(searching.Center) : position;
                         if ((searching.Center - p).sqrMagnitude < reach2) CancelSearch(t);
                     }
-                    if ((t.Center - nearest).sqrMagnitude >= reach2) continue;
+                    if ((t.Center - nearest).sqrMagnitude >= reach2) { Trace.Note("  light " + t.Light.name + "#" + t.Light.GetInstanceID() + " out of range"); continue; }
+                    Trace.Note("  light " + t.Light.name + "#" + t.Light.GetInstanceID() + " in range " + Range(t).ToString("0.0") + ", ready=" + t.Ready + ", dirty=" + t.Dirty);
                     // For a completed map, a local piece change only affects the
                     // cube directions subtended by that piece. Reuse the already
-                    // supported door/shutter face queue rather than refreshing
+                    // face redraw queue rather than refreshing
                     // all SIX faces of every nearby light. This matters for a
                     // refinery surrounded by sconces/iron bars: otherwise its
                     // shadows can appear or disappear seconds after the edit.
                     // Never interrupt a full map already being rendered: leave
                     // its next complete refresh queued instead.
-                    if (Interacting ? PatchVisible(cache, t) : t.Ready && t.Face < 0 && !t.Dirty)
+                    if (hasBounds && cache.Unseen(t, affected))
+                    {
+                        Trace.Note("    behind walls, skipped");
+                        if (!PatchLists(t, false, ref patch)) t.ListsReady = false; // for later redraws
+                        continue;
+                    }
+                    if (now ? PatchVisible(cache, t) : t.Ready && t.Face < 0 && !t.Dirty)
                     {
                         int changedFaces = FacesFor(changeCenter - t.Center, changeRadius);
                         if (changedFaces != 0)
                         {
-                            int newlyQueuedFaces = changedFaces & ~t.DoorFaces;
-                            // Count newly added face bits, not repeated notifications for the same pending face.
-                            
                             // Use the same dirty-rectangle projection as moving maps,
                             // but only for changes with a known old/new extent.
                             float near = NearPlane(t);
                             bool proxyChanged = near > 0.06f && (!boundedChange || damage.SqrDistance(t.CacheCenter) <= near * near);
-                            if (boundedChange && t.DoorPrepared && !t.Dirty && !proxyChanged && !t.ProxiesStale)
+                            if (s_change == ChangeKind.Placed && Interacting && boundedChange && who is Piece placed &&
+                                CanAdd(t, proxyChanged, changedFaces))
+                            {
+                                PatchLists(t, proxyChanged, ref patch); // for its next full redraw
+                                Trace.Note("    piece added on top, faces mask " + changedFaces);
+                                s_additions.Add(new Addition { T = t, Piece = placed, Faces = changedFaces });
+                                continue;
+                            }
+
+                            if (boundedChange && t.ListsReady && !t.Dirty && !proxyChanged && !t.ProxiesStale)
                                 QueueBoundedFaces(t, changedFaces, damage);
                             else QueueFullFaces(t, changedFaces);
+                            Trace.Note("    faces mask " + changedFaces + " marked, rectangle=" + (boundedChange && t.ListsReady && !t.Dirty && !proxyChanged && !t.ProxiesStale) + ", listsReady=" + t.ListsReady + ", proxyChanged=" + proxyChanged);
                             // A piece placed or broken: its lists are patched, not searched again.
-                            if (!PatchLists(t, proxyChanged, ref patch)) t.DoorPrepared = false;
-                            if (Interacting) Interacted(t, changeCenter, changeRadius); // placed or broken by you
+                            if (!PatchLists(t, proxyChanged, ref patch)) t.ListsReady = false;
+                            if (now) Interacted(t, changeCenter, changeRadius); // placed or broken by you
                             dirtied = true;
                         }
                     }
@@ -486,18 +530,24 @@ namespace WiresShadows
                             t.Dirty = true;
                             t.DirtyAt = Time.time + settle;
                         }
-                        if (Interacting) Interacted(t, changeCenter, changeRadius);
+                        if (now) Interacted(t, changeCenter, changeRadius);
+                        Trace.Note("    whole map marked for a redraw");
                         t.SizeOnly = false; // something round it changed: searched again
                         dirtied = true;
                     }
                 }
             }
             finally { patch.Release(); }
-            if (dirtied && Interacting) StrongestNow();
+            if (dirtied && now)
+            {
+                // ground and scenery: this frame, also the one you place with the hoe
+                if (s_change == ChangeKind.Area) s_redrawNow = true;
+                else RequestRedrawNow();
+            }
             if (dirtied)
             {
                 if (StreamingRemoval.IsUnloading(who as Component)) cache.WakeAt(Time.frameCount + 2);
-                else if (Interacting) cache.WakeRenders();
+                else if (now) cache.WakeRenders();
                 else cache.WakeAt(Time.frameCount + 1);
             }
         }

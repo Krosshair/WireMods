@@ -225,9 +225,15 @@ namespace WiresShadows
                 c.WakeAt(Time.frameCount + 1);
                 if (!t.Ready) return;
             }
-            float baseRange = t.Lod != null && t.Lod.m_lightLod ? LodBaseRange(t.Lod) : 0f;
-            t.Fade = snapFromLoading || baseRange <= 0f ? 1f : Mathf.Clamp01(light.range / baseRange);
+            t.Fade = snapFromLoading ? 1f : LitFade(t);
             c.UpdateGlobals();
+        }
+
+        // How far a light has faded in: its range grown so far.
+        private static float LitFade(Tracked t)
+        {
+            float baseRange = t.Lod != null && t.Lod.m_lightLod ? LodBaseRange(t.Lod) : 0f;
+            return baseRange <= 0f ? 1f : Mathf.Clamp01(t.Light.range / baseRange);
         }
 
         private static readonly AccessTools.FieldRef<LightLod, float> LodBaseRange =
@@ -414,48 +420,85 @@ namespace WiresShadows
             return true;
         }
 
-        // The light brightest where the change is redraws its faces at once, before this frame is
-        // drawn (a few ms, once); the others follow in the 2 ms a frame. Only a light whose map is
-        // done and needs just those faces: a whole map would be a long frame.
+        // Something you did: every light you see redraws what changed, all at once, before the
+        // frame is drawn. Spread over frames it swept round one side at a time and read as lag. Faces
+        // with nothing in view wait in the queue.
         private static Vector3 s_lastChange;
-        private static bool s_strongestPending; // a removal: the frame after next, once it's gone
-        private static int s_removedFrame;
-        private static bool s_strongestThisFrame; // a placement: this frame, once, before it's drawn
-        private static Tracked s_strongest; // the light that matters most for the last change: its other faces next frame
-        private void FinishStrongest()
+        private static bool s_redrawNow; // redrawn once, right before this frame is drawn
+        // Could this face's redraw change a shadow in view? What can change: behind the rectangle,
+        // as seen from the light, or else anything the face looks at. Erring towards yes.
+        private static readonly Vector3[] s_reach = new Vector3[16];
+        private static bool FaceSeen(Tracked t, int face)
+        {
+            Vector3 c = t.CacheCenter;
+            float range = Range(t);
+            int count = 0;
+            if ((t.BoundedFaces & (1 << face)) != 0)
+            {
+                Bounds b = t.FaceDamage[face];
+                // round the light, or nearly: it could shade anywhere
+                if (Vector3.Distance(b.center, c) < 1.155f * b.extents.magnitude) return true;
+                for (int i = 0; i < 8; i++)
+                {
+                    Vector3 corner = b.center + Vector3.Scale(b.extents, new Vector3((i & 1) * 2 - 1, (i & 2) - 1, (i & 4) / 2 - 1));
+                    s_reach[count++] = corner;
+                    // twice the range: covers the curve of the light's reach between corners
+                    s_reach[count++] = c + (corner - c).normalized * (2f * range);
+                }
+            }
+            else
+            {
+                Matrix4x4 toWorld = FaceViewBasis[face].inverse;
+                s_reach[count++] = c;
+                for (int i = 0; i < 4; i++)
+                    s_reach[count++] = c + toWorld.MultiplyVector(new Vector3((i & 1) * 2 - 1, (i & 2) - 1, -1f) * range);
+            }
+            foreach (Plane plane in InteractView)
+            {
+                int outside = 0;
+                while (outside < count && plane.GetDistanceToPoint(s_reach[outside]) < 0f) outside++;
+                if (outside == count) return false;
+            }
+            return true;
+        }
+
+        private void RedrawNow()
         {
             if (!_active) return;
-            if (FaceDrawnThisFrame)
+            Camera viewer = Utils.GetMainCamera();
+            if (viewer == null) return;
+            GeometryUtility.CalculateFrustumPlanes(viewer, InteractView);
+            s_viewFrame = Time.frameCount;
+            Trace.Begin(1);
+            // each light's faces together, its objects gone through once (OnePass, Walk)
+            s_keepWalk = true;
+            s_nearReusable = false;
+            try
             {
-                s_strongestThisFrame = true;
-                return;
+                foreach (Tracked t in _slots)
+                {
+                    if (t == null || t.Light == null || !t.Interact || t.DirtyFaces == 0 || !t.Ready || !PatchVisible(this, t)) continue;
+                    int mask = t.DirtyFaces;
+                    for (int face = 0; face < 6; face++)
+                        if ((mask & (1 << face)) != 0 && FaceSeen(t, face)) RedrawFace(t, 1 << face);
+                    if (t.DirtyFaces != 0) Trace.Note("  light #" + t.Light.GetInstanceID() + " faces left for later (not in view), mask " + t.DirtyFaces);
+                    if (t.DirtyFaces == 0) t.Interact = false;
+                }
             }
-            Tracked best = null;
-            float bestLight = 0f;
-            foreach (Tracked t in _slots)
+            finally
             {
-                if (t == null || t.Light == null || !t.Interact || t.DoorFaces == 0 || !t.Ready) continue;
-                float range = Mathf.Max(.01f, Range(t));
-                float here = t.Light.intensity * Mathf.Max(0f, 1f - Vector3.Distance(RestingPosition(t.Light), s_lastChange) / range);
-                if (here > bestLight) { bestLight = here; best = t; }
+                s_keepWalk = s_nearReusable = false;
+                s_directWalk.Forget(); s_explicitWalk.Forget();
             }
-            if (best == null || !PatchVisible(this, best)) return;
-            // Only the face the change is in, now (about 2.8 ms); its other faces follow on the next
-            // frames, first in line. All of them at once was a spike next to a few lights.
-            int main = FacesFor(s_lastChange - best.Center, 0f) & best.DoorFaces;
-            if (main == 0) main = best.DoorFaces & -best.DoorFaces;
-            RenderDoorFace(best, main);
-            s_strongest = best;
-            if (best.DoorFaces == 0) best.Interact = false;
+            Trace.End(1, "REDRAW NOW, all lights");
             UpdateGlobals();
         }
-        private static void StrongestNow()
+        private static void RequestRedrawNow()
         {
             if (Instance == null) return;
-            // once a frame, just before it's drawn (LateUpdate): placing food is a piece and a food
-            // at once, and each redrew the same light's faces in the same frame
-            if (s_removing) { if (!s_strongestPending) s_removedFrame = Time.frameCount; s_strongestPending = true; }
-            else if (!PlacedThisFrame) s_strongestThisFrame = true;
+            // Something changed or broken: built this frame. Something you just placed has its moving
+            // shadow already (PlacedNow), so its stored ones are built over the next frames.
+            if (!PlacedThisFrame) s_redrawNow = true;
         }
 
         // A piece you place with lights (a Dvergr lantern has three): the game switches each on at
@@ -512,7 +555,7 @@ namespace WiresShadows
                         // way, and waiting for it held the placement in the moving maps for the
                         // whole cap
                         if ((t.Center - p.Center).sqrMagnitude <= reach * reach &&
-                            (t.Dirty || t.Face >= 0 || t.DoorFaces != 0) &&
+                            (t.Dirty || t.Face >= 0 || t.DirtyFaces != 0) &&
                             (view == null || GeometryUtility.TestPlanesAABB(PlacementView, new Bounds(t.Light.transform.position, Vector3.one * (Range(t) * 2f)))))
                         {
                             done = false;
@@ -559,7 +602,7 @@ namespace WiresShadows
                     // A full map is already queued/in progress; make sure
                     // that pass accounts for the now-moving door.
                     ClearDirtyFaces(t);
-                    t.DoorPrepared = false;
+                    t.ListsReady = false;
                     t.Dirty = true;
                     t.DirtyAt = Time.time;
                     Interacted(t, w.Center, w.Radius);
@@ -569,10 +612,10 @@ namespace WiresShadows
                 // affected faces and process them across subsequent frames.
                 int faces = FacesFor(w.Center - RestingPosition(t.Light), w.Radius);
                 QueueFullFaces(t, faces);
-                t.DoorPrepared = false;
+                t.ListsReady = false;
                 Interacted(t, w.Center, w.Radius); // a door opened or closed: an interaction
             }
-            StrongestNow();
+            RequestRedrawNow();
             c.WakeRenders();
         }
 
@@ -666,16 +709,16 @@ namespace WiresShadows
                     if (t.Face >= 0) { c.AbortStage(t); t.Face = -1; }
                     t.Dirty = true;
                     t.DirtyAt = Time.time;
-                    t.DoorPrepared = false;
+                    t.ListsReady = false;
                     if (Interacting) Interacted(t, d.PlacedCenter, d.PlacedRadius);
                     continue;
                 }
                 QueueFullFaces(t, FacesFor(d.PlacedCenter - t.Center, d.PlacedRadius));
-                if (t.DoorPrepared && d.Item != t.Light.GetComponentInParent<ItemDrop>())
+                if (t.ListsReady && d.Item != t.Light.GetComponentInParent<ItemDrop>())
                     foreach (Renderer r in d.Renderers) AddStaticItemRenderer(t, r);
                 if (Interacting) Interacted(t, d.PlacedCenter, d.PlacedRadius);
             }
-            if (Interacting) StrongestNow();
+            if (Interacting) RequestRedrawNow();
             c.WakeRenders();
         }
 
@@ -719,14 +762,14 @@ namespace WiresShadows
                     if (t.Face >= 0) { c.AbortStage(t); t.Face = -1; }
                     t.Dirty = true;
                     t.DirtyAt = Time.time;
-                    t.DoorPrepared = false;
+                    t.ListsReady = false;
                     if (Interacting) Interacted(t, d.PlacedCenter, d.PlacedRadius);
                     continue;
                 }
                 int affectedFaces = FacesFor(d.PlacedCenter - t.Center, d.PlacedRadius);
                 QueueFullFaces(t, affectedFaces);
                 if (affectedFaces != 0 && Interacting) Interacted(t, d.PlacedCenter, d.PlacedRadius);
-                if (!t.DoorPrepared || d.Renderers == null) continue;
+                if (!t.ListsReady || d.Renderers == null) continue;
                 for (int i = t.Explicit.Count - 1; i >= 0; i--)
                     if (System.Array.IndexOf(d.Renderers, t.Explicit[i]) >= 0)
                     {
@@ -735,7 +778,7 @@ namespace WiresShadows
                     }
             }
             // Still drawable this frame: its lights start on the next one.
-            if (Interacting) StrongestNow();
+            if (Interacting) RequestRedrawNow();
             c.WakeAt(Time.frameCount + 2); // a removal: a frame later than it could be (WakeRenders)
         }
         private static readonly List<ItemDrop> LostDrops = new List<ItemDrop>();
@@ -978,14 +1021,14 @@ namespace WiresShadows
                         {
                             int faces = FacesFor(w.Center - t.Center, w.Radius);
                             QueueFullFaces(t, faces);
-                            t.DoorPrepared = false;
+                            t.ListsReady = false;
                         }
                         else
                         {
                             // Incomplete or already-dirty maps need a complete
                             // refresh: their unseen faces may contain the old pose.
                             ClearDirtyFaces(t);
-                            t.DoorPrepared = false;
+                            t.ListsReady = false;
                             t.Dirty = true;
                             t.SizeOnly = false;
                             t.DirtyAt = Time.time;
@@ -1001,7 +1044,7 @@ namespace WiresShadows
                 {
                     Tracked t = _slots[sl];
                     waiting = t != null && t.Light != null &&
-                        (t.Dirty || t.Face >= 0 || t.DoorFaces != 0) && Reaches(t, w);
+                        (t.Dirty || t.Face >= 0 || t.DirtyFaces != 0) && Reaches(t, w);
                 }
                 if (!waiting)
                     Swings.RemoveAt(i);
@@ -1148,10 +1191,10 @@ namespace WiresShadows
                     { QueueFullFaces(t, faces); }
                 else t.Dirty = true;
                 if (t.Dirty) t.DirtyAt = Time.time;
-                t.DoorPrepared = false;
+                t.ListsReady = false;
                 if (Interacting) Interacted(t, center, radius); // put on or taken off by you
             }
-            if (Interacting) StrongestNow();
+            if (Interacting) RequestRedrawNow();
             c.WakeRenders();
         }
 
@@ -1168,7 +1211,7 @@ namespace WiresShadows
                     if (t == null || t.Light == null) continue;
                     float reach = Range(t) + s.Radius;
                     if ((t.Center - s.Center).sqrMagnitude <= reach * reach &&
-                        (t.Dirty || t.Face >= 0 || t.DoorFaces != 0))
+                        (t.Dirty || t.Face >= 0 || t.DirtyFaces != 0))
                     {
                         waiting = true;
                         break;
@@ -1203,7 +1246,7 @@ namespace WiresShadows
 
         // The kind of change PieceChanged is handling, and what changed. A light's lists are patched for
         // it where they can be (PatchLists, PatchPrep), else searched again.
-        private enum ChangeKind { Other, Placed, Broken, Machine, Swapped }
+        private enum ChangeKind { Other, Placed, Broken, Machine, Swapped, Area }
         private static ChangeKind s_change;
         private static Transform s_changeRoot; // the piece placed, or the object whose parts swapped
         private static Bounds s_changeBounds; // swapped: all of its models, switched on or not
@@ -1216,9 +1259,12 @@ namespace WiresShadows
             Transform previousRoot = s_changeRoot;
             Bounds previousBounds = s_changeBounds;
             s_change = kind; s_changeRoot = root; s_changeBounds = bounds;
+            Trace.Arm("CHANGE " + kind + " " + (root != null ? root.name : "-") + " at " + position);
+            Trace.Begin(0);
             try
             {
                 PieceChanged(position, who);
+                Trace.End(0, "change handed to all lights");
             }
             finally
             {

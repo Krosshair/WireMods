@@ -657,6 +657,7 @@ namespace WiresShadows
                     AddGroup(p.Center, p.Radius, p.Hash, false, p.Renderers, true, KindSwing, placement: true);
             AddParticleGroups(cam, far2);
             AddLogGroups(cam, far2);
+            AddFlyerGroups(cam, far2);
             // A broken piece's falling chunks, for the few seconds they last: one group per piece (not
             // one per chunk), redrawn every frame only while a chunk still moves, at rest drawn once.
             // Breaking a lot made dozens of chunk groups, each redrawn every frame in every light.
@@ -775,16 +776,9 @@ namespace WiresShadows
                 Fragments.Add(last);
             }
             last.Renderers.Add(r);
-            Instancing.RigidRegisterRenderer(r);
             last.Bodies.Add(go.GetComponent<Rigidbody>());
         }
 
-        internal static void RegisterRigidFragments()
-        {
-            foreach (Fragment fragment in Fragments)
-                foreach (Renderer r in fragment.Renderers)
-                    if (r is MeshRenderer mr) Instancing.RigidRegisterRenderer(mr);
-        }
 
         private void AddStandGroup(StandCaster s)
         {

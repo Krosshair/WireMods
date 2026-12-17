@@ -4,3 +4,6 @@ stage/
 stage_next/
 src_old_*/
 backup/old_versions/
+
+# local code graph of the source folder
+src/graphify-out/

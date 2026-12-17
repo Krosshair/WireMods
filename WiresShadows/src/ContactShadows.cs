@@ -133,7 +133,6 @@ namespace WiresShadows
             int trace = s_trace[which];
 
             s_cb.Clear();
-            GpuBench.BeginRetained(s_cb,GpuBench.Scope.Contact);
             Wave[0] = 0; Wave[1] = 0; Wave[2] = w; Wave[3] = h;
 
             s_cb.SetComputeFloatParam(Compute, LengthId, length);
@@ -169,7 +168,6 @@ namespace WiresShadows
             }
             s_apply.SetFloat(SunStrengthId, sun.shadowStrength); // as dark as the sun's own shadows, no darker
             s_cb.Blit(s_rt, BuiltinRenderTextureType.CurrentActive, s_apply);
-            GpuBench.EndRetained(s_cb,GpuBench.Scope.Contact);
         }
 
         // ---- Bend's BuildDispatchList (bend_sss_cpu.h, Apache 2.0, Sony Interactive Entertainment 2023),

@@ -34,7 +34,7 @@ namespace WiresShadows
         private readonly Vector4[] _tPos = new Vector4[MaxTiled], _tColor = new Vector4[MaxTiled], _tRect = new Vector4[MaxTiled];
         private readonly Vector4[] _tSentPos = new Vector4[MaxTiled], _tSentColor = new Vector4[MaxTiled], _tSentRect = new Vector4[MaxTiled];
         private int _tSentCount = -1;
-        private bool _tDrawRecorded, _tHdr, _tDrawMarked;
+        private bool _tDrawRecorded, _tHdr;
         private Vector4 _tDrawScreen, _tDrawClip;
         private Matrix4x4 _tDrawInverse;
         private Vector3 _tDrawEye;
@@ -53,7 +53,7 @@ namespace WiresShadows
             SrcId = Shader.PropertyToID("_WireSrc"), DstId = Shader.PropertyToID("_WireDst");
 
         private bool TiledWanted =>
-            Plugin.TiledLights != null && Plugin.TiledLights.Value && Plugin.UseShader.Value &&
+            Plugin.UseShader.Value &&
             TiledShader != null && TiledShader.isSupported && TiledCompute != null && SystemInfo.supportsComputeShaders;
 
         // From RunFrame, for the main camera, after the lights have moved for the frame.
@@ -107,17 +107,15 @@ namespace WiresShadows
                 TiledCompute.SetVector(WireScreenId, screen);
                 TiledCompute.SetBuffer(_tKernel, TiledRectId, _tRectBuf);
                 TiledCompute.SetBuffer(_tKernel, TileLightsId, _tTileBuf);
-                GpuBench.Begin(GpuBench.Scope.TiledBuild);
                 TiledCompute.Dispatch(_tKernel, tx, ty, 1);
-                GpuBench.End(GpuBench.Scope.TiledBuild);
             }
             // The pass only needs to cover the lights' boxes: a light's reach lies inside its box, so
             // nothing outside the box of all of them can be lit. Same pixels as before, fewer drawn.
             Vector4 clip = TiledClip(n, w, h);
-            if (!_tDrawRecorded || _tDrawMarked != GpuBench.Active || hdrChanged || resized || !_tDrawScreen.Equals(screen) ||
+            if (!_tDrawRecorded || hdrChanged || resized || !_tDrawScreen.Equals(screen) ||
                 !_tDrawInverse.Equals(_receiverInverse) || !_tDrawEye.Equals(_receiverEye) || !_tDrawClip.Equals(clip))
             {
-                _tDrawRecorded = true; _tDrawMarked = GpuBench.Active;
+                _tDrawRecorded = true;
                 _tDrawScreen = screen; _tDrawInverse = _receiverInverse; _tDrawEye = _receiverEye; _tDrawClip = clip;
                 _tCb.Clear();
                 if (n > 0 && clip.z > clip.x && clip.w > clip.y)
@@ -127,10 +125,8 @@ namespace WiresShadows
                     _tCb.SetGlobalVector(WireScreenId, screen);
                     RecordReceiverProjection(_tCb);
                     _tCb.SetGlobalTexture(AttenId, _tLut);
-                    GpuBench.BeginRetained(_tCb,GpuBench.Scope.TiledShade);
                     _tCb.SetGlobalVector(TiledBoxId, new Vector4(clip.x / w, clip.y / h, clip.z / w, clip.w / h));
                     _tCb.DrawProcedural(Matrix4x4.identity, _tMat, 0, MeshTopology.Triangles, 6);
-                    GpuBench.EndRetained(_tCb,GpuBench.Scope.TiledShade);
                 }
             }
         }

@@ -529,6 +529,105 @@ Shader "Hidden/WireShadowCaster"
             }
             ENDCG
         }
+        // Every batched piece of one shared model and one texture in one draw: the card wrote which clusters to
+        // draw (WirePieceCull, FaceExpand), and each vertex is read from the shared model itself.
+        // The same output as WIRE_CACHE_DEPTH_FLAT, holes included.
+        Pass
+        {
+            Name "WIRE_CACHE_DEPTH_POOL"
+            Cull Off ZTest LEqual ZWrite On ColorMask R
+            BlendOp Min Blend One One
+            CGPROGRAM
+    // Conservative depth rejection for the cached flat faces. The RFloat
+    // minimum remains the published answer; depth only rejects fragments
+    // that cannot beat it. All fragments at a pixel use the same monotonic
+    // conversion, and equal depth values still pass the test.
+
+    float4 _WireCacheDepthParams; // projection m23, m22, inverse face size, inverse focal length
+    struct CacheInput
+    {
+        linear noperspective centroid float4 pos : SV_POSITION;
+        float3 world : TEXCOORD0;
+        float2 uv : TEXCOORD1;
+        float3 normal : TEXCOORD2;
+        float viewZ : TEXCOORD3;
+    };
+    struct CacheOutput { float4 color : SV_Target; float depth : SV_DepthLessEqual; };
+    v2f CacheSurface(CacheInput i)
+    {
+        v2f s;
+        s.pos=i.pos;s.world=i.world;s.uv=i.uv;s.normal=i.normal;s.viewZ=i.viewZ;
+        return s;
+    }
+    float CacheRejectDepth(float2 pixel,float d)
+    {
+        float2 lean=(pixel*_WireCacheDepthParams.z*2-1)*_WireCacheDepthParams.w;
+        float ray=sqrt(1+dot(lean,lean));
+        // A conservative rounding allowance only reduces rejection; it
+        // does not modify the distance written to the color target.
+        return saturate(_WireCacheDepthParams.x*(ray/d)-_WireCacheDepthParams.y-0.00002);
+    }
+    CacheOutput fragSurfaceDepth(CacheInput i)
+    {
+        CacheOutput o;
+        o.color=fragSurface(CacheSurface(i));
+        o.depth=CacheRejectDepth(i.pos.xy,o.color.x);
+        return o;
+    }
+    CacheOutput fragBackDepth(CacheInput i)
+    {
+        CacheOutput o;
+        o.color=fragBack(CacheSurface(i));
+        o.depth=CacheRejectDepth(i.pos.xy,o.color.x);
+        return o;
+    }
+
+
+            #pragma target 5.0
+            #pragma only_renderers d3d11
+            #pragma vertex vertPool
+            #pragma fragment fragSurfaceDepth
+            #include "WireBatch.cginc"
+
+            ByteAddressBuffer _WirePoolVB, _WirePoolIB;
+            StructuredBuffer<uint4> _WireClusters;
+            uint _WirePoolStride, _WirePoolPos, _WirePoolShort, _WirePoolFirstCluster;
+            uint _WirePoolUv, _WirePoolUvHalf; // where the texture coordinates sit, for holes
+
+            v2f vertPool(uint vertex : SV_VertexID, uint cluster : SV_InstanceID)
+            {
+                uint4 c = _WireClusters[_WirePoolFirstCluster + cluster];
+                v2f o = (v2f)0;
+                if (vertex >= c.y) return o; // past this cluster's triangles: all at one point, nothing drawn
+                uint n = c.x + vertex, index;
+                if (_WirePoolShort != 0)
+                {
+                    uint word = _WirePoolIB.Load((n * 2) & ~3u);
+                    index = (n & 1) != 0 ? word >> 16 : word & 0xffff;
+                }
+                else index = _WirePoolIB.Load(n * 4);
+                uint from = (index + c.z) * _WirePoolStride;
+                float3 at = asfloat(_WirePoolVB.Load3(from + _WirePoolPos));
+                float2 uv;
+                if (_WirePoolUvHalf != 0)
+                {
+                    uint half2 = _WirePoolVB.Load(from + _WirePoolUv);
+                    uv = float2(f16tof32(half2), f16tof32(half2 >> 16));
+                }
+                else uv = asfloat(_WirePoolVB.Load2(from + _WirePoolUv));
+                WirePieceInst p = _WireInst[c.w];
+                float3x3 model = transpose(float3x3(p.o2w[0].xyz, p.o2w[1].xyz, p.o2w[2].xyz));
+                precise float3 modelToLight = p.o2w[3].xyz - _WireLightCenter;
+                precise float3 world = mul(model, at) + modelToLight;
+                float3 face = mul((float3x3)UNITY_MATRIX_V, world);
+                o.pos = mul(UNITY_MATRIX_P, float4(face, 1));
+                o.world = world;
+                o.viewZ = abs(face.z);
+                o.uv = TRANSFORM_TEX(uv, _MainTex);
+                return o;
+            }
+            ENDCG
+        }
         // Moving shadows written straight into the native depth map, in place of the batch passes and the
         // copy after them (ShadowCache, TryDirectMovingBatch). The same casters and distances: the depth
         // test keeps the nearest, as min blending did, and nothing is written outside the face's rect.

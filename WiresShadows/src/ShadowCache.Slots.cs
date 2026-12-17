@@ -273,7 +273,7 @@ namespace WiresShadows
                     // before it started: cancel it. No geometry change has
                     // happened (any real change clears SizeOnly).
                     if (t.Dirty && t.SizeOnly && t.Face < 0 && !upgrade &&
-                        t.DoorFaces == 0 && !t.Interact)
+                        t.DirtyFaces == 0 && !t.Interact)
                     {
                         t.Dirty = false;
                         t.SizeOnly = false;
@@ -383,8 +383,8 @@ namespace WiresShadows
             }
 
             int farSlot = original.Slot;
-            bool refresh = original.Dirty || original.Face >= 0 || original.DoorFaces != 0 ||
-                           candidate.Dirty || candidate.DoorFaces != 0;
+            bool refresh = original.Dirty || original.Face >= 0 || original.DirtyFaces != 0 ||
+                           candidate.Dirty || candidate.DirtyFaces != 0;
             AbortStage(original);
             _slots[farSlot] = null;
             _dynActive[farSlot] = 0f;
@@ -407,7 +407,7 @@ namespace WiresShadows
             original.Face = -1;
             original.Staged = false;
             ClearDirtyFaces(original);
-            original.DoorPrepared = false;
+            original.ListsReady = false;
             original.Dirty = refresh;
             original.DirtyAt = Time.time;
             // Keep the previous fade strength; do not reveal an unshadowed frame.
@@ -583,7 +583,7 @@ namespace WiresShadows
                 a.cullingMode = AnimatorCullingMode.AlwaysAnimate;
             }
             ClearDirtyFaces(t);
-            t.DoorPrepared = false;
+            t.ListsReady = false;
             t.NearEligibleSince = -1f;
 
             t.Interact = false;
@@ -641,7 +641,7 @@ namespace WiresShadows
             t.Slot = -1;
             t.Face = -1;
             ClearDirtyFaces(t);
-            t.DoorPrepared = false;
+            t.ListsReady = false;
             t.Ready = false;
             t.Fade = 0f;
             t.Interact = false;

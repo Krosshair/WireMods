@@ -19,7 +19,7 @@ namespace WiresShadows
     {
         public const string Guid = "wire.valheim.shadows";
         public const string Name = "Wire's Shadows";
-        public const string Version = "0.9.1";
+        public const string Version = "0.9.2";
 
         private const string BundleResource = "wiresshadows.bundle"; // the shaders, built into the DLL
 
@@ -37,17 +37,12 @@ namespace WiresShadows
 
         internal const float Distance = 60f;
         internal static ConfigEntry<bool> Benchmark;
-        internal static ConfigEntry<bool> SunCascadeSelection;
         // Kajetan's testing tools, only with BepInExconfigwire.valheim.shadows.dev present: the switches
         // below. Without it they keep their
         // defaults in memory and nothing of them is written to the config.
         internal static bool Dev;
 
-        internal static ConfigEntry<bool> TiledLights, CacheDepthRejection;
-        internal static ConfigEntry<bool> LitParticles;
         internal static ConfigEntry<bool> ModAO;
-        internal static ConfigEntry<bool> OcclusionCulling;
-        internal static ConfigEntry<bool> BatchPieces, BatchRocks, BatchTrees;
         internal static ConfigEntry<bool> BurleyDiffuse;
         internal static ConfigEntry<bool> SmoothShading;
         internal static ConfigEntry<int> InverseSquare;
@@ -169,35 +164,14 @@ namespace WiresShadows
             ApplyFalloff();
             FalloffOn.SettingChanged += (_, __) => ApplyFalloff();
             InverseSquare.SettingChanged += (_, __) => ApplyFalloff();
-            LitParticles = DevSetting(Speed, "Weather lit in one pass", true,
-                "Rain, snow, mist and wind dust lit by every nearby point light in one draw, instead of Valheim drawing them again for each light (one more draw call per light per weather effect). Same look. Off: Valheim's way.");
-            LitParticles.SettingChanged += (_, __) => ShadowCache.LitSettingChanged();
             FlickerCulling = Setting(Speed, "Flicker culling", true,
                 "Lights far away or fully off screen stop flickering, where nobody sees it. Lights that fade out still do.");
             FlickerDistance = Setting(Speed, "Flicker distance", 15f,
                 new ConfigDescription("How far away (metres) a light still flickers. It also has to light something on screen.",
                     new AcceptableValueRange<float>(0f, 250f)));
-            CacheDepthRejection = DevSetting(Speed, "Cached depth rejection", true, "D3D11: use conservative hardware depth rejection for cached flat casters. Original distance minimum, bias and resolution retained. Off: original min-blend path.");
-            TiledLights = DevSetting(Speed, "Lights in one pass", true,
-                "Every point light in one pass instead of one pass each. Off: Valheim's way, one at a time.");
-            OcclusionCulling = DevSetting(Speed, "Occlusion culling", true,
-                "Batched pieces and rocks fully hidden behind others (the rooms upstairs from the basement, the inside of a house from outside) aren't drawn; their shadows stay. Works with Batch pieces and Batch rocks. Off: Valheim's way.");
-            OcclusionCulling.SettingChanged += (_, __) => { if (!OcclusionCulling.Value) Occlusion.Disable(); };
-            BatchPieces = DevSetting(Speed, "Batch pieces", true,
-                "Build pieces sharing a material are drawn together, every model in one go, and the graphics card picks which ones need drawing, so the processor does far less. Same look, each piece keeps its own colour variation. Off: Valheim's way.");
-            BatchRocks = DevSetting(Speed, "Batch rocks", true,
-                "Rocks and other still world objects of rock material are drawn together like pieces. Off: Valheim's way.");
-            // any of them changed: every batch is dropped and built again with the new choice (next frame)
-            System.EventHandler rebatch = (_, __) => Instancing.Disable();
-            BatchPieces.SettingChanged += rebatch;
-            BatchRocks.SettingChanged += rebatch;
-            BatchTrees = DevSetting(Speed, "Batch trees", true, "Batch compatible vegetation. Off restores original vegetation renderers for diagnosis.");
-            BatchTrees.SettingChanged += rebatch;
 
             Benchmark = Setting(Testing, "Benchmark", false,
                 "Measures your frame rate with the mod on and with it off where you stand, with the 1% low (under a minute at 40 fps or more). Stand still and keep the same view meanwhile. Resets itself.");
-            SunCascadeSelection = DevSetting(Speed, "Sun cascade selection", true, "D3D11 per-cascade indirect selection: each sun cascade draws only the casters that can shadow the view. Keeps original range, resolution, LODs, fades and shader cascade guard. Benchmark each part tests the opposite setting.");
-            SunCascadeSelection.SettingChanged += (_, __) => Instancing.SunSettingChanged();
             Benchmark.SettingChanged += (_, __) => { if (Benchmark.Value && GetComponent<Bench>() == null) gameObject.AddComponent<Bench>(); };
             AssetBundle bundle = null;
             using (Stream stream = typeof(Plugin).Assembly.GetManifestResourceStream(BundleResource))

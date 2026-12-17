@@ -1,3 +1,14 @@
+## 0.9.2
+
+* Changed: placing, breaking, opening and look changes redraw every shadow face in view in the same frame, instead of one face a frame.
+* Changed: terrain edits redraw the edited patch the frame the new ground mesh is built, instead of half a second after the last edit. Edits by other players too.
+* Changed: chopping and mining use the same change path as building pieces and update at once, instead of half a second later.
+* Fixed: a point light that had just turned on, like a smelter's, got its shadows about a second late.
+* Fixed: a fire, food or building piece changing its look could keep its old shadow.
+* Changed: point light shadow edges are soft like Valheim's, at the mod's full shadow resolution.
+* Fixed: chunks flying off broken pieces could flicker.
+* Fixed: after a wall was broken or a door opened, a creature behind it could briefly cast no shadow.
+
 ## 0.9.1
 
 * Fixed: contact shadows not showing since 0.8.0.

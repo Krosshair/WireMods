@@ -24,6 +24,7 @@ namespace WiresShadows
 
         private static int s_cachedSurfacePass=0,s_cachedBackPass=1;
         internal static int CachedFlatPass { get; private set; }=2;
+        internal static int CachedPoolPass { get; private set; }=-1;
         private int _cacheDepthSurface=-2,_cacheDepthBack=-1,_cacheDepthFlat=-1;
         private static readonly int CacheDepthParamsId=Shader.PropertyToID("_WireCacheDepthParams");
         private bool _cacheDepthNoted;
@@ -35,7 +36,7 @@ namespace WiresShadows
         private void BeginCacheDepth(CommandBuffer cb,int tier,Matrix4x4 projection,float range)
         {
             ResetCacheDepthPasses();
-            if(Plugin.CacheDepthRejection==null || !Plugin.CacheDepthRejection.Value ||
+            if(
                 SystemInfo.graphicsDeviceType!=GraphicsDeviceType.Direct3D11 ||
                 !SystemInfo.usesReversedZBuffer || SystemInfo.graphicsShaderLevel<50 ||
                 !(range<30000f) || _tierRipple[tier]==null || !_tierRipple[tier].IsCreated())return;
@@ -45,6 +46,7 @@ namespace WiresShadows
                 _cacheDepthSurface=_casterMaterial.FindPass("WIRE_CACHE_DEPTH_SURFACE");
                 _cacheDepthBack=_casterMaterial.FindPass("WIRE_CACHE_DEPTH_BACK");
                 _cacheDepthFlat=_casterMaterial.FindPass("WIRE_CACHE_DEPTH_FLAT");
+                CachedPoolPass=_casterMaterial.FindPass("WIRE_CACHE_DEPTH_POOL");
             }
             if(_cacheDepthSurface<0 || _cacheDepthBack<0 || _cacheDepthFlat<0)return;
             float focal=Mathf.Abs(projection.m00);
@@ -111,6 +113,10 @@ namespace WiresShadows
             s_movingClears.Clear();
             System.Array.Clear(s_directJobs, 0, s_directJobs.Length);
             ResetRippleRanges();
+            foreach (var kv in AddCasters)
+                if (kv.Value.Draw != null && kv.Value.Draw != kv.Key) Object.Destroy(kv.Value.Draw);
+            AddCasters.Clear();
+            s_additions.Clear();
             foreach (var kv in SharedClipMaterials)
                 if (kv.Value != null) Object.Destroy(kv.Value);
             ClipMaterials.Clear(); SharedClipMaterials.Clear();
@@ -159,6 +165,7 @@ namespace WiresShadows
                         // from both sides, as every caster here is
                         Material draw = orig;
                         if (orig.HasProperty(CullId)) { draw = new Material(orig) { hideFlags = HideFlags.HideAndDontSave }; draw.SetFloat(CullId, 0f); }
+                        if (orig.HasProperty(RippleDistanceId)) s_rippleReach = Mathf.Max(s_rippleReach, orig.GetFloat(RippleDistanceId));
                         way = (draw, found);
                     }
                 }
@@ -217,6 +224,23 @@ namespace WiresShadows
         // The material DrawDirect draws a part of this material with (pass 1; the batches' pass 3).
         internal static Material FlatCaster(Material orig) => ClipMaterial(orig, flatBatch: true);
 
+        // The redrawn patch as four planes through the light, for the card to drop each batched copy
+        // that's outside it (WirePieceCull). Null: the whole face.
+        private static readonly Vector4[] s_patchSides = new Vector4[4];
+        private static Vector4[] PatchSides()
+        {
+            if (!s_only.HasValue) return null;
+            Rect r = s_only.Value;
+            float x0 = r.xMin / s_onlySize * 2f - 1f, x1 = r.xMax / s_onlySize * 2f - 1f;
+            float y0 = r.yMin / s_onlySize * 2f - 1f, y1 = r.yMax / s_onlySize * 2f - 1f;
+            Vector4 x = s_onlyVp.GetRow(0), y = s_onlyVp.GetRow(1), w = s_onlyVp.GetRow(3);
+            s_patchSides[0] = x - w * x0;
+            s_patchSides[1] = w * x1 - x;
+            s_patchSides[2] = y - w * y0;
+            s_patchSides[3] = w * y1 - y;
+            return s_patchSides;
+        }
+
         // One cull for both kinds, then the flat ones into the face, as DrawDirect's.
         private static void DrawFlatBatches(CommandBuffer cb, Tracked t, float range)
         {
@@ -224,7 +248,7 @@ namespace WiresShadows
             s_faceBatches.AddRange(s_faceFlat);
             s_faceBatches.AddRange(s_faceRippled);
             s_flatCount = s_faceFlat.Count;
-            s_faceCulled = Instancing.FaceCull(cb, s_faceBatches, t.Center, range, t.Face, OwnKey(t));
+            s_faceCulled = Instancing.FaceCull(cb, s_faceBatches, t.Center, range, t.Face, OwnKey(t), PatchSides(), s_rippleReach);
             if (s_faceCulled && s_flatCount > 0) Instancing.FaceDraw(cb, s_faceBatches, 0, s_flatCount, true);
         }
 
@@ -544,17 +568,18 @@ namespace WiresShadows
         private static float s_nearRange;
         private static ulong s_nearRevision;
 
+        private static float s_rippleReach; // the furthest any material's wave moves a surface
         private static void GatherFaceBatches(Tracked t, float range, int bit)
         {
             ulong revision = Instancing.FaceMembershipRevision;
-            if (!_renderingNow || !s_nearReusable || revision != s_nearRevision ||
+            if (!(_renderingNow || s_keepWalk) || !s_nearReusable || revision != s_nearRevision ||
                 !s_nearCenter.Equals(t.Center) || !s_nearRange.Equals(range))
             {
                 s_nearIds.Clear(); s_nearFlats.Clear(); s_nearBoxes.Clear(); s_nearMasks.Clear();
                 // The scheduler normally drains a selected light's pending
                 // faces in priority order. Reuse its neighborhood until the
                 // final face; revision and live face-only checks still apply.
-                bool moreFaces = (t.DoorFaces & (t.DoorFaces - 1)) != 0;
+                bool moreFaces = (t.DirtyFaces & (t.DirtyFaces - 1)) != 0;
                 Instancing.NearBatches(t.Center, range, s_nearIds, s_nearFlats, s_nearBoxes, t.RenderCube >= 0 || moreFaces);
                 for (int k = 0; k < s_nearIds.Count; k++)
                 {
@@ -562,50 +587,133 @@ namespace WiresShadows
                     s_nearMasks.Add(FacesFor(nb.center - t.Center, nb.extents.magnitude));
                 }
                 s_nearRevision = Instancing.FaceMembershipRevision;
-                s_nearReusable = _renderingNow && revision == s_nearRevision;
+                s_nearReusable = (_renderingNow || s_keepWalk) && revision == s_nearRevision;
                 s_nearCenter = t.Center;
                 s_nearRange = range;
             }
             for (int k = 0; k < s_nearIds.Count; k++)
-                if ((s_nearMasks[k] & bit) != 0) TakeBatch(s_nearIds[k], s_nearFlats[k]);
+                {
+                    if ((s_nearMasks[k] & bit) == 0) continue;
+                    // a redraw of one patch: a group with nothing near it isn't sent at all. Room left for the
+                    // wavy surfaces, which stand out from a piece's own box.
+                    if (s_only.HasValue)
+                    {
+                        Bounds box = s_nearBoxes[k];
+                        box.Expand(2f * s_rippleReach);
+                        if (OutsideRedraw(box)) continue;
+                    }
+                    TakeBatch(s_nearIds[k], s_nearFlats[k]);
+                }
         }
+        // A rectangle's redraw leaves out what can't reach it: the card would clip it away anyway,
+        // after the processor had sent it. Same picture, far fewer draws.
+        private static Rect? s_only;
+        private static Matrix4x4 s_onlyVp;
+        private static int s_onlySize;
+        private static bool OutsideRedraw(Bounds b)
+        {
+            if (!s_only.HasValue) return false;
+            RectInt r = MirrorFaceRegion(ScreenRect(s_onlyVp, s_onlyVp.GetColumn(0), s_onlyVp.GetColumn(1),
+                s_onlyVp.GetColumn(2), b, s_onlySize), s_onlySize);
+            return r.width <= 0 || r.height <= 0 || !s_only.Value.Overlaps(new Rect(r.x, r.y, r.width, r.height));
+        }
+
+        // One light's own lists, gone through once: the batches they name, and each loose part with the
+        // faces it can show on. A change redraws several faces of a light at once (RedrawNow), and
+        // going through hundreds of objects again for each of them was a large part of the hitch.
+        private struct Walked
+        {
+            public Renderer R;
+            public Mesh Mesh;
+            public Material Draw, Ripple; // one or the other
+            public Bounds Box;
+            public int Sub, Pass, Faces;
+        }
+        private sealed class Walk
+        {
+            public readonly List<Walked> Parts = new List<Walked>();
+            public readonly List<(int Id, bool Flat)> Batches = new List<(int, bool)>();
+            private readonly HashSet<int> _named = new HashSet<int>();
+            private Tracked _of;
+            private ulong _revision;
+
+            public bool Kept(Tracked t) => s_keepWalk && _of == t && _revision == Instancing.FaceMembershipRevision;
+            public void Start() { Forget(); _revision = Instancing.FaceMembershipRevision; }
+            public void Done(Tracked t) => _of = t;
+            public void Name(int batch, bool flat) { if (_named.Add(batch)) Batches.Add((batch, flat)); }
+            public void Forget() { Parts.Clear(); Batches.Clear(); _named.Clear(); _of = null; }
+
+            public void Emit(CommandBuffer cb, int bit)
+            {
+                foreach (var b in Batches) TakeBatch(b.Id, b.Flat);
+                Renderer last = null;
+                bool outside = false;
+                foreach (Walked p in Parts)
+                {
+                    if ((p.Faces & bit) == 0) continue;
+                    if (p.Ripple != null)
+                    {
+                        // surfaces that move keep their own margin
+                        s_rippled.Add(new Rippled { Renderer = p.R, Material = p.Ripple, Sub = p.Sub, Pass = p.Pass });
+                        continue;
+                    }
+                    if (p.R != last) { last = p.R; outside = OutsideRedraw(p.Box); }
+                    if (!outside) QueueShadowDraw(cb, p.R, p.Mesh, p.Draw, p.Sub, s_cachedSurfacePass);
+                }
+            }
+        }
+        private static bool s_keepWalk; // several faces of each light, drawn right after one another
+        private static readonly Walk s_directWalk = new Walk(), s_explicitWalk = new Walk();
+
         private static void DrawDirect(CommandBuffer cb, Tracked t, float range)
         {
-            s_effectSkip.Clear();
-            foreach (Renderer r in Effects) if (r != null) s_effectSkip.Add(r);
             int bit = 1 << t.Face;
-            float range2 = range * range;
             // batched pieces by the light's reach, not one by one from its lists (AddUntagged leaves them out)
             if (Instancing.FacesByReach)
             {
                 GatherFaceBatches(t, range, bit);
             }
-            Renderer lastDirect = null;
-            bool directVisible = false;
-            Mesh directMesh = null;
+            if (!s_directWalk.Kept(t)) WalkDirect(t, range, s_keepWalk ? t.DirtyFaces | bit : bit);
+            s_directWalk.Emit(cb, bit);
+        }
+
+        private static void WalkDirect(Tracked t, float range, int wanted)
+        {
+            s_directWalk.Start();
+            s_effectSkip.Clear();
+            foreach (Renderer r in Effects) if (r != null) s_effectSkip.Add(r);
+            float range2 = range * range;
+            Renderer last = null;
+            bool visible = false;
+            Bounds box = default;
+            int faces = 0;
+            Mesh mesh = null;
             for (int i = 0; i < t.Direct.Count; i++)
             {
                 Renderer r = t.Direct[i];
                 int batch = Instancing.FaceBatch(r, t.DirectSub[i], out bool flat);
-                if (batch >= 0) { TakeBatch(batch, flat); continue; }
-                if (r != lastDirect)
+                if (batch >= 0) { s_directWalk.Name(batch, flat); continue; }
+                if (r != last)
                 {
-                    lastDirect = r;
-                    directVisible = r != null && r.enabled && (!r.forceRenderingOff || Instancing.Owns(r) && !FarLandsLink.Hides(r)) &&
+                    last = r;
+                    visible = r != null && r.enabled && (!r.forceRenderingOff || Instancing.Owns(r) && !FarLandsLink.Hides(r)) &&
                         r.gameObject.activeInHierarchy && !s_effectSkip.Contains(r);
-                    if (directVisible)
+                    if (visible)
                     {
-                        Bounds b = r.bounds;
-                        directVisible = b.SqrDistance(t.Center) <= range2 && (FacesFor(b.center - t.Center, b.extents.magnitude) & bit) != 0;
-                        if (directVisible) { r.GetSharedMaterials(s_directSnapshot); directMesh = r.HasPropertyBlock() ? null : ShadowMesh(r); }
+                        box = r.bounds;
+                        faces = box.SqrDistance(t.Center) <= range2 ? FacesFor(box.center - t.Center, box.extents.magnitude) : 0;
+                        visible = (faces & wanted) != 0;
+                        if (visible) { r.GetSharedMaterials(s_directSnapshot); mesh = r.HasPropertyBlock() ? null : ShadowMesh(r); }
                     }
                 }
-                if (!directVisible) continue;
+                if (!visible) continue;
                 int sub = t.DirectSub[i];
-                if (sub >= s_directSnapshot.Count || s_directSnapshot[sub] == null || TakeRippled(r, s_directSnapshot[sub], sub)) continue;
-                QueueShadowDraw(cb, r, directMesh, ClipMaterial(s_directSnapshot[sub], flatBatch: directMesh != null), sub, s_cachedSurfacePass);
+                if (sub >= s_directSnapshot.Count || s_directSnapshot[sub] == null) continue;
+                Material ripple = RippleWay(s_directSnapshot[sub], out int pass);
+                s_directWalk.Parts.Add(new Walked { R = r, Sub = sub, Faces = faces, Box = box, Ripple = ripple, Pass = pass, Mesh = mesh,
+                    Draw = ripple == null ? ClipMaterial(s_directSnapshot[sub], flatBatch: mesh != null) : null });
             }
-
+            s_directWalk.Done(t);
         }
 
         // The rest of a face: renderers without a RenderType tag and sheets (pass 0),
@@ -646,33 +754,43 @@ namespace WiresShadows
             }
             for (int i = 0; i < t.ProxyMeshes.Count; i++)
                 cb.DrawMesh(t.ProxyMeshes[i], t.ProxyMatrices[i], _casterMaterial, 0, s_cachedBackPass, i < t.NearProxies ? _proxyProps : _structProps);
-            Renderer lastExplicit = null;
-            bool explicitVisible = false, explicitItem = false;
-            Mesh explicitMesh = null;
+            if (!s_explicitWalk.Kept(t)) WalkExplicit(t);
+            s_explicitWalk.Emit(cb, 1 << t.Face);
+        }
+
+        private void WalkExplicit(Tracked t)
+        {
+            s_explicitWalk.Start();
+            Renderer last = null;
+            bool visible = false, item = false;
+            Bounds box = default;
+            Mesh mesh = null;
             for (int i = 0; i < t.Explicit.Count; i++)
             {
                 Renderer r = t.Explicit[i];
                 int batch = Instancing.FaceBatch(r, t.ExplicitSub[i], out bool flat);
-                if (batch >= 0) { TakeBatch(batch, flat); continue; }
-                if (r != lastExplicit)
+                if (batch >= 0) { s_explicitWalk.Name(batch, flat); continue; }
+                if (r != last)
                 {
-                    lastExplicit = r;
-                    explicitVisible = r != null && r.enabled && r.gameObject.activeInHierarchy;
-                    if (explicitVisible)
+                    last = r;
+                    visible = r != null && r.enabled && r.gameObject.activeInHierarchy;
+                    if (visible)
                     {
                         r.GetSharedMaterials(s_explicitSnapshot);
-                        explicitMesh = r.HasPropertyBlock() ? null : ShadowMesh(r);
-                        explicitItem = StandVisuals.Contains(r) || DropVisuals.Contains(r);
+                        mesh = r.HasPropertyBlock() ? null : ShadowMesh(r);
+                        item = StandVisuals.Contains(r) || DropVisuals.Contains(r);
+                        box = r.bounds;
                     }
                 }
-                if (!explicitVisible) continue;
+                if (!visible) continue;
                 int sub = t.ExplicitSub[i];
                 Material orig = sub < s_explicitSnapshot.Count ? s_explicitSnapshot[sub] : null;
-                bool item = explicitItem;
-                if (!item && orig != null && TakeRippled(r, orig, sub)) continue;
-                Material m = orig != null ? ClipMaterial(orig, item, flatBatch: explicitMesh != null) : _casterMaterial;
-                QueueShadowDraw(cb, r, explicitMesh, m, sub, s_cachedSurfacePass);
+                int pass = -1;
+                Material ripple = !item && orig != null ? RippleWay(orig, out pass) : null;
+                s_explicitWalk.Parts.Add(new Walked { R = r, Sub = sub, Faces = 63, Box = box, Ripple = ripple, Pass = pass, Mesh = mesh,
+                    Draw = ripple != null ? null : orig != null ? ClipMaterial(orig, item, flatBatch: mesh != null) : _casterMaterial });
             }
+            s_explicitWalk.Done(t);
         }
 
         // The face from the one render into the light's cube (combine pass 1).

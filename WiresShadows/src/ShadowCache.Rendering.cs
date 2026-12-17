@@ -66,7 +66,7 @@ namespace WiresShadows
                 // to (the immediate redraw for a change runs in LateUpdate, after this)
                 bool bulk = BulkCaptureAllowed();
                 if (bulk) s_sharedGeometry = true;
-                if (!bulk && (FaceDrawnThisFrame || s_strongestThisFrame || PlacedThisFrame)) { burst = 0; yield return null; continue; }
+                if (!bulk && (FaceDrawnThisFrame || s_redrawNow || PlacedThisFrame || s_swapFrame == Time.frameCount)) { burst = 0; yield return null; continue; }
                 Tracked job = null;
                 // Right after a world load or teleport: lights without a map yet that
                 // are in view go first (checked live, the 1 s priorities may be stale),
@@ -86,7 +86,7 @@ namespace WiresShadows
                 {
                     if (candidate == null || candidate.Light == null || !candidate.Interact) continue;
                     // done: its map on screen has the change (a resize may still be due, as any other)
-                    if (!candidate.Ready || candidate.DoorFaces == 0)
+                    if (!candidate.Ready || candidate.DirtyFaces == 0)
                     {
                         candidate.Interact = false;
                         continue;
@@ -108,8 +108,8 @@ namespace WiresShadows
                     // broken told 38-88 lights in a big base (measured, Timing), most of them nowhere in view:
                     // a shadow that can't be seen changes nothing on screen yet. The ranking (each second
                     // and on turning) starts the renders again, so it's drawn once it's in view.
-                    if (t.DoorFaces != 0 && t.Ready && !t.Dirty && viewCam != null && !InView(t)) continue;
-                    if (!((t.DoorFaces != 0 && t.Ready && !t.Dirty) ||
+                    if (t.DirtyFaces != 0 && t.Ready && !t.Dirty && viewCam != null && !InView(t)) continue;
+                    if (!((t.DirtyFaces != 0 && t.Ready && !t.Dirty) ||
                           (t.Dirty && (Time.time >= t.DirtyAt || Loading()) && Time.time >= t.WaitUntil)))
                         continue;
                     // A missing visible map is more urgent than improving an already
@@ -129,34 +129,31 @@ namespace WiresShadows
                     yield return null;
                     continue;
                 }
-                // Interactions: their faces first. The first runs inside the change itself
-                // (StartCoroutine runs to its first yield at once).
+                // Anything you did that RedrawNow couldn't draw then: first in line.
                 if (job.Interact)
                 {
                     // the faces it covers, on the map you see, even if a resize is due
-                    if (PatchVisible(this, job)) RenderDoorFace(job);
-                    if (!job.Ready || job.DoorFaces == 0) job.Interact = false;
-                    // The light that matters (brightest where it happened) was redrawn the moment it
-                    // happened (FinishStrongest). These others show it more faintly: a face every
-                    // third frame, not every frame, so placing or breaking doesn't slow the next frames.
-                    burst = 0;
-                    for (int w = 0, wait = ReferenceEquals(job, s_strongest) ? 1 : LesserEvery; w < wait; w++) yield return null;
-                    continue;
-                }
-                // Anything else round a light that only some faces need (a far change, the world
-                // streaming in): one face a frame.
-                if (job.DoorFaces != 0 && job.Ready && !job.Dirty && job.Face < 0)
-                {
-                    RenderDoorFace(job);
+                    if (PatchVisible(this, job)) RedrawFace(job);
+                    if (!job.Ready || job.DirtyFaces == 0) job.Interact = false;
                     burst = 0;
                     yield return null;
                     continue;
                 }
-                // A new map close to the camera: whole this frame (nothing to
-                // show until it exists). Re-renders go face by face into the
-                // spare cube and swap in when done; far new maps face by face.
+                // Anything else round a light that only some faces need (a far change, the world
+                // streaming in): one face a frame.
+                if (job.DirtyFaces != 0 && job.Ready && !job.Dirty && job.Face < 0)
+                {
+                    RedrawFace(job);
+                    burst = 0;
+                    yield return null;
+                    continue;
+                }
+                // A new map close to the camera, for a light just lit or behind
+                // a loading screen: whole this frame (nothing to show until it
+                // exists). Re-renders go face by face into the spare cube and
+                // swap in when done; other new maps face by face.
                 Camera cam = Utils.GetMainCamera();
-                if (BulkCaptureAllowed() && job.Face < 0 && !job.Ready && cam != null &&
+                if ((job.Instant || BulkCaptureAllowed()) && job.Face < 0 && !job.Ready && cam != null &&
                     Vector3.Distance(job.Light.transform.position, cam.transform.position) < Range(job) + UrgentMargin)
                 {
                     RenderNow(job);
@@ -183,9 +180,9 @@ namespace WiresShadows
             _rendering = false;
         }
 
-        // Reuse the same caster collection for all faces in this door event.
+        // Reuse the same caster collection for all faces waiting on it.
         // The normal static renderer still owns its six-face map refreshes.
-        private void RenderDoorFace(Tracked t, int preferred = 0)
+        private void RedrawFace(Tracked t, int preferred = 0)
         {
             if (!_active) return;
             // All six faces must share the same projection origin.
@@ -193,14 +190,16 @@ namespace WiresShadows
             if (!RestingPosition(t.Light).Equals(t.CacheCenter))
             {
                 ClearDirtyFaces(t);
-                t.DoorPrepared = false;
+                t.ListsReady = false;
                 t.SizeOnly = false;
                 t.Dirty = true;
                 t.DirtyAt = Time.time;
                 return;
             }
             t.Center = t.CacheCenter;
-            if (!t.DoorPrepared)
+            Trace.Begin(2);
+            Trace.Note("  light #" + t.Light.GetInstanceID() + " prepare: listsReady=" + t.ListsReady + " added=" + t.AddedRoots.Count + " proxiesStale=" + t.ProxiesStale);
+            if (!t.ListsReady)
             {
                 t.RootPos = t.Light.transform.root.position;
                 t.RootRot = t.Light.transform.root.rotation;
@@ -220,15 +219,17 @@ namespace WiresShadows
                     FindProxies(t);
                 }
             }
+            Trace.End(2, "    casters ready");
             int face = 0;
-            int candidates = preferred & t.DoorFaces;
-            if (candidates == 0) candidates = t.DoorFaces;
+            int candidates = preferred & t.DirtyFaces;
+            if (candidates == 0) candidates = t.DirtyFaces;
             if (candidates == 0) return;
             while ((candidates & (1 << face)) == 0) face++;
             t.Face = face;
             bool success = DrawFace(t);
             t.Face = -1;
-            if (success) { t.DoorFaces &= ~(1 << face); t.BoundedFaces &= ~(1 << face); }
+            // the map changed: its coarse copy (Reach) is asked for again
+            if (success) { t.DirtyFaces &= ~(1 << face); t.BoundedFaces &= ~(1 << face); t.MapStamp++; }
         }
 
         // A map needed this frame (the loading screen, arriving): searched at once, not a frame ahead.
@@ -259,8 +260,6 @@ namespace WiresShadows
         // each fading in as it finishes (FinishMap). It was three a frame,
         // a couple of seconds of lag on getting home.
         private const int FillFacesPerFrame = 1;
-        // Frames between faces for the lights less important to a change (picked: a third of the cost per frame).
-        private const int LesserEvery = 3;
         private static readonly Plane[] FillFrustum = new Plane[6];
 
         private static bool InView(Tracked t) =>
@@ -407,15 +406,15 @@ namespace WiresShadows
             if (t.Face < 0)
             {
                 // A redraw only to change the map's size (Tiers), with its lists still good (nothing
-                // built near it since, DoorPrepared) and the light where it was: what casts is the same,
+                // built near it since, ListsReady) and the light where it was: what casts is the same,
                 // so its casters aren't searched again (5-6 ms a search, measured, Timing).
-                bool sameCasters = t.SizeOnly && t.DoorPrepared && t.AddedRoots.Count == 0 && !t.ProxiesStale &&
+                bool sameCasters = t.SizeOnly && t.ListsReady && t.AddedRoots.Count == 0 && !t.ProxiesStale &&
                     (RestingPosition(t.Light) - t.Center).sqrMagnitude < 1e-6f &&
                     t.Light.transform.root.position == t.RootPos && t.Light.transform.root.rotation == t.RootRot;
                 // Preserve SizeOnly across ReadyToRender/SearchReady/AllocCube
                 // retries: otherwise a deferred resize gets downgraded to a
                 // full collider search, even though the caster lists are valid.
-                // A full refresh supersedes any partial door-face updates.
+                // A full refresh supersedes any faces waiting for a redraw.
                 ClearDirtyFaces(t);
                 // (its lists stay marked current while the new ones are gathered over frames: a change
                 // meanwhile patches the map on screen with them, instead of gathering everything at once)
@@ -452,7 +451,7 @@ namespace WiresShadows
                 t.RootPos = t.Light.transform.root.position;
                 t.RootRot = t.Light.transform.root.rotation;
                 if (gathered) CommitPrepared(t);
-                else if (!sameCasters) { t.DoorPrepared = false; FindCasters(t); }
+                else if (!sameCasters) { t.ListsReady = false; FindCasters(t); }
                 else { CancelPrep(t); CancelSearch(t); }
             }
             if (!DrawFace(t)) return;
@@ -483,14 +482,15 @@ namespace WiresShadows
             if (_tiered && t.RenderCube < 0 && (t.Slot < 0 || _mapTier[t.Slot] < 0f)) return false;
             Shader.SetGlobalFloat(NearCutId, NearPlane(t));
             Shader.SetGlobalVector(CenterId, t.Center);
-            // The scratch face of this map's size (the render's, or the one on screen for a door's
-            // single face) (OnePass).
+            // The scratch face of this map's size (the render's, or the one on screen when one face
+            // is redrawn) (OnePass).
             bool rendering = t.RenderCube >= 0;
             int tierNow = rendering ? t.RenderTier : (int)_mapTier[t.Slot];
             try
             {
                 // No camera: the light's own casters (FindCasters) drawn straight into the face. A camera
                 // render culled the whole scene and set up a camera for every face, six times a map.
+                Trace.Begin(3);
                 if (_faceCb == null) _faceCb = new CommandBuffer { name = "Wire's Shadows cached face" };
                 Instancing.BeginFaceTileSubmission();
                 _faceCb.Clear();
@@ -500,18 +500,37 @@ namespace WiresShadows
                 ClearDistanceFace(_faceCb, CacheScratch(tierNow), region);
                 BeginCacheDepth(_faceCb,tierNow,proj,range);
                 _faceCb.SetViewProjectionMatrices(FaceViewBasis[t.Face], proj);
+                s_only = region;
+                if (region.HasValue)
+                {
+                    s_onlySize = TierRes(tierNow);
+                    s_onlyVp = Matrix4x4.Scale(new Vector3(-1f, -1f, 1f)) * Matrix4x4.Perspective(90f, 1f, .05f, range) *
+                        FaceViewBasis[t.Face] * Matrix4x4.Translate(-t.Center);
+                }
                 if (region.HasValue) _faceCb.EnableScissorRect(region.Value);
                 s_rippled.Clear(); ClearFaceBatches();
+                Trace.Begin(4);
                 DrawDirect(_faceCb, t, range);
+                Trace.End(4, "    loose objects + gathering batches");
+                Trace.Begin(4);
                 DrawUntaggedOnePass(_faceCb, t);
                 FlushShadowDraws(_faceCb);
+                Trace.End(4, "    other casters");
+                Trace.Begin(4);
                 DrawFlatBatches(_faceCb, t, range);
+                Trace.End(4, "    batched pieces");
+                Trace.Note("    counts: direct=" + t.Direct.Count + " explicit=" + t.Explicit.Count + " sheets=" + t.Sheets.Count + " proxies=" + t.ProxyMeshes.Count + " rippled=" + s_rippled.Count);
+                s_only = null;
                 ResetCacheDepthPasses();
                 if (region.HasValue) _faceCb.DisableScissorRect();
+                Trace.Begin(4);
                 int publishPass=DrawRippled(_faceCb,t,tierNow,range,region);
+                Trace.End(4, "    rippled surfaces");
                 TierFaceOnePass(_faceCb,t,t.Face,rendering,region,publishPass);
-                GpuBench.End(_faceCb,GpuBench.Scope.CachedFace);
+                Trace.Begin(4);
                 Graphics.ExecuteCommandBuffer(_faceCb);
+                Trace.End(4, "    send to card");
+                Trace.End(3, "  FACE " + t.Face + " of light #" + t.Light.GetInstanceID() + " size " + TierRes(tierNow) + " rect " + (region.HasValue ? (int)region.Value.width + "x" + (int)region.Value.height : "whole"));
                 Instancing.CommitFaceTileSubmission();
 
                 return true;
@@ -538,7 +557,7 @@ namespace WiresShadows
                 if (!t.Ready)
                 {
                     bool hidden = !t.Light.enabled;
-                    t.Fade = hidden || ScreenOpaque() ? 1f : 0f;
+                    t.Fade = hidden || ScreenOpaque() ? 1f : t.Instant ? LitFade(t) : 0f;
                 }
                 t.Instant = false;
 
@@ -744,7 +763,7 @@ namespace WiresShadows
                 SwapList(ref t.ProxyMatrices, ref into.ProxyMatrices);
                 t.NearProxies = into.NearProxies;
             }
-            t.DoorPrepared = true;
+            t.ListsReady = true;
             // what was placed or changed meanwhile is in these lists (PatchPrep)
             t.AddedRoots.Clear();
             t.ProxiesStale = false;

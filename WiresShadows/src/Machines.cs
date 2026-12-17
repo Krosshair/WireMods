@@ -344,8 +344,7 @@ namespace WiresShadows
         {
             if (__instance.m_open != null && __instance.m_open.activeSelf != __state)
             {
-                Instancing.Changed(__instance);
-                ShadowCache.PieceChanged(__instance.transform.position, 0f, __instance);
+                Instancing.LidChanged(__instance);
             }
         }
     }

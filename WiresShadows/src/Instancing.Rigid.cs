@@ -30,12 +30,12 @@ namespace WiresShadows
             internal LightProbeUsage Probes;
             internal ReflectionProbeUsage Reflections;
             internal MotionVectorGenerationMode Motion;
-            internal bool Receive, Mirrored, FragmentZero;
+            internal bool Receive, Mirrored;
 
             public bool Equals(RigidKey o) => ReferenceEquals(Mesh,o.Mesh) && ReferenceEquals(Mat,o.Mat) &&
                 Sub==o.Sub && Layer==o.Layer && Priority==o.Priority && CellX==o.CellX && CellY==o.CellY && CellZ==o.CellZ &&
                 RenderingLayer==o.RenderingLayer && Cast==o.Cast && Probes==o.Probes && Reflections==o.Reflections &&
-                Motion==o.Motion && Receive==o.Receive && Mirrored==o.Mirrored && FragmentZero==o.FragmentZero;
+                Motion==o.Motion && Receive==o.Receive && Mirrored==o.Mirrored;
             public override bool Equals(object o) => o is RigidKey k && Equals(k);
             public override int GetHashCode()
             {
@@ -44,7 +44,7 @@ namespace WiresShadows
                     int h = Mesh.GetInstanceID()*397 ^ Mat.GetInstanceID();
                     h=h*31+Sub;h=h*31+Layer;h=h*31+Priority;h=h*31+CellX;h=h*31+CellY;h=h*31+CellZ;
                     h=h*31+(int)RenderingLayer;h=h*31+(int)Cast;h=h*31+(int)Probes;h=h*31+(int)Reflections;
-                    return (((h*31+(int)Motion)*2+(Receive?1:0))*2+(Mirrored?1:0))*2+(FragmentZero?1:0);
+                    return ((h*31+(int)Motion)*2+(Receive?1:0))*2+(Mirrored?1:0);
                 }
             }
         }
@@ -93,7 +93,6 @@ namespace WiresShadows
         private static readonly List<MeshRenderer> s_rigidFound = new List<MeshRenderer>(8);
         private static readonly Dictionary<Shader,bool> s_rigidDeferred = new Dictionary<Shader,bool>();
         private static readonly Dictionary<Material,bool> s_rigidMaterialFrame = new Dictionary<Material,bool>();
-        private static readonly Dictionary<Shader,int[]> s_rigidPropertyIds = new Dictionary<Shader,int[]>();
         private static readonly System.Reflection.FieldInfo s_allDrops = AccessTools.Field(typeof(ItemDrop),"s_instances");
         private sealed class RigidLoan
         {
@@ -105,7 +104,6 @@ namespace WiresShadows
         private static readonly Stack<RigidLoan> s_rigidLoanFree = new Stack<RigidLoan>();
         private static int s_rigidFrame = -1, s_rigidOwnedLayers, s_rigidAllLoans;
         private static bool s_rigidApiFailed, s_rigidRunning;
-        private static MaterialPropertyBlock s_rigidZero, s_rigidBlock;
         // Unity desktop shader variants default to 500; native submission may split further.
         // Chunking covers all instances, never a scene/quality cap.
         private const int RigidDrawLimit = 500;
@@ -249,7 +247,6 @@ namespace WiresShadows
             Camera.onPostRender+=RigidOtherCameraDone;
             if(s_allDrops?.GetValue(null) is List<ItemDrop> drops)
                 foreach(ItemDrop item in drops) RigidRegisterItem(item);
-            ShadowCache.RegisterRigidFragments();
             ShadowCache.RegisterRigidMachines();
             ShadowCache.RegisterRigidStands();
             ShadowCache.RegisterRigidLogs();
@@ -272,7 +269,7 @@ namespace WiresShadows
         {
             RigidPause();
             s_rigidSources.Clear();s_rigidByRenderer.Clear();s_rigidItems.Clear();
-            s_rigidGroups.Clear();s_rigidFree.Clear();s_rigidMemberFree.Clear();s_rigidDrawn.Clear();s_rigidDeferred.Clear();s_rigidMaterialFrame.Clear();s_rigidPropertyIds.Clear();
+            s_rigidGroups.Clear();s_rigidFree.Clear();s_rigidMemberFree.Clear();s_rigidDrawn.Clear();s_rigidDeferred.Clear();s_rigidMaterialFrame.Clear();
             s_rigidFrame=-1;s_rigidLoanFree.Clear();
             Camera.onPreCull-=RigidOtherCamera;
             Camera.onPostRender-=RigidOtherCameraDone;
@@ -357,21 +354,10 @@ namespace WiresShadows
             return valid;
         }
 
-        private static int[] RigidPropertyIds(Shader shader)
-        {
-            if(!s_rigidPropertyIds.TryGetValue(shader,out int[] ids))
-            {
-                ids=new int[shader.GetPropertyCount()];
-                for(int i=0;i<ids.Length;i++)ids[i]=shader.GetPropertyNameId(i);
-                s_rigidPropertyIds.Add(shader,ids);
-            }
-            return ids;
-        }
-        private static bool RigidEligible(RigidSource s,out Mesh mesh,out bool fragmentZero)
+        private static bool RigidEligible(RigidSource s,out Mesh mesh)
         {
             MeshRenderer r=s.R;
             mesh=s.Filter!=null?s.Filter.sharedMesh:null;
-            fragmentZero=false;
             if(mesh==null || !r.enabled || !s.Object.activeInHierarchy ||
                 r.isPartOfStaticBatch || r.probeAnchor!=null ||
                 r.lightProbeProxyVolumeOverride!=null || r.lightmapIndex>=0 && r.lightmapIndex<65534 ||
@@ -379,42 +365,10 @@ namespace WiresShadows
                 r.sortingLayerID!=0 || r.sortingOrder!=0 ||
                 r.lightProbeUsage!=LightProbeUsage.Off && r.lightProbeUsage!=LightProbeUsage.BlendProbes ||
                 FarLandsLink.Hides(r) || !s.Owned && r.forceRenderingOff) return false;
-            bool hasBlock=r.HasPropertyBlock();
-            if(hasBlock && (s.IsItem || !Block.OnlyFragmentZero(r)))return false;
+            if(r.HasPropertyBlock())return false;
             r.GetSharedMaterials(s_rigidMats);
             if(s_rigidMats.Count==0 || s_rigidMats.Count!=mesh.subMeshCount) return false;
             foreach(Material m in s_rigidMats) if(!RigidMaterial(m)) return false;
-            if(hasBlock)
-            {
-                // Exactly the block Valheim writes on generated fragments:
-                // MaterialMan's existing event hook certifies its property set.
-
-                if(s_rigidBlock==null)s_rigidBlock=new MaterialPropertyBlock();
-                r.GetPropertyBlock(s_rigidBlock);
-                if(!s_rigidBlock.HasFloat(ShaderProps._RippleDistance) ||
-                   !s_rigidBlock.HasFloat(ShaderProps._ValueNoise) ||
-                   s_rigidBlock.GetFloat(ShaderProps._RippleDistance)!=0 ||
-                   s_rigidBlock.GetFloat(ShaderProps._ValueNoise)!=0)return false;
-                foreach(Material m in s_rigidMats)
-                {
-                    Shader shader=m.shader;
-                    foreach(int id in RigidPropertyIds(shader))
-                        if(id!=ShaderProps._RippleDistance && id!=ShaderProps._ValueNoise && s_rigidBlock.HasProperty(id))
-                            return false;
-                }
-                for(int sub=0;sub<s_rigidMats.Count;sub++)
-                {
-                    r.GetPropertyBlock(s_rigidBlock,sub);
-                    if(!s_rigidBlock.isEmpty)return false;
-                }
-                fragmentZero=true;
-                if(s_rigidZero==null)
-                {
-                    s_rigidZero=new MaterialPropertyBlock();
-                    s_rigidZero.SetFloat(ShaderProps._RippleDistance,0);
-                    s_rigidZero.SetFloat(ShaderProps._ValueNoise,0);
-                }
-            }
             return true;
         }
         private static void RigidFrame(Camera cam)
@@ -424,7 +378,7 @@ namespace WiresShadows
             s_rigidFrame=frame;
             RigidEndLoans(true);
             s_rigidOwnedLayers=0;
-            if(s_paused || !Plugin.BatchPieces.Value || s_rigidApiFailed ||
+            if(s_paused || s_rigidApiFailed ||
                 !SystemInfo.supportsInstancing || cam.actualRenderingPath!=RenderingPath.DeferredShading ||
                 GraphicsSettings.GetShaderMode(BuiltinShaderType.DeferredReflections)==BuiltinShaderMode.Disabled)
             { if(s_rigidRunning)RigidPause();return; }
@@ -440,7 +394,7 @@ namespace WiresShadows
                     if(r==null || s_byRenderer.ContainsKey(r) ||
                         s.IsItem && (s.Item==null || s.Item.IsPiece() || s.Item.transform.parent!=null))
                     { RigidRemoveAt(i);continue; }
-                    if(!RigidEligible(s,out Mesh mesh,out bool fragmentZero))
+                    if(!RigidEligible(s,out Mesh mesh))
                     {
                         ReleasePacked(s);
                         RigidDetach(s);
@@ -466,7 +420,7 @@ namespace WiresShadows
                         RenderingLayer=r.renderingLayerMask,Cast=r.shadowCastingMode,
                         Probes=r.lightProbeUsage,Reflections=r.reflectionProbeUsage,
                         Motion=r.motionVectorGenerationMode,Receive=r.receiveShadows,
-                        Mirrored=current.determinant<0,FragmentZero=fragmentZero,
+                        Mirrored=current.determinant<0,
                         // Spatial cells retain useful native group culling.
                         // No distance or count-based eligibility threshold.
                         CellX=Mathf.FloorToInt(pos.x/24f),CellY=Mathf.FloorToInt(pos.y/24f),CellZ=Mathf.FloorToInt(pos.z/24f)
@@ -491,7 +445,7 @@ namespace WiresShadows
                     var rp=new RenderParams(k.Mat) {
                         camera=cam,layer=k.Layer,rendererPriority=k.Priority,renderingLayerMask=k.RenderingLayer,
                         shadowCastingMode=k.Cast,receiveShadows=k.Receive,lightProbeUsage=k.Probes,
-                        reflectionProbeUsage=k.Reflections,motionVectorMode=k.Motion,matProps=k.FragmentZero?s_rigidZero:null
+                        reflectionProbeUsage=k.Reflections,motionVectorMode=k.Motion
                     };
                     for(int at=0;at<data.Count;at+=RigidDrawLimit)
                     {

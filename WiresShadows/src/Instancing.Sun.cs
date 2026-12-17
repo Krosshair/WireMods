@@ -37,7 +37,7 @@ namespace WiresShadows
         private static Light s_sunLight;
         private static Material s_sunMaterial;
         private static MaterialPropertyBlock s_sunFade,s_sunNoFade;
-        private static bool s_sunMarked,s_sunFailed;
+        private static bool s_sunFailed;
 
         private static int FilterSunTiles(CompactTile[] source,int count,GpuBatch[] batches,CompactTile[] dest,out int multi)
         {
@@ -76,11 +76,6 @@ namespace WiresShadows
             s_sunTilesDirty=false;
         }
 
-        internal static void SunSettingChanged()
-        {
-            SunDetach();
-            s_sunFailed=false;
-        }
 
         // Do not leave a light with commands referencing a resized buffer.
         private static void SunInvalidate()
@@ -99,7 +94,6 @@ namespace WiresShadows
             for(int i=0;i<4;i++){s_sunBefore[i]?.Release();s_sunBefore[i]=null;}
             s_sunRestore?.Release();s_sunAfter?.Release();s_sunRestore=s_sunAfter=null;
             s_sunLight=null;
-            GpuBench.ExternalSunMarkers(false);
         }
         private static void SunShutdown()
         {
@@ -149,7 +143,6 @@ namespace WiresShadows
         }
         private static void SunRecordBefore(CommandBuffer cb,int pass)
         {
-            if(s_sunMarked)GpuBench.BeginSun(cb,pass);
             // Capture the engine's active VP rather than reconstructing
             // cascade sizes from QualitySettings or the main camera.
             cb.SetBufferData(s_sunCapture[pass],SunZero,0,0,SunZero.Length);
@@ -230,8 +223,6 @@ namespace WiresShadows
 
         private static bool SunPrepare(bool culled,Camera cam)
         {
-            if(Plugin.SunCascadeSelection==null || !Plugin.SunCascadeSelection.Value)
-            {SunInvalidate();return false;}
             Light light=EnvMan.instance!=null?EnvMan.instance.m_dirLight:null;
             if(s_ids<=0 || s_ids>65535*64 ||
                 s_sunFailed || SystemInfo.graphicsDeviceType!=GraphicsDeviceType.Direct3D11 ||
@@ -255,7 +246,7 @@ namespace WiresShadows
                 bool newTemp=s_sunTemp==null || s_sunTemp.count<tempCount;
                 int depthCount=s_sunScreen[2]*s_sunScreen[3]*2;
                 bool newDepth=s_sunDepthTiles==null || s_sunDepthTiles.count!=depthCount;
-                if(newArgs||newList||newCounts||newTemp||newDepth||light!=s_sunLight||s_sunMarked!=GpuBench.Active)
+                if(newArgs||newList||newCounts||newTemp||newDepth||light!=s_sunLight)
                     SunDetach();
                 if(newDepth){s_sunDepthTiles?.Release();s_sunDepthTiles=new GraphicsBuffer(GraphicsBuffer.Target.Structured,depthCount,4);}
                 if(newArgs){s_sunArgs?.Release();s_sunArgs=new GraphicsBuffer(GraphicsBuffer.Target.IndirectArguments,s_argsBuf.count,4);}
@@ -280,13 +271,11 @@ namespace WiresShadows
                         s_kSunSeen=CullCompute.FindKernel("SunSeen");
                     }
                     if(s_sunMaterial==null)s_sunMaterial=new Material(SunProjectionShader){hideFlags=HideFlags.HideAndDontSave};
-                    s_sunLight=light;s_sunMarked=GpuBench.Active;
-                    GpuBench.ExternalSunMarkers(true);
+                    s_sunLight=light;
                     s_sunRestore=new CommandBuffer{name="Wire sun: initialize all-shadow lists"};
                     SunRecordInit(s_sunRestore);
                     s_sunAfter=new CommandBuffer{name="Wire sun: restore all-shadow lists"};
                     SunRecordRestore(s_sunAfter);
-                    if(s_sunMarked)GpuBench.EndSun(s_sunAfter);
                     for(int i=0;i<4;i++)
                     {
                         if(s_sunCapture[i]==null)

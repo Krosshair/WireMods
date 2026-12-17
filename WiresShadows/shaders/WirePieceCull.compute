@@ -12,6 +12,7 @@
 #pragma kernel FaceCull
 #pragma kernel FaceTileCull
 #pragma kernel FaceTilePack
+#pragma kernel FaceExpand
 #pragma kernel SunInit
 #pragma kernel SunRestore
 #pragma kernel SunTiles
@@ -255,6 +256,9 @@ RWStructuredBuffer<uint> _WireFaceListRW;
 float4 _WireLight; // centre, range
 uint _WireFaceBit;
 uint _WireSkip; // the light's own piece, or 0
+uint _WireFacePatched;      // only a patch of the face is being redrawn:
+float4 _WireFacePatch[4];   // its sides, planes through the light facing inwards
+float _WireFacePatchReach;  // how far a wavy surface can stand out from its piece
 
 bool WireReaches(Item it)
 {
@@ -274,7 +278,14 @@ bool WireReaches(Item it)
 	if (d.y - radius < 0 && -d.y + margin >= yo) faces |= 8;
 	if (d.z + radius > 0 && d.z + margin >= zo) faces |= 16;
 	if (d.z - radius < 0 && -d.z + margin >= zo) faces |= 32;
-	return (faces & _WireFaceBit) != 0;
+	if ((faces & _WireFaceBit) == 0) return false;
+	if (_WireFacePatched != 0)
+		for (uint s = 0; s < 4; s++)
+		{
+			float3 n = _WireFacePatch[s].xyz;
+			if (dot(n, d) + dot(abs(n), it.extents + _WireFacePatchReach) < 0) return false;
+		}
+	return true;
 }
 
 [numthreads(64, 1, 1)]
@@ -395,6 +406,36 @@ void FaceTilePack(uint3 g : SV_GroupID, uint t : SV_GroupIndex)
 // Preserve the original screen and all-shadow lists. A separate indirect
 // buffer is selected only for directional rendering; restore it afterwards
 // for any other light. Original batch geometry, order, LODs and fades remain.
+
+// One draw for all pieces of a shared model that share a texture: every copy FaceCull or FaceTileCull kept is cut
+// into clusters of up to 64 triangles, and the clusters drawn in one go (WireShadowFrontBack,
+// WIRE_CACHE_DEPTH_POOL), where each batch needed a draw of its own, empty or not.
+StructuredBuffer<uint> _WirePoolJobs;      // which face draw commands this shared model takes
+uint _WirePoolFirstJob, _WirePoolJobCount; // its run in _WirePoolJobs
+uint _WirePoolFirstCluster, _WirePoolArgs; // where its clusters go, and its draw command (bytes)
+RWStructuredBuffer<uint4> _WireClusters;   // first index, index count, base vertex, piece
+RWByteAddressBuffer _WirePoolArgsRW;       // vertices per cluster, clusters, 0, 0
+
+[numthreads(64, 1, 1)]
+void FaceExpand(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _WirePoolJobCount) return;
+    uint o = _WirePoolJobs[_WirePoolFirstJob + id.x] * 20;
+    uint4 c = _WireFaceArgs.Load4(o); // index count, copies, first index, base vertex
+    uint list = _WireFaceArgs.Load(o + 16);
+    uint clusters = (c.x + 191) / 192;
+    if (clusters == 0 || c.y == 0) return;
+    uint at;
+    _WirePoolArgsRW.InterlockedAdd(_WirePoolArgs + 4, c.y * clusters, at);
+    at += _WirePoolFirstCluster;
+    for (uint i = 0; i < c.y; i++)
+    {
+        uint piece = _WireFaceListRW[list + i];
+        for (uint k = 0; k < clusters; k++)
+            _WireClusters[at++] = uint4(c.z + k * 192, min(192u, c.x - k * 192), c.w, piece);
+    }
+}
+
 StructuredBuffer<uint> _WireSunSource;
 StructuredBuffer<uint> _WireSunCapture;
 RWByteAddressBuffer _WireSunArgs;

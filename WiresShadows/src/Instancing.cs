@@ -32,7 +32,7 @@ namespace WiresShadows
         internal static ComputeShader CullCompute;
 
         private static bool Wanted =>
-            Plugin.BatchPieces != null && (Plugin.UseShader.Value || BenchVanilla) &&
+            (Plugin.UseShader.Value || BenchVanilla) &&
             PieceShader != null && PieceShader.isSupported && CullCompute != null && SystemInfo.supportsComputeShaders;
 
         private static bool s_active;
@@ -288,6 +288,12 @@ namespace WiresShadows
             internal int VbLen, IbLen, Verts, Indices;
             internal int CapV, CapI, SentV, SentI;
             internal bool UploadQueued;
+            internal int PositionAt = -1; // where a vertex's position is, if it is three floats
+            internal int UvAt = -1; // its texture coordinates, floats or half floats
+            internal bool UvHalf;
+            internal GraphicsBuffer VbView, IbView; // the shared model, for drawing from it (OneDraw)
+            internal Mesh ViewOf;
+            internal void ReleaseViews() { VbView?.Release(); IbView?.Release(); VbView = IbView = null; ViewOf = null; }
             internal readonly Dictionary<ulong, List<Spot>> Geometry = new Dictionary<ulong, List<Spot>>();
             internal readonly List<Spot> Tail = new List<Spot>();
             internal readonly Dictionary<(int, int), List<Spot>> Holes = new Dictionary<(int, int), List<Spot>>();
@@ -637,10 +643,17 @@ namespace WiresShadows
 
             if (!s_paused) ShadowCache.SyncLogBatches();
             HoldsDue();
+            Trace.Note("batch registration pending: " + s_pending.Count);
+            Trace.Begin(5);
             if (s_pending.Count > 0) RegisterPending();
+            Trace.End(5, "batch registration");
+            foreach (Container chest in s_lids) if (chest != null) ShadowCache.LidFlipped(chest);
+            s_lids.Clear();
             RigidFrame(cam);
             if (s_swinging.Count > 0) DoorsFollow();
+            Trace.Begin(5);
             if (!s_paused) SortFrame(cam.transform.position);
+            Trace.End(5, "batch sort");
             for (int i = 0; i < s_boundsDirty.Count; i++) SetBounds(s_boundsDirty[i]);
             s_boundsDirty.Clear();
 
@@ -658,9 +671,7 @@ namespace WiresShadows
             if (culled)
             {
                 s_cull = false; s_lastView = view; s_lastProj = proj;
-                GpuBench.Begin(GpuBench.Scope.BatchCull);
                 Cull(cam, changed, hiz, latest, hizTex);
-                GpuBench.End(GpuBench.Scope.BatchCull);
             }
 
             bool sunSelected=SunPrepare(culled,cam);
@@ -976,6 +987,7 @@ namespace WiresShadows
             s_skipType.Clear(); s_batchShader.Clear(); s_lodCache.Clear(); s_worldType.Clear();
             foreach (Material m in s_mats.Values) if (m != null) Object.Destroy(m);
             s_mats.Clear(); ClearMaterialRows(); ClearDynamicMaterials();
+            ReleaseOneDraw(); // before the pools are forgotten
             foreach (Pool p in s_poolList) if (p.M != null) Object.Destroy(p.M);
             s_pools.Clear(); s_poolList.Clear(); s_poolUploads.Clear(); s_poolReclaims.Clear(); s_geometryReclaims.Clear(); s_spots.Clear(); s_nextSpotId = 0;
             s_gen++; s_reading = 0; s_meshWait.Clear();
@@ -1082,6 +1094,11 @@ namespace WiresShadows
                     p.To[a] = probe.GetVertexAttributeOffset(attrs[a].attribute);
                     p.Lengths[a] = Size(attrs[a]);
                     p.AttributeBytes += p.Lengths[a];
+                    if (attrs[a].attribute == VertexAttribute.Position && attrs[a].format == VertexAttributeFormat.Float32 && attrs[a].dimension == 3)
+                        p.PositionAt = p.To[a];
+                            if (attrs[a].attribute == VertexAttribute.TexCoord0 && attrs[a].dimension >= 2 &&
+                                (attrs[a].format == VertexAttributeFormat.Float32 || attrs[a].format == VertexAttributeFormat.Float16))
+                            { p.UvAt = p.To[a]; p.UvHalf = attrs[a].format == VertexAttributeFormat.Float16; }
                 }
                 Object.Destroy(probe);
                 s_pools[key] = p;
@@ -1309,6 +1326,8 @@ namespace WiresShadows
                 p.CapV = Mathf.NextPowerOfTwo(Mathf.Max(p.Verts, 4096));
                 p.CapI = Mathf.NextPowerOfTwo(Mathf.Max(p.Indices, 16384));
                 var m = new Mesh { name = "Wire's batched pieces" };
+                m.vertexBufferTarget |= GraphicsBuffer.Target.Raw; // read by shaders too (OneDraw)
+                m.indexBufferTarget |= GraphicsBuffer.Target.Raw;
                 m.SetVertexBufferParams(p.CapV, p.Attrs);
                 m.SetIndexBufferParams(p.CapI, p.Fmt);
                 m.SetSubMesh(0, new SubMeshDescriptor(0, 0), MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices | MeshUpdateFlags.DontNotifyMeshUsers);
@@ -1347,6 +1366,16 @@ namespace WiresShadows
             if (c != null && s_pendingSet.Add(c)) s_pending.Add(c);
         }
 
+        // A lid flip: the lights hear of it once the chest's batch shows the new lid. Redrawn any
+        // sooner, a face kept the old lid's shadow next to the new one.
+        private static readonly List<Container> s_lids = new List<Container>();
+        internal static void LidChanged(Container chest)
+        {
+            if (!s_active) { ShadowCache.LidFlipped(chest); return; }
+            Changed(chest);
+            s_lids.Add(chest);
+        }
+
         // All of them, the frame they come. Valheim itself makes what's around you a little at a time
         // (ZNetScene.CreateObjects: a hundredth of what's waiting a frame, at least 10), so that's all
         // that's new in a frame while you play, and the batches are laid out once for it. Spread over
@@ -1375,7 +1404,7 @@ namespace WiresShadows
                 Owned now = null;
                 if (p != null)
                 {
-                    if (Plugin.BatchPieces.Value || Harvestable(p)) now = RegisterPiece(p);
+                    now = RegisterPiece(p);
                 }
                 else if (nv != null && nv.IsValid() && !s_hold.ContainsKey(nv))
                 {
@@ -1441,15 +1470,15 @@ namespace WiresShadows
             if (!s_batchShader.TryGetValue(m, out Shader s))
             {
                 string name = m.shader != null ? m.shader.name : null;
-                s = name == "Custom/Piece" ? (Plugin.BatchPieces.Value ? PieceShader : null)
-                    : name == "Custom/StaticRock" ? (Plugin.BatchRocks.Value && RockShader != null && RockShader.isSupported && !m.IsKeywordEnabled("_FRESNEL_ON") ? RockShader : null)
-                    : name == "Custom/Vegetation" ? (Plugin.BatchTrees.Value && VegShader != null && VegShader.isSupported && !m.IsKeywordEnabled("_USEMETALMAP_ON") ? VegShader : null)
-                    : name == "Custom/Grass" ? (Plugin.BatchTrees.Value && GrassShader != null && GrassShader.isSupported ? GrassShader : null)
-                    : name == "Custom/FlowOpaque" ? (Plugin.BatchPieces.Value && FlowShader != null && FlowShader.isSupported ? FlowShader : null)
-                    : name == "Custom/Creature" ? (Plugin.BatchPieces.Value && CreatureShader != null && CreatureShader.isSupported && CreatureBatchable(m) ? CreatureShader : null)
-                    : name == "Custom/Rug" ? (Plugin.BatchPieces.Value && RugShader != null && RugShader.isSupported ? RugShader : null)
-                    : name == "Standard TwoSided" ? (Plugin.BatchPieces.Value && TwoSidedCutout(m) ? TwoSidedShader : null)
-                    : IsStandard(name) ? (Plugin.BatchPieces.Value && StandardBatchable(m) ? TwoSidedShader : null)
+                s = name == "Custom/Piece" ? PieceShader
+                    : name == "Custom/StaticRock" ? (RockShader != null && RockShader.isSupported && !m.IsKeywordEnabled("_FRESNEL_ON") ? RockShader : null)
+                    : name == "Custom/Vegetation" ? (VegShader != null && VegShader.isSupported && !m.IsKeywordEnabled("_USEMETALMAP_ON") ? VegShader : null)
+                    : name == "Custom/Grass" ? (GrassShader != null && GrassShader.isSupported ? GrassShader : null)
+                    : name == "Custom/FlowOpaque" ? (FlowShader != null && FlowShader.isSupported ? FlowShader : null)
+                    : name == "Custom/Creature" ? (CreatureShader != null && CreatureShader.isSupported && CreatureBatchable(m) ? CreatureShader : null)
+                    : name == "Custom/Rug" ? (RugShader != null && RugShader.isSupported ? RugShader : null)
+                    : name == "Standard TwoSided" ? (TwoSidedCutout(m) ? TwoSidedShader : null)
+                    : IsStandard(name) ? (StandardBatchable(m) ? TwoSidedShader : null)
                     : null;
                 s_batchShader[m] = s;
             }
@@ -2163,7 +2192,10 @@ namespace WiresShadows
         internal static uint PieceKey(Piece p) => p != null ? (uint)p.GetInstanceID() : 0u;
 
         // Picks the listed batches' pieces that reach this face. Recorded before the face's depth pass.
-        internal static bool FaceCull(CommandBuffer cb, List<int> ids, Vector3 light, float range, int face, uint skip)
+        private static readonly int FacePatchedId = Shader.PropertyToID("_WireFacePatched"),
+            FacePatchId = Shader.PropertyToID("_WireFacePatch"), FacePatchReachId = Shader.PropertyToID("_WireFacePatchReach");
+        internal static bool FaceCull(CommandBuffer cb, List<int> ids, Vector3 light, float range, int face, uint skip,
+            Vector4[] patch, float patchReach)
         {
             s_faceCount = 0;
             if (!s_active || ids.Count == 0 || s_groups.Count == 0) return false;
@@ -2195,6 +2227,12 @@ namespace WiresShadows
             cb.SetComputeVectorParam(cs, LightId, new Vector4(light.x, light.y, light.z, range));
             cb.SetComputeIntParam(cs, FaceBitId, 1 << face);
             cb.SetComputeIntParam(cs, SkipId, unchecked((int)skip));
+            cb.SetComputeIntParam(cs, FacePatchedId, patch != null ? 1 : 0);
+            if (patch != null)
+            {
+                cb.SetComputeVectorArrayParam(cs, FacePatchId, patch);
+                cb.SetComputeFloatParam(cs, FacePatchReachId, patchReach);
+            }
             if (!TryFaceTiles(cb, cs, ids))
             {
                 // Hardware dispatch limit only; no workload-size or old-bundle fallback.
@@ -2342,12 +2380,14 @@ namespace WiresShadows
 
         internal static void FaceDraw(CommandBuffer cb, List<int> ids, int from, int count, bool flat)
         {
+            if (flat) DrawPooled(cb, ids, from, count);
             if (s_faceProps == null) s_faceProps = new MaterialPropertyBlock();
             s_faceProps.Clear();
             s_faceProps.SetBuffer(ListId, s_faceListBuf);
             s_faceProps.SetBuffer(DrawArgsId, s_faceArgsBuf);
             for (int k = from; k < from + count && k < s_faceCount; k++)
             {
+                if (flat && s_pooled.Length > k && s_pooled[k]) continue;
                 int id = ids[k];
                 Batch b = id < s_batchList.Count ? s_batchList[id] : null;
                 if (b == null || b.G == null) continue;
@@ -2771,12 +2811,11 @@ namespace WiresShadows
             private static readonly System.Reflection.FieldInfo Properties = AccessTools.Field(Container, "m_shaderProperties");
             // What a renderer's block asks for. No entry: it never had one, same as Nothing.
             private sealed class State { internal Kind Kind; internal Vector4 Uv; }
-            private enum Kind { Nothing, Uv, FragmentZero, Other }
+            private enum Kind { Nothing, Uv, Other }
             private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Renderer, State> States =
                 new System.Runtime.CompilerServices.ConditionalWeakTable<Renderer, State>();
             private static readonly int SnowId = Shader.PropertyToID("_SnowLevel"), AshId = Shader.PropertyToID("_TakingAshlandsDamage");
             private static MaterialPropertyBlock s_peek;
-            internal static bool OnlyFragmentZero(Renderer r) => States.TryGetValue(r, out State s) && s.Kind == Kind.FragmentZero;
             internal static bool OnlyUV(Renderer r) => States.TryGetValue(r, out State s) && s.Kind == Kind.Uv;
             // A block that changes nothing on a batched material
             internal static bool ChangesNothing(Renderer r) => States.TryGetValue(r, out State s) && s.Kind == Kind.Nothing;
@@ -2804,8 +2843,6 @@ namespace WiresShadows
                     if (properties.Contains(AshId) && s_peek.GetFloat(AshId) <= .5f) matter--;
                     if (matter == 0) kind = Kind.Nothing;
                     else if (matter == 1 && properties.Contains(UvId)) { kind = Kind.Uv; uv = s_peek.GetVector(UvId); }
-                    else if (properties.Count == 2 && properties.Contains(ShaderProps._RippleDistance) && properties.Contains(ShaderProps._ValueNoise))
-                        kind = Kind.FragmentZero;
                 }
 
                 // Snow building up updates the block again and again: the piece is only looked at again
@@ -2815,7 +2852,7 @@ namespace WiresShadows
                 {
                     if (r == null) continue;
                     if (!States.TryGetValue(r, out State s)) States.Add(r, s = new State());
-                    if (s.Kind != kind || s.Uv != uv || kind == Kind.Other || kind == Kind.FragmentZero || s_faceBy.ContainsKey(r))
+                    if (s.Kind != kind || s.Uv != uv || kind == Kind.Other || s_faceBy.ContainsKey(r))
                         changed = true;
                     s.Kind = kind; s.Uv = uv;
                 }
