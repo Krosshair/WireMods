@@ -54,13 +54,13 @@ namespace WiresStackify
                 ItemDrop.ItemData held = Holding(gui);
                 if (held != null)
                 {
-                    Actions.DropOn(Chest, held, DragInventory(gui));
+                    StackifyActions.DropOn(Chest, held, DragInventory(gui));
                     return;
                 }
                 int button = e.button == PointerEventData.InputButton.Left ? 0
                     : e.button == PointerEventData.InputButton.Right ? 1
                     : e.button == PointerEventData.InputButton.Middle ? 2 : -1;
-                Actions.Do(Actions.ForButton(button, Actions.Shift()), Chest);
+                StackifyActions.Do(StackifyActions.ForButton(button, StackifyActions.Shift()), Chest);
             }
         }
 
@@ -77,7 +77,7 @@ namespace WiresStackify
         internal static void Feedback(StackifyEffects.Kind kind, int count, bool chest)
         {
             if (count <= 0) return;
-            ButtonFeel.Result(kind, count, chest);
+            StackifyButtonFeel.Result(kind, count, chest);
             Flash(chest);
         }
 
@@ -91,7 +91,7 @@ namespace WiresStackify
             _hovering = true;
             _hoverChest = chest;
             StartWatch();
-            ButtonFeel.Hover(chest, true);
+            StackifyButtonFeel.Hover(chest, true);
             RefreshHover();
         }
 
@@ -100,8 +100,8 @@ namespace WiresStackify
             if (!_hovering || _hoverChest != chest) return;
             _hovering = false;
 
-            ButtonFeel.Hover(chest, false);
-            Favorites.ClearPreview();
+            StackifyButtonFeel.Hover(chest, false);
+            StackifyFavorites.ClearPreview();
         }
 
         // After anything changes while a pouch is hovered: what it would do
@@ -118,22 +118,22 @@ namespace WiresStackify
                     ItemDrop.ItemData held = Holding(InventoryGui.instance);
                     int chests = 0;
                     bool chestDrop = held != null && _hoverChest;
-                    List<ItemDrop.ItemData> items = chestDrop ? null : QuickStack.Preview(p, _hoverChest, out chests, held);
+                    List<ItemDrop.ItemData> items = chestDrop ? null : StackifyQuickStack.Preview(p, _hoverChest, out chests, held);
                     int sources = 0;
                     float gain = 0f;
-                    List<ItemDrop.ItemData> restock = held == null ? Restock.Preview(p, _hoverChest, out sources, out gain)
-                        : chestDrop ? Restock.PreviewOnly(p, StackifyPlugin.CurrentContainer(InventoryGui.instance), held, out gain) : null;
+                    List<ItemDrop.ItemData> restock = held == null ? StackifyRestock.Preview(p, _hoverChest, out sources, out gain)
+                        : chestDrop ? StackifyRestock.PreviewOnly(p, StackifyPlugin.CurrentContainer(InventoryGui.instance), held, out gain) : null;
                     float loss = 0f;
                     if (items != null) foreach (ItemDrop.ItemData it in items) loss += it.GetWeight();
                     // Rings only redrawn when the slots they'd go on change.
                     if (!SameSlots(items, _shownStack) || !SameSlots(restock, _shownRestock))
                     {
-                        Favorites.ShowPreview(items, restock);
+                        StackifyFavorites.ShowPreview(items, restock);
                         _shownStack = Slots(items);
                         _shownRestock = Slots(restock);
                     }
                     if (chestDrop && restock.Count > 0) sources = 1;
-                    string yellow = Favorites.YellowHex(), blue = Favorites.BlueHex();
+                    string yellow = StackifyFavorites.YellowHex(), blue = StackifyFavorites.BlueHex();
                     text = "\n";
                     if (items != null)
                         text += "\n" + (items.Count == 0 ? "Quick stack: nothing"
@@ -144,7 +144,7 @@ namespace WiresStackify
                 }
                 catch (Exception e) { StackifyPlugin.Log.LogWarning("Stackify preview failed: " + e); }
             }
-            else Favorites.ClearPreview();
+            else StackifyFavorites.ClearPreview();
             if (_hoverChest) _previewChest = text; else _previewInv = text;
             UpdateTips(_hoverChest ? 1 : 0);
         }
@@ -186,9 +186,9 @@ namespace WiresStackify
                 try
                 {
                     int n;
-                    inv = QuickStack.Preview(p, false, out n, held).Count > 0;
+                    inv = StackifyQuickStack.Preview(p, false, out n, held).Count > 0;
                     float g;
-                    chest = Restock.PreviewOnly(p, StackifyPlugin.CurrentContainer(gui), held, out g).Count > 0;
+                    chest = StackifyRestock.PreviewOnly(p, StackifyPlugin.CurrentContainer(gui), held, out g).Count > 0;
                 }
                 catch (Exception e) { StackifyPlugin.Log.LogWarning("Stackify open pouch: " + e.Message); }
             }
@@ -203,7 +203,7 @@ namespace WiresStackify
             if (chest) _flashChest = true; else _flashInv = true;
             int token = ++_flashToken;
             Refresh(chest);
-            StackifyEffects.Runner.Get().StartCoroutine(Actions.After(FlashTime, () =>
+            StackifyEffects.Runner.Get().StartCoroutine(StackifyActions.After(FlashTime, () =>
             {
                 if (token != _flashToken) return;
                 _flashInv = _flashChest = false;
@@ -226,7 +226,7 @@ namespace WiresStackify
                 if (img == null) { Icons.RemoveAt(i); continue; }
                 if (Icons[i].Value != chest || img.sprite == sprite) continue;
                 img.sprite = sprite;
-                ButtonFeel.Pop(chest, open);
+                StackifyButtonFeel.Pop(chest, open);
             }
         }
 
@@ -429,9 +429,22 @@ namespace WiresStackify
                 // The map icon has some empty space around it: drawn a bit
                 // bigger, like My Little UI does (38 instead of 32).
                 p.Image.rectTransform.sizeDelta *= 38f / 32f;
-                ButtonFeel feel = p.Image.GetComponentInParent<ButtonFeel>();
+                StackifyButtonFeel feel = p.Image.GetComponentInParent<StackifyButtonFeel>(true);
                 if (feel != null) feel.IconReady();
                 Pending.RemoveAt(i);
+            }
+        }
+
+        // The pouch pictures, read as you enter the world instead of when the
+        // inventory first opens.
+        [HarmonyPatch(typeof(Player), "OnSpawned")]
+        private static class SpawnPatch
+        {
+            private static void Postfix(Player __instance)
+            {
+                if (__instance != Player.m_localPlayer) return;
+                SetIcons();
+                OpenPouch();
             }
         }
 
@@ -457,8 +470,8 @@ namespace WiresStackify
                 ? grid.m_elementPrefab.GetComponent<UITooltip>() : null;
 
             // The weight icons shake when sorting by weight.
-            WeightShake.Add(weight, false);
-            if (chestWeight != null) WeightShake.Add(chestWeight, true);
+            StackifyWeightShake.Add(weight, false);
+            if (chestWeight != null) StackifyWeightShake.Add(chestWeight, true);
 
             // Position once. Averaging the anchors makes the pouch stay
             // midway between armor and weight as the inventory panel grows.
@@ -545,8 +558,8 @@ namespace WiresStackify
             tip.m_gamepadFocusObject = null;
             Tips.Add(new KeyValuePair<UITooltip, bool>(tip, chest));
 
-            ButtonFeel feel = go.AddComponent<ButtonFeel>();
-            go.AddComponent<FeelReset>().Feel = feel;
+            StackifyButtonFeel feel = go.AddComponent<StackifyButtonFeel>();
+            go.AddComponent<StackifyFeelReset>().Feel = feel;
             feel.Setup(icon != null ? icon.rectTransform : null, label != null ? label.rectTransform : null, icon, chest);
             go.AddComponent<ClickHandler>().Chest = chest;
             CursorHand(go);
@@ -566,41 +579,42 @@ namespace WiresStackify
         {
             Player p = Player.m_localPlayer;
             if (p == null) return "";
-            if (!NearbyChests.AreaAllowed()) return "\nNearby containers: only with Multi User Chest in multiplayer";
+            if (!StackifyNearbyChests.AreaAllowed()) return "\nNearby containers: only with Multi User Chest in multiplayer";
             float range = Mathf.Max(StackifyPlugin.QuickStackRange.Value, StackifyPlugin.RestockRange.Value);
             if (range <= 0f) return "";
-            bool single = NearbyChests.IsTrueSingleplayer();
+            bool single = StackifyNearbyChests.IsTrueSingleplayer();
             long id = p.GetPlayerID();
             int n = 0;
-            foreach (Container c in NearbyChests.InRange(p.transform.position, range))
-                if (NearbyChests.CanUse(c, id, single)) n++;
+            foreach (Container c in StackifyNearbyChests.InRange(p.transform.position, range))
+                if (StackifyNearbyChests.CanUse(c, id, single)) n++;
             return "\nContainers in range: <color=orange>" + n + "</color>";
         }
 
         // which: -1 both, 0 the inventory's, 1 the chest's.
         // The tooltip: one line per action, in this order, each with the
         // click(s) it's on. Actions nothing is bound to are left out.
-        private static readonly StackAction[] TipOrder =
+        private static readonly StackifyStackAction[] TipOrder =
         {
-            StackAction.QuickStack, StackAction.Restock, StackAction.QuickStackAndRestock,
-            StackAction.Sort, StackAction.SortByWeight, StackAction.Everything
+            StackifyStackAction.QuickStack, StackifyStackAction.Restock, StackifyStackAction.QuickStackAndRestock,
+            StackifyStackAction.Sort, StackifyStackAction.SortByWeight, StackifyStackAction.Everything,
+            StackifyStackAction.UndoQuickStack, StackifyStackAction.UndoRestock
         };
 
         private static void UpdateTips(int which = -1)
         {
-            List<KeyValuePair<string, StackAction>> binds = Bindings();
+            List<KeyValuePair<string, StackifyStackAction>> binds = Bindings();
             foreach (KeyValuePair<UITooltip, bool> t in Tips)
             {
                 if (t.Key == null || (which >= 0 && t.Value != (which == 1))) continue;
                 bool chest = t.Value;
                 StringBuilder text = new StringBuilder();
-                foreach (StackAction a in TipOrder)
+                foreach (StackifyStackAction a in TipOrder)
                 {
                     string clicks = null;
-                    foreach (KeyValuePair<string, StackAction> b in binds)
+                    foreach (KeyValuePair<string, StackifyStackAction> b in binds)
                         if (b.Value == a) clicks = clicks == null ? b.Key : clicks + " or " + b.Key;
                     if (clicks != null)
-                        text.Append("\n<color=orange>").Append(clicks).Append("</color>: ").Append(Actions.Describe(a));
+                        text.Append("\n<color=orange>").Append(clicks).Append("</color>: ").Append(StackifyActions.Describe(a));
                 }
                 if (StackifyPlugin.DropOnPouch.Value)
                     text.Append(chest ? "\n<color=orange>Click while holding an item</color>: restock held item type"
@@ -613,21 +627,22 @@ namespace WiresStackify
 
         // Each click and what it's set to; the shift clicks as one when
         // they're all the same.
-        private static List<KeyValuePair<string, StackAction>> Bindings()
+        private static List<KeyValuePair<string, StackifyStackAction>> Bindings()
         {
-            List<KeyValuePair<string, StackAction>> b = new List<KeyValuePair<string, StackAction>>
+            List<KeyValuePair<string, StackifyStackAction>> b = new List<KeyValuePair<string, StackifyStackAction>>
             {
-                new KeyValuePair<string, StackAction>("Left click", StackifyPlugin.LeftClick.Value),
-                new KeyValuePair<string, StackAction>("Right click", StackifyPlugin.RightClick.Value),
-                new KeyValuePair<string, StackAction>("Middle click", StackifyPlugin.MiddleClick.Value),
+                new KeyValuePair<string, StackifyStackAction>("Left click", StackifyPlugin.LeftClick.Value),
+                new KeyValuePair<string, StackifyStackAction>("Right click", StackifyPlugin.RightClick.Value),
+                new KeyValuePair<string, StackifyStackAction>("Middle click", StackifyPlugin.MiddleClick.Value),
+                new KeyValuePair<string, StackifyStackAction>("Ctrl + right click", StackifyPlugin.CtrlRightClick.Value),
             };
-            StackAction sl = StackifyPlugin.ShiftLeftClick.Value, sr = StackifyPlugin.ShiftRightClick.Value, sm = StackifyPlugin.ShiftMiddleClick.Value;
-            if (sl == sr && sr == sm) b.Add(new KeyValuePair<string, StackAction>("Shift + click", sl));
+            StackifyStackAction sl = StackifyPlugin.ShiftLeftClick.Value, sr = StackifyPlugin.ShiftRightClick.Value, sm = StackifyPlugin.ShiftMiddleClick.Value;
+            if (sl == sr && sr == sm) b.Add(new KeyValuePair<string, StackifyStackAction>("Shift + click", sl));
             else
             {
-                b.Add(new KeyValuePair<string, StackAction>("Shift + left click", sl));
-                b.Add(new KeyValuePair<string, StackAction>("Shift + right click", sr));
-                b.Add(new KeyValuePair<string, StackAction>("Shift + middle click", sm));
+                b.Add(new KeyValuePair<string, StackifyStackAction>("Shift + left click", sl));
+                b.Add(new KeyValuePair<string, StackifyStackAction>("Shift + right click", sr));
+                b.Add(new KeyValuePair<string, StackifyStackAction>("Shift + middle click", sm));
             }
             return b;
         }
@@ -652,9 +667,9 @@ namespace WiresStackify
     //  quick stack: the icon hops and wobbles and flashes
     //  restock:     the icon bounces up and down and flashes
     // Runs only while something is moving, then switches itself off.
-    internal sealed class ButtonFeel : MonoBehaviour
+    internal sealed class StackifyButtonFeel : MonoBehaviour
     {
-        private static readonly List<ButtonFeel> All = new List<ButtonFeel>();
+        private static readonly List<StackifyButtonFeel> All = new List<StackifyButtonFeel>();
 
         private struct Spring
         {
@@ -708,16 +723,16 @@ namespace WiresStackify
             enabled = true;
         }
 
-        private static ButtonFeel For(bool chest)
+        private static StackifyButtonFeel For(bool chest)
         {
-            foreach (ButtonFeel f in All)
+            foreach (StackifyButtonFeel f in All)
                 if (f != null && f._chest == chest && f.gameObject.activeInHierarchy) return f;
             return null;
         }
 
         internal static void Result(StackifyEffects.Kind kind, int count, bool chest)
         {
-            ButtonFeel f = For(chest);
+            StackifyButtonFeel f = For(chest);
             if (f != null) f.Play(kind, count);
         }
 
@@ -728,7 +743,7 @@ namespace WiresStackify
         // The pouch opening (a little puff up) or closing (settling back).
         internal static void Pop(bool chest, bool open)
         {
-            ButtonFeel f = For(chest);
+            StackifyButtonFeel f = For(chest);
             if (f == null) return;
             f.Wake();
             f._grow.V += open ? 1.3f : -0.7f;
@@ -737,7 +752,7 @@ namespace WiresStackify
 
         internal static void Wiggle(bool chest, float dir)
         {
-            ButtonFeel f = For(chest);
+            StackifyButtonFeel f = For(chest);
             if (f == null) return;
             f.Wake();
             f._wiggleAge = 0f;
@@ -747,7 +762,7 @@ namespace WiresStackify
         // Returns whether the button is there to be seen.
         internal static bool Squeeze(bool chest)
         {
-            ButtonFeel f = For(chest);
+            StackifyButtonFeel f = For(chest);
             if (f == null) return false;
             f.Wake();
             f._squeezeAge = 0f;
@@ -843,9 +858,9 @@ namespace WiresStackify
 
     // The weight icon next to a button gives a little shake when that
     // inventory is sorted by weight. Only runs while shaking.
-    internal sealed class WeightShake : MonoBehaviour
+    internal sealed class StackifyWeightShake : MonoBehaviour
     {
-        private static readonly List<WeightShake> All = new List<WeightShake>();
+        private static readonly List<StackifyWeightShake> All = new List<StackifyWeightShake>();
         public bool Chest;
         private RectTransform _icon;
         private Vector3 _base;
@@ -853,8 +868,8 @@ namespace WiresStackify
 
         internal static void Add(RectTransform block, bool chest)
         {
-            if (block == null || block.GetComponent<WeightShake>() != null) return;
-            WeightShake w = block.gameObject.AddComponent<WeightShake>();
+            if (block == null || block.GetComponent<StackifyWeightShake>() != null) return;
+            StackifyWeightShake w = block.gameObject.AddComponent<StackifyWeightShake>();
             w.Chest = chest;
             foreach (Image img in block.GetComponentsInChildren<Image>(true))
                 if (img.name.IndexOf("icon", StringComparison.OrdinalIgnoreCase) >= 0) { w._icon = img.rectTransform; break; }
@@ -866,7 +881,7 @@ namespace WiresStackify
 
         internal static void Shake(bool chest)
         {
-            foreach (WeightShake w in All)
+            foreach (StackifyWeightShake w in All)
                 if (w != null && w.Chest == chest && w._icon != null && w.gameObject.activeInHierarchy)
                 {
                     if (w._age < 0f) w._base = w._icon.localPosition;
@@ -898,9 +913,9 @@ namespace WiresStackify
 
     // Closing the inventory or the chest puts the button back at rest.
     // Nothing runs while it's open.
-    internal sealed class FeelReset : MonoBehaviour
+    internal sealed class StackifyFeelReset : MonoBehaviour
     {
-        public ButtonFeel Feel;
+        public StackifyButtonFeel Feel;
         private void OnDisable() { if (Feel != null) Feel.ResetNow(); }
     }
 }

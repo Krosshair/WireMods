@@ -10,7 +10,7 @@ namespace WiresStackify
     // cancellation conflicts with BOTH half pickup and continued drag-place.
     // Suppress ONLY that one right-click cancellation while holding an item
     // in the inventory. Other keyboard/closing cleanup stays native.
-    internal static class MouseDragGuard
+    internal static class StackifyMouseDragGuard
     {
         private static bool RightClickCancelsDrag(int button)
         {
@@ -18,7 +18,7 @@ namespace WiresStackify
             // MouseTweaks RMB while carrying means PLACE ONE, not CANCEL.
             // No right-click pickup from an inventory slot is implemented.
             // Native keyboard/ESC or inventory-close cleanup remains intact.
-            return pressed && !(button == 1 && MouseControls.HasHeldStack &&
+            return pressed && !(button == 1 && StackifyMouseControls.HasHeldStack &&
                                 InventoryGui.IsVisible());
         }
         // In native UpdateItemDrag the method only asks about RMB once.
@@ -30,7 +30,7 @@ namespace WiresStackify
             {
                 var list = new List<CodeInstruction>(original);
                 MethodInfo mouse = AccessTools.Method(typeof(ZInput), "GetMouseButton", new[] { typeof(int) });
-                MethodInfo replacement = AccessTools.Method(typeof(MouseDragGuard), nameof(RightClickCancelsDrag));
+                MethodInfo replacement = AccessTools.Method(typeof(StackifyMouseDragGuard), nameof(RightClickCancelsDrag));
                 int count = 0;
                 foreach (CodeInstruction instruction in list)
                     if (instruction.operand is MethodInfo call &&

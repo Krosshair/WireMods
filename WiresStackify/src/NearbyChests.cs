@@ -4,11 +4,11 @@ using UnityEngine;
 
 namespace WiresStackify
 {
-    // Every chest that's loaded, collected as they wake up; searched only
-    // when you quick stack or restock.
-    internal static class NearbyChests
+    // Every chest that's loaded, collected as they wake up. One list for
+    // the pouches and for crafting from chests.
+    internal static class StackifyNearbyChests
     {
-        private static readonly List<Container> All = new List<Container>();
+        internal static readonly List<Container> All = new List<Container>();
 
         internal static readonly AccessTools.FieldRef<Container, ZNetView> NView =
             AccessTools.FieldRefAccess<Container, ZNetView>("m_nview");
@@ -27,7 +27,11 @@ namespace WiresStackify
         {
             private static void Postfix(Container __instance)
             {
-                if (NView(__instance) != null) All.Add(__instance);
+                if (NView(__instance) == null) return;
+                All.Add(__instance);
+                // Crafting is off with the standalone mod installed.
+                if (WiresStackify.Crafting.StackifyCraftingPlugin.Instance != null)
+                    WiresStackify.Crafting.StackifyContainerRegistry.Register(__instance);
             }
         }
 
@@ -56,7 +60,10 @@ namespace WiresStackify
             if (onlyThisChest || range <= 0f || !AreaAllowed()) return list;
             bool single = IsTrueSingleplayer();
             long id = player.GetPlayerID();
-            foreach (Container c in InRange(player.transform.position, range))
+            List<Container> near = InRange(player.transform.position, range);
+            Vector3 from = player.transform.position;
+            near.Sort((a, b) => (a.transform.position - from).sqrMagnitude.CompareTo((b.transform.position - from).sqrMagnitude));
+            foreach (Container c in near)
                 if (c != current && CanUse(c, id, single)) list.Add(c);
             return list;
         }
@@ -78,6 +85,8 @@ namespace WiresStackify
             ZNetView nv = NView(c);
             Player owner = nv.GetComponent<Player>();
             if (owner != null && owner != Player.m_localPlayer) return false;
+            // never your gravestone or the Obliterator: nothing belongs there
+            if (c.GetComponentInParent<TombStone>() != null || c.GetComponentInParent<Incinerator>() != null) return false;
             if (!CheckAccess(c, playerId)) return false;
             if (c.m_checkGuardStone && !PrivateArea.CheckAccess(c.transform.position, 0f, true, false)) return false;
             Piece piece = PieceOf(c);

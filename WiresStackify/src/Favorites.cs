@@ -12,20 +12,20 @@ namespace WiresStackify
 {
     // Favorited items (every item of that kind) and favorited slots, per
     // character, saved next to the config. Quick stacking leaves them alone.
-    internal sealed class Favorites
+    internal sealed class StackifyFavorites
     {
-        private static readonly Dictionary<long, Favorites> ByPlayer = new Dictionary<long, Favorites>();
+        private static readonly Dictionary<long, StackifyFavorites> ByPlayer = new Dictionary<long, StackifyFavorites>();
 
 
         private readonly string _path;
         private readonly HashSet<Vector2i> _slots = new HashSet<Vector2i>();
         private readonly HashSet<string> _items = new HashSet<string>();
 
-        internal static Favorites For(Player p)
+        internal static StackifyFavorites For(Player p)
         {
             long id = p.GetPlayerID();
-            Favorites f;
-            if (!ByPlayer.TryGetValue(id, out f)) ByPlayer[id] = f = new Favorites(id);
+            StackifyFavorites f;
+            if (!ByPlayer.TryGetValue(id, out f)) ByPlayer[id] = f = new StackifyFavorites(id);
             return f;
         }
 
@@ -40,7 +40,7 @@ namespace WiresStackify
             StackifyButtons.RefreshHoverSoon();
         }
 
-        private Favorites(long id)
+        private StackifyFavorites(long id)
         {
             _path = Path.Combine(Paths.ConfigPath, "WiresStackify_favorites_" + id + ".txt");
             if (File.Exists(_path)) Load();
@@ -153,7 +153,7 @@ namespace WiresStackify
             Vector2i pos = ButtonPos(grid, handler.gameObject);
             if (pos == new Vector2i(-1, -1)) return true;
             if (!left && grid != InventoryGui.instance.m_playerGrid) return true;
-            Favorites fav = For(Player.m_localPlayer);
+            StackifyFavorites fav = For(Player.m_localPlayer);
             bool on;
             if (!left) { fav.ToggleSlot(pos); on = fav.IsSlotFavorited(pos); }
             else
@@ -291,7 +291,7 @@ namespace WiresStackify
             InventoryGui gui = InventoryGui.instance;
             if (player == null || gui == null) return;
 
-            Favorites fav = For(player);
+            StackifyFavorites fav = For(player);
             DrawGrid(gui.m_playerGrid, player.GetInventory(), fav, true);
             Container container = StackifyPlugin.CurrentContainer(gui);
             if (container != null)
@@ -299,7 +299,7 @@ namespace WiresStackify
         }
 
         private static void DrawGrid(InventoryGrid grid, Inventory inventory,
-            Favorites fav, bool personal)
+            StackifyFavorites fav, bool personal)
         {
             if (grid == null || inventory == null) return;
             List<InventoryElement> elements = GridElements(grid);
@@ -309,7 +309,7 @@ namespace WiresStackify
         }
 
         private static void DrawSlot(InventoryElement element, Inventory inventory,
-            Favorites fav, bool personal)
+            StackifyFavorites fav, bool personal)
         {
             if (element == null || inventory == null) return;
             Vector2i position = element.Position;

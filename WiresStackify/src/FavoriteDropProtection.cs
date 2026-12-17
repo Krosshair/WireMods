@@ -6,7 +6,7 @@ namespace WiresStackify
     // ultimately call Humanoid.DropItem. Intercept only a real
     // world drop, never an inventory/container transfer.
     [HarmonyPatch(typeof(Humanoid), nameof(Humanoid.DropItem))]
-    internal static class FavoriteDropProtection
+    internal static class StackifyFavoriteDropProtection
     {
         [HarmonyPrefix]
         private static bool Prefix(Humanoid __instance, Inventory inventory,
@@ -17,7 +17,7 @@ namespace WiresStackify
                 item.m_shared == null)
                 return true;
 
-            Favorites favorites = Favorites.For(player);
+            StackifyFavorites favorites = StackifyFavorites.For(player);
             Inventory source = inventory ?? player.GetInventory();
             bool favoriteItem = favorites.IsItemFavorited(item.m_shared);
             bool favoriteSlot = source == player.GetInventory() &&

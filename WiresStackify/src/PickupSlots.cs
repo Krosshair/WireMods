@@ -6,7 +6,7 @@ namespace WiresStackify
     // favorited slot if their type is favorited. Ordinary items avoid
     // favorited slots unless all other slots are full. Existing stacks
     // still merge normally; manual slot placement remains untouched.
-    internal static class PickupSlots
+    internal static class StackifyPickupSlots
     {
         private static ItemDrop.ItemData _adding;
 
@@ -33,7 +33,7 @@ namespace WiresStackify
                 if (__result.x < 0) return;
                 Player p = Player.m_localPlayer;
                 if (p == null || __instance != p.GetInventory()) return;
-                Favorites fav = Favorites.For(p);
+                StackifyFavorites fav = StackifyFavorites.For(p);
                 bool favoriteItem = _adding != null && fav.IsItemFavorited(_adding.m_shared);
                 // Favorited items prefer empty favorite slots. Other items
                 // avoid those slots unless no ordinary slot is available.

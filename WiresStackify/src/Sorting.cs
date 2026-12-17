@@ -13,7 +13,7 @@ namespace WiresStackify
     // name, quality and stack size. Favorites, the hotbar and Equipment and
     // Quick Slots' rows aren't part of it at all: they never move and
     // nothing is put on their slots.
-    internal static class Sorting
+    internal static class StackifySorting
     {
         internal enum Mode { Type, Weight }
 
@@ -61,18 +61,18 @@ namespace WiresStackify
             {
                 StackifyPlugin.DropDragItem();
                 Inventory inv = player.GetInventory();
-                List<ItemDrop.ItemData> mine = Sort(inv, Favorites.For(player), StackifyPlugin.MainRows(inv, player), mode);
+                List<ItemDrop.ItemData> mine = Sort(inv, StackifyFavorites.For(player), StackifyPlugin.MainRows(inv, player), mode);
                 moved += mine.Count;
                 if (mine.Count > 0) StackifyEffects.Runner.Get().StartCoroutine(Ripple(gui.m_playerGrid, mine));
                 Container open = StackifyPlugin.CurrentContainer(gui);
                 foreach (Container c in chests)
                 {
                     if (c == null) continue;
-                    ZNetView nv = NearbyChests.NView(c);
+                    ZNetView nv = StackifyNearbyChests.NView(c);
                     if (nv == null || !nv.IsValid()) continue;
                     if (StackifyPlugin.HasMuc || nv.IsOwner())
                     {
-                        List<ItemDrop.ItemData> m = Sort(c.GetInventory(), null, c.GetInventory().GetHeight(), mode, Favorites.For(player));
+                        List<ItemDrop.ItemData> m = Sort(c.GetInventory(), null, c.GetInventory().GetHeight(), mode, StackifyFavorites.For(player));
                         moved += m.Count;
                         if (m.Count > 0 && c == open) StackifyEffects.Runner.Get().StartCoroutine(Ripple(ContainerGrid(gui), m));
                     }
@@ -90,7 +90,7 @@ namespace WiresStackify
         {
             StackifyPlugin.DropDragItem();
             Inventory inv = player.GetInventory();
-            List<ItemDrop.ItemData> moved = Sort(inv, Favorites.For(player), StackifyPlugin.MainRows(inv, player), mode);
+            List<ItemDrop.ItemData> moved = Sort(inv, StackifyFavorites.For(player), StackifyPlugin.MainRows(inv, player), mode);
             Feedback(gui.m_playerGrid, moved);
             return moved.Count > 0;
         }
@@ -98,12 +98,12 @@ namespace WiresStackify
         private static bool SortChest(InventoryGui gui, Container chest, Mode mode)
         {
             StackifyPlugin.DropDragItem();
-            ZNetView nv = NearbyChests.NView(chest);
+            ZNetView nv = StackifyNearbyChests.NView(chest);
             if (nv == null || !nv.IsValid()) return false;
             if (StackifyPlugin.HasMuc || nv.IsOwner())
             {
                 List<ItemDrop.ItemData> moved = Sort(chest.GetInventory(), null, chest.GetInventory().GetHeight(), mode,
-                    Player.m_localPlayer != null ? Favorites.For(Player.m_localPlayer) : null);
+                    Player.m_localPlayer != null ? StackifyFavorites.For(Player.m_localPlayer) : null);
                 Feedback(ContainerGrid(gui), moved);
                 return moved.Count > 0;
             }
@@ -118,12 +118,12 @@ namespace WiresStackify
         {
             private static void Postfix(Container __instance)
             {
-                ZNetView nv = NearbyChests.NView(__instance);
+                ZNetView nv = StackifyNearbyChests.NView(__instance);
                 if (nv == null || nv.GetZDO() == null) return;
                 Container c = __instance;
                 nv.Register<int>(RpcName, (long sender, int mode) =>
                 {
-                    ZNetView own = NearbyChests.NView(c);
+                    ZNetView own = StackifyNearbyChests.NView(c);
                     if (own != null && own.IsOwner()) Sort(c.GetInventory(), null, c.GetInventory().GetHeight(), (Mode)mode);
                 });
             }
@@ -137,8 +137,8 @@ namespace WiresStackify
         // A container sorted by its owner on request uses no favorites. Returns the items that
         // ended up somewhere else, in sorted order (stacks merged into
         // others count).
-        private static List<ItemDrop.ItemData> Sort(Inventory inv, Favorites favorites, int rows, Mode mode,
-            Favorites inContainer = null)
+        private static List<ItemDrop.ItemData> Sort(Inventory inv, StackifyFavorites favorites, int rows, Mode mode,
+            StackifyFavorites inContainer = null)
         {
             bool hotbar = favorites == null || StackifyPlugin.SortHotbar.Value;
             List<ItemDrop.ItemData> items = new List<ItemDrop.ItemData>();
@@ -176,7 +176,7 @@ namespace WiresStackify
 
         // The free slots in the order items fill them: bottom row first,
         // left to right, like Quick Stack Store.
-        private static List<Vector2i> Slots(Inventory inv, int h, bool hotbar, Favorites favorites, HashSet<Vector2i> kept)
+        private static List<Vector2i> Slots(Inventory inv, int h, bool hotbar, StackifyFavorites favorites, HashSet<Vector2i> kept)
         {
             int w = inv.GetWidth(), top = hotbar ? 0 : 1;
             List<Vector2i> order = new List<Vector2i>();
@@ -259,7 +259,7 @@ namespace WiresStackify
             if (gui == null || Player.m_localPlayer == null) return;
             if (moved != null && moved.Count == 0) return;
             GameObject move = MoveSound(gui);
-            StackifyEffects.Runner.Get().StartCoroutine(Actions.After(Actions.ResultDelay, () => StackifyEffects.PlayUi(move)));
+            StackifyEffects.Runner.Get().StartCoroutine(StackifyActions.After(StackifyActions.ResultDelay, () => StackifyEffects.PlayUi(move)));
             if (moved != null) StackifyEffects.Runner.Get().StartCoroutine(Ripple(grid, moved)); // null: the chest's owner sorts it
         }
 
@@ -292,8 +292,8 @@ namespace WiresStackify
             for (int k = 1; k < n; k++) at[k] = at[k - 1] + gap * UnityEngine.Random.Range(0.6f, 1.4f);
 
             List<RectTransform> icons = new List<RectTransform>(n);
-            List<InventoryElement> elements = grid != null ? Favorites.GridElements(grid) : null;
-            Inventory inv = grid != null ? Favorites.GridInventory(grid) : null;
+            List<InventoryElement> elements = grid != null ? StackifyFavorites.GridElements(grid) : null;
+            Inventory inv = grid != null ? StackifyFavorites.GridInventory(grid) : null;
             int w = inv != null ? inv.GetWidth() : 0;
             foreach (ItemDrop.ItemData it in moved)
             {

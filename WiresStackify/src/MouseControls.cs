@@ -14,7 +14,7 @@ namespace WiresStackify
     //  - a hotbar number over an item: swap it with that hotbar slot (the game's own drag and drop);
     //  - scroll down over an item (or holding one): one into the other inventory; scroll up: one back
     //    from the other inventory onto it. Never within the same inventory.
-    internal static class MouseControls
+    internal static class StackifyMouseControls
     {
         private static readonly AccessTools.FieldRef<InventoryGrid, Inventory> Inv = AccessTools.FieldRefAccess<InventoryGrid, Inventory>("m_inventory");
         private static readonly AccessTools.FieldRef<InventoryGui, ItemDrop.ItemData> DragItem = AccessTools.FieldRefAccess<InventoryGui, ItemDrop.ItemData>("m_dragItem");
@@ -46,7 +46,7 @@ namespace WiresStackify
             // Slot favorites belong only to the player's inventory; a chest
             // slot with the same coordinates is NOT a protected hotbar slot.
             if (p == null || item == null) return false;
-            Favorites fav = Favorites.For(p);
+            StackifyFavorites fav = StackifyFavorites.For(p);
             return fav.IsItemFavorited(item.m_shared) ||
                    (inv == p.GetInventory() && fav.IsSlotFavorited(item.m_gridPos));
         }
@@ -323,9 +323,13 @@ namespace WiresStackify
             InventoryGrid pg = PlayerGrid(gui);
             Vector2i hot = new Vector2i(k, 0);
             if (inv == Inv(pg) && pos == hot) return;
+            ItemDrop.ItemData there = Inv(pg).GetItemAt(k, 0);
+            int had = item.m_stack;
             SetupDrag.Invoke(gui, new object[] { item, inv, item.m_stack });
-            Selected.Invoke(gui, new object[] { pg, Inv(pg).GetItemAt(k, 0), hot, InventoryGrid.Modifier.Select });
+            Selected.Invoke(gui, new object[] { pg, there, hot, InventoryGrid.Modifier.Select });
             if (DragItem(gui) != null) ClearDrag(gui);
+            // as a UI sound, like your pickups and drops, only when something moved
+            if (Inv(pg).GetItemAt(k, 0) != there || item.m_stack != had) StackifyEffects.PlayUi(gui.m_moveItemEffects);
         }
 
         private static bool At(InventoryElement element, out InventoryGrid grid, out Vector2i pos)
@@ -340,8 +344,8 @@ namespace WiresStackify
         {
             private static void Postfix(InventoryElement __instance)
             {
-                if (__instance != null && __instance.GetComponent<SlotInput>() == null)
-                    __instance.gameObject.AddComponent<SlotInput>();
+                if (__instance != null && __instance.GetComponent<StackifySlotInput>() == null)
+                    __instance.gameObject.AddComponent<StackifySlotInput>();
             }
         }
 

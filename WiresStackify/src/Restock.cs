@@ -5,7 +5,7 @@ using UnityEngine;
 namespace WiresStackify
 {
     // Tops up your stacks from chests.
-    internal static class Restock
+    internal static class StackifyRestock
     {
         private sealed class Want
         {
@@ -24,7 +24,7 @@ namespace WiresStackify
             return limit > 0 ? Math.Min(max, limit) : max;
         }
 
-        private static bool ShouldRestock(ItemDrop.ItemData item, Favorites fav, bool hotbar)
+        private static bool ShouldRestock(ItemDrop.ItemData item, StackifyFavorites fav, bool hotbar)
         {
             int max = MaxFor(item.m_shared);
             ItemDrop.ItemData.ItemType t = item.m_shared.m_itemType;
@@ -34,6 +34,24 @@ namespace WiresStackify
                 (!StackifyPlugin.RestockOnlyAmmoAndFood.Value ||
                     t == ItemDrop.ItemData.ItemType.Ammo || t == ItemDrop.ItemData.ItemType.Consumable) &&
                 (!StackifyPlugin.RestockOnlyFavorites.Value || fav.IsFavorited(item));
+        }
+
+        // Why a restock topped nothing up. kind: only that item, from that chest.
+        internal static string Why(Player player, bool onlyThisChest, Container current, ItemDrop.ItemData kind = null)
+        {
+            List<Want> wants = kind != null ? WantsFor(player, kind) : NormalWants(player);
+            if (wants.Count == 0) return StackifyTexts.Get(StackifyTexts.Id.NothingToRestock);
+            List<Container> chests = kind == null
+                ? StackifyNearbyChests.ForPouch(player, onlyThisChest, current, StackifyPlugin.RestockRange.Value)
+                : new List<Container>();
+            if (kind != null && current != null) chests.Add(current);
+            foreach (Container c in chests)
+                foreach (ItemDrop.ItemData it in c.GetInventory().GetAllItems())
+                    foreach (Want want in wants)
+                        if (it.m_shared.m_name == want.Item.m_shared.m_name && it.m_quality == want.Item.m_quality &&
+                            (it.m_customData == null || it.m_customData.Count == 0))
+                            return StackifyTexts.Get(StackifyTexts.Id.Overencumbered);
+            return StackifyTexts.Get(onlyThisChest && chests.Count > 0 ? StackifyTexts.Id.ContainerEmpty : StackifyTexts.Id.NowhereToRestock);
         }
 
         // ---- Holding an item over the chest's pouch ----
@@ -67,7 +85,7 @@ namespace WiresStackify
 
         private static List<Want> NormalWants(Player player)
         {
-            Favorites fav = Favorites.For(player);
+            StackifyFavorites fav = StackifyFavorites.For(player);
             bool hotbar = StackifyPlugin.RestockHotbar.Value;
             List<Want> wants = new List<Want>();
             foreach (ItemDrop.ItemData it in player.GetInventory().GetAllItems())
@@ -98,7 +116,10 @@ namespace WiresStackify
             HashSet<Vector2i> touched = new HashSet<Vector2i>();
             float room = Room(player);
             bool took;
+            StackifyUndo.Start();
             FromChest(wants, inv, chest.GetInventory(), touched, ref room, out took);
+            StackifyUndo.Chest(chest);
+            StackifyUndo.Done(player, false);
             if (touched.Count > 0) StackifyPlugin.Changed(inv);
             List<StackifyEffects.Hit> hits = new List<StackifyEffects.Hit>();
             if (took) hits.Add(new StackifyEffects.Hit { Chest = chest, Count = touched.Count });
@@ -120,7 +141,8 @@ namespace WiresStackify
             HashSet<Vector2i> touched = new HashSet<Vector2i>();
             Container current = StackifyPlugin.CurrentContainer(InventoryGui.instance);
             List<StackifyEffects.Hit> hits = new List<StackifyEffects.Hit>();
-            foreach (Container c in NearbyChests.ForPouch(player, onlyThisChest, current, StackifyPlugin.RestockRange.Value))
+            StackifyUndo.Start();
+            foreach (Container c in StackifyNearbyChests.ForPouch(player, onlyThisChest, current, StackifyPlugin.RestockRange.Value))
             {
                 if (wants.Count == 0 || room <= 0f) break;
                 bool took;
@@ -128,12 +150,14 @@ namespace WiresStackify
                 if (c == current || StackifyPlugin.HasMuc) FromChest(wants, inv, c.GetInventory(), touched, ref room, out took);
                 else
                 {
-                    NearbyChests.Claim(c, true);
+                    StackifyNearbyChests.Claim(c, true);
                     FromChest(wants, inv, c.GetInventory(), touched, ref room, out took);
-                    NearbyChests.Claim(c, false);
+                    StackifyNearbyChests.Claim(c, false);
                 }
+                StackifyUndo.Chest(c);
                 if (took) hits.Add(new StackifyEffects.Hit { Chest = c, Count = touched.Count - before });
             }
+            StackifyUndo.Done(player, false);
             if (touched.Count > 0) StackifyPlugin.Changed(inv);
             if (touched.Count > 0) StackifyButtons.Feedback(StackifyEffects.Kind.Restock, touched.Count, onlyThisChest);
             StackifyEffects.Play(StackifyEffects.Kind.Restock, hits, current, player, onlyThisChest);
@@ -160,6 +184,7 @@ namespace WiresStackify
                     took = true;
                     touched.Add(want.Item.m_gridPos);
                     inv.MoveItemToThis(chest, it, take, want.Item.m_gridPos.x, want.Item.m_gridPos.y);
+                    StackifyUndo.Note(want.Item, take, want.Item.m_gridPos);
                     if (want.Have >= want.Max) { wants.RemoveAt(w); break; }
                 }
             }
@@ -175,7 +200,7 @@ namespace WiresStackify
             if (InventoryGui.instance == null) return new List<ItemDrop.ItemData>();
             Container current = StackifyPlugin.CurrentContainer(InventoryGui.instance);
             if (onlyThisChest && current == null) return new List<ItemDrop.ItemData>();
-            List<Container> chests = NearbyChests.ForPouch(player, onlyThisChest, current, StackifyPlugin.RestockRange.Value);
+            List<Container> chests = StackifyNearbyChests.ForPouch(player, onlyThisChest, current, StackifyPlugin.RestockRange.Value);
             return Simulate(NormalWants(player), chests, Room(player), out containers, out weight);
         }
 

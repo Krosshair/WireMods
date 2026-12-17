@@ -7,7 +7,7 @@ using UnityEngine.EventSystems;
 
 namespace WiresStackify
 {
-    internal enum StackAction { None, Sort, SortByWeight, QuickStack, Restock, QuickStackAndRestock, Everything }
+    internal enum StackifyStackAction { None, Sort, SortByWeight, QuickStack, Restock, QuickStackAndRestock, Everything, UndoQuickStack, UndoRestock }
 
     // Every action from the pouches and the panels goes through here, so
     // they all sound and move the same way:
@@ -17,61 +17,73 @@ namespace WiresStackify
     //              restock, the item move sound for a sort), then each
     //              chest it used, in turn
     //  nothing     just the rustle, and the pouch gives a quick squeeze
-    internal static class Actions
+    internal static class StackifyActions
     {
         internal const float ResultDelay = 0.1f; // rustle first, then the result
 
-        internal static void Do(StackAction action, bool chest)
+        internal static void Do(StackifyStackAction action, bool chest)
         {
             Player p = Player.m_localPlayer;
-            if (action == StackAction.None || p == null || p.IsTeleporting()) return;
+            if (action == StackifyStackAction.None || p == null || p.IsTeleporting()) return;
             Rustle();
             bool any = false;
             try
             {
                 switch (action)
                 {
-                    case StackAction.Sort:
-                    case StackAction.SortByWeight:
-                        bool weight = action == StackAction.SortByWeight;
-                        any = Sorting.Run(chest, weight ? Sorting.Mode.Weight : Sorting.Mode.Type);
+                    case StackifyStackAction.Sort:
+                    case StackifyStackAction.SortByWeight:
+                        bool weight = action == StackifyStackAction.SortByWeight;
+                        any = StackifySorting.Run(chest, weight ? StackifySorting.Mode.Weight : StackifySorting.Mode.Type);
                         if (any)
                         {
-                            ButtonFeel.Wiggle(chest, weight ? -1f : 1f);
-                            if (weight) WeightShake.Shake(chest);
+                            StackifyButtonFeel.Wiggle(chest, weight ? -1f : 1f);
+                            if (weight) StackifyWeightShake.Shake(chest);
                         }
                         break;
-                    case StackAction.QuickStack:
-                        any = QuickStack.Run(p, chest) > 0;
+                    case StackifyStackAction.QuickStack:
+                        any = StackifyQuickStack.Run(p, chest) > 0;
                         if (any) Later(p.m_pickupEffects);
+                        else Say(p, StackifyQuickStack.Why(p, chest, Open()));
                         break;
-                    case StackAction.Restock:
-                        any = Restock.Run(p, chest) > 0;
+                    case StackifyStackAction.Restock:
+                        any = StackifyRestock.Run(p, chest) > 0;
                         if (any) Later(p.m_dropEffects);
+                        else Say(p, StackifyRestock.Why(p, chest, Open()));
                         break;
-                    case StackAction.QuickStackAndRestock:
-                        int stacked = QuickStack.Run(p, chest);
-                        int restocked = Restock.Run(p, chest);
+                    case StackifyStackAction.QuickStackAndRestock:
+                        int stacked = StackifyQuickStack.Run(p, chest);
+                        int restocked = StackifyRestock.Run(p, chest);
                         any = stacked > 0 || restocked > 0;
                         if (any) Later(stacked > 0 ? p.m_pickupEffects : p.m_dropEffects);
+                        else Say(p, StackifyQuickStack.Why(p, chest, Open()), StackifyRestock.Why(p, chest, Open()));
                         break;
-                    case StackAction.Everything:
+                    case StackifyStackAction.UndoQuickStack:
+                        any = StackifyUndo.QuickStack(p, chest) > 0;
+                        if (any) Later(p.m_dropEffects);
+                        break;
+                    case StackifyStackAction.UndoRestock:
+                        any = StackifyUndo.Restock(p, chest) > 0;
+                        if (any) Later(p.m_pickupEffects);
+                        break;
+                    case StackifyStackAction.Everything:
                         // Quick stack, restock, then sort your inventory and
                         // every chest either of them used.
                         StackifyEffects.Used.Clear();
-                        int s1 = QuickStack.Run(p, chest);
-                        int r1 = Restock.Run(p, chest);
+                        int s1 = StackifyQuickStack.Run(p, chest);
+                        int r1 = StackifyRestock.Run(p, chest);
                         List<Container> used = new List<Container>(StackifyEffects.Used);
                         StackifyEffects.Used.Clear();
-                        int sorted = Sorting.RunAll(used, Sorting.Mode.Type);
+                        int sorted = StackifySorting.RunAll(used, StackifySorting.Mode.Type);
                         any = s1 > 0 || r1 > 0 || sorted > 0;
                         if (s1 > 0 || r1 > 0) Later(s1 > 0 ? p.m_pickupEffects : p.m_dropEffects);
-                        if (sorted > 0) ButtonFeel.Wiggle(chest, 1f);
+                        if (sorted > 0) StackifyButtonFeel.Wiggle(chest, 1f);
+                        if (!any) Say(p, StackifyQuickStack.Why(p, chest, Open()), StackifyRestock.Why(p, chest, Open()));
                         break;
                 }
             }
             catch (Exception e) { StackifyPlugin.Log.LogWarning("Stackify action failed: " + e); }
-            if (!any) ButtonFeel.Squeeze(chest);
+            if (!any) StackifyButtonFeel.Squeeze(chest);
             StackifyButtons.RefreshHover();
         }
 
@@ -90,9 +102,9 @@ namespace WiresStackify
                 if (chest)
                 {
                     Container c = InventoryGui.instance != null ? StackifyPlugin.CurrentContainer(InventoryGui.instance) : null;
-                    moved = Restock.RunOnly(p, c, item);
+                    moved = StackifyRestock.RunOnly(p, c, item);
                 }
-                else if (from == p.GetInventory()) moved = QuickStack.Run(p, false, null, item);
+                else if (from == p.GetInventory()) moved = StackifyQuickStack.Run(p, false, null, item);
             }
             catch (Exception e) { StackifyPlugin.Log.LogWarning("Stackify drop failed: " + e); }
             if (moved > 0)
@@ -100,8 +112,24 @@ namespace WiresStackify
                 StackifyPlugin.DropDragItem();
                 Later(chest ? p.m_dropEffects : p.m_pickupEffects);
             }
-            else ButtonFeel.Squeeze(chest);
+            else
+            {
+                StackifyButtonFeel.Squeeze(chest);
+                if (chest) Say(p, StackifyRestock.Why(p, true, Open(), item));
+                else if (from == p.GetInventory()) Say(p, StackifyQuickStack.Why(p, false, null, item));
+            }
             StackifyButtons.RefreshHover();
+        }
+
+        private static Container Open()
+        {
+            return InventoryGui.instance != null ? StackifyPlugin.CurrentContainer(InventoryGui.instance) : null;
+        }
+
+        // Valheim's yellow message in the middle of the screen.
+        private static void Say(Player p, string why, string also = null)
+        {
+            p.Message(MessageHud.MessageType.Center, also == null || also == why ? why : why + "\n" + also);
         }
 
         // The empty-bag shake: the game's inventory closing rustle, light
@@ -132,15 +160,18 @@ namespace WiresStackify
 
         // ---- Which click does what (from the config) ----
 
-        internal static StackAction ForButton(int button, bool shift)
+        internal static StackifyStackAction ForButton(int button, bool shift)
         {
             switch (button)
             {
                 case 0: return (shift ? StackifyPlugin.ShiftLeftClick : StackifyPlugin.LeftClick).Value;
-                case 1: return (shift ? StackifyPlugin.ShiftRightClick : StackifyPlugin.RightClick).Value;
+                case 1:
+                    if (shift) return StackifyPlugin.ShiftRightClick.Value;
+                    bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+                    return (ctrl ? StackifyPlugin.CtrlRightClick : StackifyPlugin.RightClick).Value;
                 case 2: return (shift ? StackifyPlugin.ShiftMiddleClick : StackifyPlugin.MiddleClick).Value;
             }
-            return StackAction.None;
+            return StackifyStackAction.None;
         }
 
         internal static bool Shift()
@@ -150,16 +181,18 @@ namespace WiresStackify
 
         // Short: the container's pouch says once that it only works with
         // that container.
-        internal static string Describe(StackAction a)
+        internal static string Describe(StackifyStackAction a)
         {
             switch (a)
             {
-                case StackAction.Sort: return "sort by type";
-                case StackAction.SortByWeight: return "sort by weight";
-                case StackAction.QuickStack: return "quick stack";
-                case StackAction.Restock: return "restock";
-                case StackAction.QuickStackAndRestock: return "quick stack, restock";
-                case StackAction.Everything: return "quick stack, restock, sort all used";
+                case StackifyStackAction.Sort: return "sort by type";
+                case StackifyStackAction.SortByWeight: return "sort by weight";
+                case StackifyStackAction.QuickStack: return "quick stack";
+                case StackifyStackAction.Restock: return "restock";
+                case StackifyStackAction.QuickStackAndRestock: return "quick stack, restock";
+                case StackifyStackAction.Everything: return "quick stack, restock, sort all used";
+                case StackifyStackAction.UndoQuickStack: return "undo last quick stack";
+                case StackifyStackAction.UndoRestock: return "undo last restock";
             }
             return null;
         }
@@ -210,8 +243,8 @@ namespace WiresStackify
         {
             InventoryGui gui = InventoryGui.instance;
             if (gui == null || !InventoryGui.IsVisible() || source == null) return;
-            StackAction a = (Shift() ? StackifyPlugin.PanelShiftMiddleClick : StackifyPlugin.PanelMiddleClick).Value;
-            if (a == StackAction.None || StackifyPlugin.DragGo(gui) != null) return;
+            StackifyStackAction a = (Shift() ? StackifyPlugin.PanelShiftMiddleClick : StackifyPlugin.PanelMiddleClick).Value;
+            if (a == StackifyStackAction.None || StackifyPlugin.DragGo(gui) != null) return;
             RectTransform inv = gui.m_player, chest = gui.m_container;
             if (inv == null) return;
             bool chestOpen = StackifyPlugin.CurrentContainer(gui) != null && chest != null && chest.gameObject.activeInHierarchy;
@@ -238,11 +271,6 @@ namespace WiresStackify
                 v = top ? Mathf.Max(v, y) : Mathf.Min(v, y);
             }
             return v;
-        }
-
-        private static bool Over(RectTransform r, Vector2 screen)
-        {
-            return r.gameObject.activeInHierarchy && RectTransformUtility.RectangleContainsScreenPoint(r, screen, Cam(r));
         }
 
         private static Camera Cam(RectTransform r)

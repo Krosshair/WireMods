@@ -42,13 +42,16 @@ namespace WiresStackify
             Runner.Get().StartCoroutine(Sequence(kind, hits.ToArray(), player, chestButton));
         }
 
-        // One sequence at a time: a quick stack and restock done together
+        // A quick stack and restock done together
         // play one after the other instead of over each other.
-        private static int _playing;
+        private static int _playing, _startFrame;
 
         private static IEnumerator Sequence(Kind kind, Hit[] hits, Player player, bool chestButton)
         {
-            while (_playing > 0) yield return null;
+            // only those from the same click wait; a new click starts at once
+            bool together = Time.frameCount == _startFrame;
+            _startFrame = Time.frameCount;
+            while (together && _playing > 0) yield return null;
             _playing++;
             try
             {
@@ -60,7 +63,7 @@ namespace WiresStackify
         private static IEnumerable Steps(Kind kind, Hit[] hits, Player player)
         {
             // After the rustle and the result sound.
-            yield return new WaitForSecondsRealtime(Actions.ResultDelay + 0.08f);
+            yield return new WaitForSecondsRealtime(StackifyActions.ResultDelay + 0.08f);
             for (int i = 0; i < hits.Length; i++)
             {
                 if (i > 0) yield return new WaitForSecondsRealtime(Random.Range(0.105f, 0.24f));
@@ -113,13 +116,6 @@ namespace WiresStackify
             if (go == null) return;
             foreach (ZSFX sfx in go.GetComponentsInChildren<ZSFX>(true))
             {
-                // Locally created container action sounds are feedback,
-                // not environmental SFX. Keep their spatial direction,
-                // but route them through Valheim's dry GUI mixer.
-                AudioSource source = sfx.GetComponent<AudioSource>();
-                AudioMan audio = AudioMan.instance;
-                if (source != null && audio != null)
-                    source.outputAudioMixerGroup = audio.m_guiMixer;
                 sfx.m_maxConcurrentSources = 0;
                 if (clips != null && clips.Length > 0) sfx.m_audioClips = clips;
                 if (pitch > 0f) { sfx.m_minPitch *= pitch; sfx.m_maxPitch *= pitch; }
@@ -181,8 +177,7 @@ namespace WiresStackify
             return Player.m_localPlayer != null ? Player.m_localPlayer.transform.position : Vector3.zero;
         }
 
-        // Right next to you, a step toward the source, so you can still tell
-        // which way it is without it getting quieter with distance.
+        // Not used here any more. Kept because Wire's Acoustics 0.11.0 looks for it.
         internal static Vector3 Near(Vector3 source)
         {
             Vector3 ear = Ear();
@@ -194,68 +189,11 @@ namespace WiresStackify
         // Continue playing a container's own effects as before. If it has
         // no opening sound, play one of the vanilla chest opening sounds
         // instead. Carts, ships and other containers need no special case.
-        private static void PlayContainerOpening(Container container)
+        // The chest's opening sound, played the way its closing one is.
+        internal static void PlayContainerOpening(Container container)
         {
             if (container == null) return;
-            AudioClip[] clips = ChestClips();
-            EffectList effects = container.m_openEffects;
-            bool hasOpeningSound = false;
-            if (effects != null && effects.m_effectPrefabs != null)
-            {
-                foreach (EffectList.EffectData effect in effects.m_effectPrefabs)
-                {
-                    if (effect == null || !effect.m_enabled ||
-                        effect.m_prefab == null) continue;
-                    foreach (ZSFX sfx in effect.m_prefab.GetComponentsInChildren<ZSFX>(true))
-                    {
-                        if (sfx != null && sfx.enabled && sfx.m_playOnAwake &&
-                            sfx.m_audioClips != null && sfx.m_audioClips.Length > 0)
-                        {
-                            hasOpeningSound = true;
-                            break;
-                        }
-                    }
-                    if (hasOpeningSound) break;
-                }
-            }
-
-            Vector3 pos = Near(container.transform.position);
-            Quaternion rot = container.transform.rotation;
-            SpawnLocal(effects, pos, rot, clips);
-
-            if (!hasOpeningSound && _chestSoundPrefab != null)
-                PlayNow(_chestSoundPrefab, pos, rot, clips);
-        }
-
-        // Every chest opening sound in the game (all placeable chests), gathered once.
-        private static AudioClip[] _chestClips;
-        private static GameObject _chestSoundPrefab;
-        private static AudioClip[] ChestClips()
-        {
-            if (_chestClips != null || ZNetScene.instance == null) return _chestClips;
-            List<AudioClip> clips = new List<AudioClip>();
-            HashSet<AudioClip> seen = new HashSet<AudioClip>();
-            foreach (GameObject prefab in ZNetScene.instance.m_prefabs)
-            {
-                // Placed chests only (not carts, ships, graves or the like).
-                if (prefab == null || prefab.name.IndexOf("chest", System.StringComparison.OrdinalIgnoreCase) < 0 || prefab.GetComponent<Piece>() == null) continue;
-                Container c = prefab.GetComponent<Container>();
-                if (c == null || c.m_openEffects == null || c.m_openEffects.m_effectPrefabs == null) continue;
-                foreach (EffectList.EffectData d in c.m_openEffects.m_effectPrefabs)
-                {
-                    if (d == null || !d.m_enabled || d.m_prefab == null) continue;
-                    foreach (ZSFX sfx in d.m_prefab.GetComponentsInChildren<ZSFX>(true))
-                    {
-                        if (sfx.m_audioClips == null || sfx.m_audioClips.Length == 0) continue;
-                        if (_chestSoundPrefab == null && sfx.m_playOnAwake)
-                            _chestSoundPrefab = d.m_prefab;
-                        foreach (AudioClip clip in sfx.m_audioClips)
-                            if (clip != null && seen.Add(clip)) clips.Add(clip);
-                    }
-                }
-            }
-            _chestClips = clips.ToArray();
-            return _chestClips;
+            SpawnLocal(container.m_openEffects, container.transform.position, container.transform.rotation);
         }
 
         // Just the burst from the crafting station connection effect: its

@@ -1,7 +1,7 @@
 {
     "name": "WiresStackify",
-    "description": "Quick stack, restock and sort from one little pouch next to your armor and weight. Favorites stay put.",
-    "version_number": "0.2.4",
+    "description": "Improved inventory management, quick stack, restock and sort from one little pouch and craft, build and refuel from named chests.",
+    "version_number": "1.0.0",
     "website_url": "",
     "dependencies": []
 }

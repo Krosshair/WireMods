@@ -5,11 +5,11 @@ using UnityEngine;
 namespace WiresStackify
 {
     // Moves your items into chests that already hold the same item.
-    internal static class QuickStack
+    internal static class StackifyQuickStack
     {
         private static readonly HashSet<string> Names = new HashSet<string>();
 
-        private static bool ShouldStack(ItemDrop.ItemData item, Favorites fav, bool hotbar, int rows)
+        private static bool ShouldStack(ItemDrop.ItemData item, StackifyFavorites fav, bool hotbar, int rows)
         {
             return item.m_shared.m_maxStackSize > 1 && (item.m_gridPos.y > 0 || hotbar) && item.m_gridPos.y < rows && !fav.IsFavorited(item);
         }
@@ -20,7 +20,7 @@ namespace WiresStackify
         // hotbar.
         internal static List<ItemDrop.ItemData> Candidates(Player player, ItemDrop.ItemData only = null)
         {
-            Favorites fav = Favorites.For(player);
+            StackifyFavorites fav = StackifyFavorites.For(player);
             Inventory inv = player.GetInventory();
             bool hotbar = StackifyPlugin.QuickStackHotbar.Value;
             int rows = StackifyPlugin.MainRows(inv, player);
@@ -48,7 +48,7 @@ namespace WiresStackify
             List<ItemDrop.ItemData> items = Candidates(player, only);
             if (items.Count == 0) return result;
             HashSet<Container> used = new HashSet<Container>();
-            foreach (Container c in NearbyChests.ForPouch(player, onlyThisChest, current, StackifyPlugin.QuickStackRange.Value))
+            foreach (Container c in StackifyNearbyChests.ForPouch(player, onlyThisChest, current, StackifyPlugin.QuickStackRange.Value))
             {
                 Inventory chest = c.GetInventory();
                 Names.Clear();
@@ -71,6 +71,21 @@ namespace WiresStackify
             }
             chests = used.Count;
             return result;
+        }
+
+        // Why a quick stack moved nothing.
+        internal static string Why(Player player, bool onlyThisChest, Container current, ItemDrop.ItemData only = null)
+        {
+            List<ItemDrop.ItemData> items = Candidates(player, only);
+            if (items.Count == 0) return StackifyTexts.Get(StackifyTexts.Id.NothingToStack);
+            foreach (Container c in StackifyNearbyChests.ForPouch(player, onlyThisChest, current, StackifyPlugin.QuickStackRange.Value))
+                foreach (ItemDrop.ItemData held in c.GetInventory().GetAllItems())
+                    foreach (ItemDrop.ItemData it in items)
+                        if (held.m_shared.m_name == it.m_shared.m_name ||
+                            (StackifyPlugin.TrophiesTogether.Value && held.m_shared.m_itemType == ItemDrop.ItemData.ItemType.Trophy &&
+                             it.m_shared.m_itemType == ItemDrop.ItemData.ItemType.Trophy))
+                            return StackifyTexts.Get(onlyThisChest ? StackifyTexts.Id.ContainerFull : StackifyTexts.Id.ContainersFull);
+            return StackifyTexts.Get(onlyThisChest ? StackifyTexts.Id.NothingToStack : StackifyTexts.Id.NowhereToStack);
         }
 
         // onlyThisChest: the chest's own button, or Place stacks.
@@ -97,9 +112,10 @@ namespace WiresStackify
             }
 
             int moved = 0;
+            StackifyUndo.Start();
             Container current = chestOverride != null ? chestOverride : StackifyPlugin.CurrentContainer(InventoryGui.instance);
             List<StackifyEffects.Hit> hits = new List<StackifyEffects.Hit>();
-            foreach (Container c in NearbyChests.ForPouch(player, onlyThisChest, current, StackifyPlugin.QuickStackRange.Value))
+            foreach (Container c in StackifyNearbyChests.ForPouch(player, onlyThisChest, current, StackifyPlugin.QuickStackRange.Value))
             {
                 int n;
                 // The open chest is already yours; others are claimed while
@@ -107,12 +123,14 @@ namespace WiresStackify
                 if (c == current || StackifyPlugin.HasMuc) n = IntoChest(trophies, items, inv, c.GetInventory(), false);
                 else
                 {
-                    NearbyChests.Claim(c, true);
+                    StackifyNearbyChests.Claim(c, true);
                     n = IntoChest(trophies, items, inv, c.GetInventory(), false);
-                    NearbyChests.Claim(c, false);
+                    StackifyNearbyChests.Claim(c, false);
                 }
+                StackifyUndo.Chest(c);
                 if (n > 0) { moved += n; hits.Add(new StackifyEffects.Hit { Chest = c, Count = n }); }
             }
+            StackifyUndo.Done(player, true);
             if (moved > 0) StackifyPlugin.Changed(inv);
             if (moved > 0) StackifyButtons.Feedback(StackifyEffects.Kind.Stack, moved, onlyThisChest);
             StackifyEffects.Play(StackifyEffects.Kind.Stack, hits, current, player, onlyThisChest);
@@ -131,12 +149,18 @@ namespace WiresStackify
                     if (it.m_shared.m_itemType == ItemDrop.ItemData.ItemType.Trophy) { anyTrophy = true; break; }
                 if (anyTrophy)
                     for (int i = trophies.Count - 1; i >= 0; i--)
-                        if (chest.AddItem(trophies[i]))
+                    {
+                        int amount = trophies[i].m_stack;
+                        Vector2i slot = trophies[i].m_gridPos;
+                        bool all = chest.AddItem(trophies[i]);
+                        StackifyUndo.Note(trophies[i], all ? amount : amount - trophies[i].m_stack, slot);
+                        if (all)
                         {
                             inv.RemoveItem(trophies[i]);
                             trophies.RemoveAt(i);
                             moved++;
                         }
+                    }
             }
             if (items.Count > 0 && inChest.Count > 0)
             {
@@ -147,7 +171,12 @@ namespace WiresStackify
                 for (int i = items.Count - 1; i >= 0; i--)
                 {
                     ItemDrop.ItemData it = items[i];
-                    if (!Names.Contains(it.m_shared.m_name) || !chest.AddItem(it)) continue;
+                    if (!Names.Contains(it.m_shared.m_name)) continue;
+                    int amount = it.m_stack;
+                    Vector2i slot = it.m_gridPos;
+                    bool all = chest.AddItem(it);
+                    StackifyUndo.Note(it, all ? amount : amount - it.m_stack, slot);
+                    if (!all) continue;
                     inv.RemoveItem(it);
                     items.RemoveAt(i);
                     moved++;
@@ -165,7 +194,11 @@ namespace WiresStackify
             {
                 if (!StackifyPlugin.HoldToStack.Value) return true;
                 if (Player.m_localPlayer == null) return false;
-                if (granted) Run(Player.m_localPlayer, true, __instance);
+                if (granted)
+                {
+                    if (Run(Player.m_localPlayer, true, __instance) == 0)
+                        Player.m_localPlayer.Message(MessageHud.MessageType.Center, Why(Player.m_localPlayer, true, __instance));
+                }
                 else Player.m_localPlayer.Message(MessageHud.MessageType.Center, "$msg_inuse");
                 return false;
             }

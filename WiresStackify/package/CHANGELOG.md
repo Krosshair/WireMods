@@ -1,3 +1,19 @@
+## 1.0.0
+
+- Changed: "Smelting" chests feed the charcoal kiln too.
+- Added: craft, build, refuel and load machines from chests you name. Wire's Balanced Craft From Nearby Chests is now part of Stackify, and your settings carry over.
+- Added: while naming a chest, the rest of a name is filled in greyed and Tab takes it. Only names with something in the chest's reach are offered, taking turns group by group. The right of the box shows the chest, an arrow and pictures of what the name connects it to. For a name with nothing in reach you see every kind it could be, black for the undiscovered ones, and a ? if it connects to nothing. An empty box takes turns every second; typing the same letters again offers the next name. Left alone for 3 seconds, it takes turns again. The arrow lights up once what you typed connects. Works with My Little UI's renaming too.
+- Changed: swapping an item to the hotbar with a number key makes the item move sound.
+- Changed: the config is in numbered sections, each station, tool and machine has one line of names separated by commas, and old leftover lines are cleared. Your values carry over.
+- Fixed: quick stack and restock could use the Obliterator and your gravestone.
+- Added: when a quick stack or restock moves nothing, a message says why.
+- Added: undo. Right click a pouch to take your last quick stack back out of the chests, Ctrl + right click to put your last restock back. Chests have to be in reach.
+- Changed: chest sounds come from the chest itself.
+- Changed: a station, machine or chest you look at shows its crafting links only while your inventory is open.
+- Changed: a tool's links run from the chests to you.
+- Changed: quick stack and restock now go to the nearest chests first.
+- Changed: the equipment and quick slots of any inventory mod are left alone by quick stack and sort, not just Equipment and Quick Slots'.
+
 ## 0.2.4
 - Added: holding a stack, right click outside the inventory drops one of it on the ground (left click still drops the whole stack, as in the game).
 

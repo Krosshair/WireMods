@@ -6,15 +6,19 @@ using BepInEx.Bootstrap;
 using BepInEx.Configuration;
 using HarmonyLib;
 using UnityEngine;
+using Balanced = WiresStackify.Crafting.StackifyCraftingPlugin;
 
 namespace WiresStackify
 {
     [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
+    [BepInDependency("shudnal.MyLittleUI", BepInDependency.DependencyFlags.SoftDependency)]
+    // (so the standalone mod, where it's still installed, is loaded first)
+    [BepInDependency(Balanced.OldModGuid, BepInDependency.DependencyFlags.SoftDependency)]
     public sealed partial class StackifyPlugin : BaseUnityPlugin
     {
         public const string PluginGuid = "kajetan.valheim.stackify";
         public const string PluginName = "Wire's Stackify";
-        public const string PluginVersion = "0.2.4";
+        public const string PluginVersion = "1.0.0";
 
         internal static StackifyPlugin Instance;
         internal static BepInEx.Logging.ManualLogSource Log;
@@ -26,17 +30,13 @@ namespace WiresStackify
         }
 
 
-        private const string SecControls = "00 - Controls";
-        private const string SecStack = "01 - Quick Stacking";
-        private const string SecRestock = "02 - Restocking";
-        private const string SecNearby = "03 - Nearby Containers";
+        private const string SecControls = StackifyConfigLayout.Clicks, SecStack = StackifyConfigLayout.Stack, SecRestock = StackifyConfigLayout.Restock,
+            SecSort = StackifyConfigLayout.Sort, SecFavorites = StackifyConfigLayout.Favorites, SecNearby = StackifyConfigLayout.Containers;
         private const string OldSecNearby = "03 - Nearby Chests";
-        private const string SecFavorites = "04 - Favoriting";
-        private const string SecSort = "05 - Sorting";
 
-        internal static ConfigEntry<StackAction> LeftClick, RightClick, MiddleClick;
-        internal static ConfigEntry<StackAction> ShiftLeftClick, ShiftRightClick, ShiftMiddleClick;
-        internal static ConfigEntry<StackAction> PanelMiddleClick, PanelShiftMiddleClick;
+        internal static ConfigEntry<StackifyStackAction> LeftClick, RightClick, MiddleClick;
+        internal static ConfigEntry<StackifyStackAction> ShiftLeftClick, ShiftRightClick, ShiftMiddleClick, CtrlRightClick;
+        internal static ConfigEntry<StackifyStackAction> PanelMiddleClick, PanelShiftMiddleClick;
         internal static ConfigEntry<bool> DropOnPouch;
         internal static ConfigEntry<bool> HoverPreview;
 
@@ -75,8 +75,21 @@ namespace WiresStackify
             Log = Logger;
             BindConfig();
             _harmony = new Harmony(PluginGuid);
-            _harmony.PatchAll(typeof(StackifyPlugin).Assembly);
+            foreach (Type type in AccessTools.GetTypesFromAssembly(typeof(StackifyPlugin).Assembly))
+                if (type.Namespace == typeof(StackifyPlugin).Namespace) _harmony.CreateClassProcessor(type).Patch();
+            AddCrafting();
             Logger.LogInfo(PluginName + " " + PluginVersion + " loaded.");
+        }
+
+        // Crafting from named chests. With the standalone mod installed too, that one
+        // does it: both at once would take the materials twice. It never ran on a
+        // dedicated server, and still doesn't.
+        private void AddCrafting()
+        {
+            if (Paths.ProcessName.StartsWith("valheim_server", StringComparison.OrdinalIgnoreCase)) return;
+            if (Chainloader.PluginInfos.ContainsKey(Balanced.OldModGuid))
+                Logger.LogWarning("Balanced Craft From Nearby Chests is installed too, so Stackify leaves crafting from chests to it. It's part of Stackify now: you can remove it.");
+            else gameObject.AddComponent<Balanced>();
         }
 
         private void OnDestroy()
@@ -113,24 +126,31 @@ namespace WiresStackify
 
         private void BindConfig()
         {
-            const string actions = " Sort, SortByWeight, QuickStack, Restock, QuickStackAndRestock, Everything (quick stack, restock, then sort your inventory and every container used) or None.";
-            LeftClick = Bind(SecControls, "Left click", StackAction.QuickStack,
+            StackifyConfigLayout.Carry(Config);
+            const string actions = " Sort, SortByWeight, QuickStack, Restock, QuickStackAndRestock, Everything (quick stack, restock, then sort your inventory and every container used), UndoQuickStack, UndoRestock or None.";
+            LeftClick = Bind(SecControls, "Left click", StackifyStackAction.QuickStack,
                 "What left clicking a pouch does." + actions);
-            RightClick = Bind(SecControls, "Right click", StackAction.None,
+            // a config from before undo still has the old right click, which did nothing
+            bool beforeUndo = System.IO.File.Exists(Config.ConfigFilePath) &&
+                !System.IO.File.ReadAllText(Config.ConfigFilePath).Contains("Ctrl + right click");
+            RightClick = Bind(SecControls, "Right click", StackifyStackAction.UndoQuickStack,
                 "What right clicking a pouch does." + actions);
-            MiddleClick = Bind(SecControls, "Middle click", StackAction.Sort,
+            MiddleClick = Bind(SecControls, "Middle click", StackifyStackAction.Sort,
                 "What middle clicking a pouch does." + actions);
-            ShiftLeftClick = Bind(SecControls, "Shift + left click", StackAction.Restock,
+            CtrlRightClick = Bind(SecControls, "Ctrl + right click", StackifyStackAction.UndoRestock,
+                "What ctrl + right clicking a pouch does." + actions);
+            ShiftLeftClick = Bind(SecControls, "Shift + left click", StackifyStackAction.Restock,
                 "What shift + left clicking a pouch does." + actions);
-            ShiftRightClick = Bind(SecControls, "Shift + right click", StackAction.Everything,
+            ShiftRightClick = Bind(SecControls, "Shift + right click", StackifyStackAction.Everything,
                 "What shift + right clicking a pouch does." + actions);
-            ShiftMiddleClick = Bind(SecControls, "Shift + middle click", StackAction.SortByWeight,
+            ShiftMiddleClick = Bind(SecControls, "Shift + middle click", StackifyStackAction.SortByWeight,
                 "What shift + middle clicking a pouch does." + actions);
-            PanelMiddleClick = Bind(SecControls, "Middle click on a panel", StackAction.Sort,
+            PanelMiddleClick = Bind(SecControls, "Middle click on a panel", StackifyStackAction.Sort,
                 "What middle clicking your inventory or an open container does, for that one. Counts almost anywhere on screen: with a container open, the top part is your inventory and the bottom part the container; not over other windows." + actions);
-            PanelShiftMiddleClick = Bind(SecControls, "Shift + middle click on a panel", StackAction.SortByWeight,
+            PanelShiftMiddleClick = Bind(SecControls, "Shift + middle click on a panel", StackifyStackAction.SortByWeight,
                 "The same with shift held." + actions);
             MigrateControls();
+            if (beforeUndo && RightClick.Value == StackifyStackAction.None) RightClick.Value = StackifyStackAction.UndoQuickStack;
             DropOnPouch = Bind(SecControls, "Drop items on the pouch", true,
                 "Holding an item, click your pouch to quick stack every stack of it into the open and nearby containers, or a container's pouch to top up your stacks of it from that container.");
             HoverPreview = Bind(SecControls, "Hover preview", true,
@@ -201,8 +221,8 @@ namespace WiresStackify
             SortMergeStacks = Bind(SecSort, "Merge stacks", true,
                 "Part stacks of the same item are put together.");
 
-            ColorItem.SettingChanged += (s, e) => Favorites.MarkDirty();
-            ColorSlot.SettingChanged += (s, e) => Favorites.MarkDirty();
+            ColorItem.SettingChanged += (s, e) => StackifyFavorites.MarkDirty();
+            ColorSlot.SettingChanged += (s, e) => StackifyFavorites.MarkDirty();
         }
 
         // ---- Shared helpers ----
@@ -212,11 +232,11 @@ namespace WiresStackify
         // middle restock, shift: both). Still exactly those: the new ones.
         private static void MigrateControls()
         {
-            if (LeftClick.Value != StackAction.Sort || RightClick.Value != StackAction.QuickStack ||
-                MiddleClick.Value != StackAction.Restock || ShiftLeftClick.Value != StackAction.QuickStackAndRestock ||
-                ShiftRightClick.Value != StackAction.QuickStackAndRestock || ShiftMiddleClick.Value != StackAction.QuickStackAndRestock) return;
-            foreach (ConfigEntry<StackAction> e in new[] { LeftClick, RightClick, MiddleClick, ShiftLeftClick, ShiftRightClick, ShiftMiddleClick })
-                e.Value = (StackAction)e.DefaultValue;
+            if (LeftClick.Value != StackifyStackAction.Sort || RightClick.Value != StackifyStackAction.QuickStack ||
+                MiddleClick.Value != StackifyStackAction.Restock || ShiftLeftClick.Value != StackifyStackAction.QuickStackAndRestock ||
+                ShiftRightClick.Value != StackifyStackAction.QuickStackAndRestock || ShiftMiddleClick.Value != StackifyStackAction.QuickStackAndRestock) return;
+            foreach (ConfigEntry<StackifyStackAction> e in new[] { LeftClick, RightClick, MiddleClick, ShiftLeftClick, ShiftRightClick, ShiftMiddleClick })
+                e.Value = (StackifyStackAction)e.DefaultValue;
         }
 
         internal static bool HasMuc
@@ -228,20 +248,18 @@ namespace WiresStackify
             }
         }
 
-        // Equipment and Quick Slots adds its equipment and quick slot rows
-        // under your normal inventory rows. Those are its own: quick stack
-        // and sort never touch them.
-        private static bool? _hasEaqs;
-
-        // EAQS always appends three reserved rows after the normal inventory.
-        // All other rows remain sortable, including vanilla inventory upgrades.
+        // Your bag is as many rows as Valheim itself says you have. Inventory mods put
+        // their equipment and quick slots in rows under those: they're theirs, and quick
+        // stack and sort never touch them.
         internal static int MainRows(Inventory inv, Player player)
         {
             int height = inv.GetHeight();
             if (player == null || inv != player.GetInventory()) return height;
-            if (!_hasEaqs.HasValue)
-                _hasEaqs = Chainloader.PluginInfos.ContainsKey("randyknapp.mods.equipmentandquickslots");
-            return _hasEaqs.Value ? Mathf.Max(0, height - 3) : height;
+            // 4, or what bag upgrades have set
+            string value;
+            int rows;
+            if (!player.TryGetUniqueKeyValue("invrows", out value) || !int.TryParse(value, out rows)) rows = 4;
+            return Mathf.Min(height, rows);
         }
 
         internal static readonly AccessTools.FieldRef<InventoryGui, Container> CurrentContainer =
