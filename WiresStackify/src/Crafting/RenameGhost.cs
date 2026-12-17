@@ -13,12 +13,13 @@ namespace WiresStackify.Crafting
     // An empty box takes turns through them; what you type holds its name (and typing the
     // same again gives the next one) until you have left it alone for a few seconds. At the right of the box: the chest, an arrow
     // and pictures of what the name connects it to; with none of those in reach, every
-    // kind it could be, black for the ones you haven't discovered. The arrow lights up
+    // kind it could be, shadowed for the ones you haven't discovered. The arrow lights up
     // once what is typed already connects to something in reach. Our rename and My
     // Little UI's both use Valheim's text box, so this serves both.
     internal static class StackifyRenameGhost
     {
         private const float Turn = 1f, Idle = 3f; // a switch; how long typed text holds its name
+        private static readonly Color Unknown = new Color(0f, 0f, 0f, 0.5f); // not discovered yet
         private static Ghost _ghost;
 
         [HarmonyPatch(typeof(TextInput), "Show")]
@@ -409,9 +410,11 @@ namespace WiresStackify.Crafting
                         _seen.TryGetValue(text, out _held);
                         _seen[text] = _held + 1;
                     }
-                    Fit(text);
                     Reached(_naming, text, _probe);
                     _works = _probe.Count > 0;
+                    // a name that already connects gets nothing added: another word wouldn't count
+                    if (_works) _fits.Clear();
+                    else Fit(text);
                 }
                 _sign.color = _works ? _solid : _faint;
                 float since = Time.unscaledTime - _since;
@@ -464,7 +467,7 @@ namespace WiresStackify.Crafting
                         // a new beat never shows the picture that was just there
                         if (turned && _targets[i].Icon == _target.sprite) i = (i + 1) % _targets.Count;
                         _target.sprite = _targets[i].Icon;
-                        _target.color = _targets[i].Known ? Color.white : Color.black;
+                        _target.color = _targets[i].Known ? Color.white : Unknown;
                     }
                 }
                 _none.enabled = _targets.Count == 0;

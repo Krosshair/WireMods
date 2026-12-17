@@ -18,7 +18,7 @@ namespace WiresStackify
     {
         public const string PluginGuid = "kajetan.valheim.stackify";
         public const string PluginName = "Wire's Stackify";
-        public const string PluginVersion = "1.0.0";
+        public const string PluginVersion = "1.0.1";
 
         internal static StackifyPlugin Instance;
         internal static BepInEx.Logging.ManualLogSource Log;

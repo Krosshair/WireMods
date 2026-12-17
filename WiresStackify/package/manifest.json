@@ -1,7 +1,7 @@
 {
     "name": "WiresStackify",
     "description": "Improved inventory management, quick stack, restock and sort from one little pouch and craft, build and refuel from named chests.",
-    "version_number": "1.0.0",
+    "version_number": "1.0.1",
     "website_url": "",
     "dependencies": []
 }

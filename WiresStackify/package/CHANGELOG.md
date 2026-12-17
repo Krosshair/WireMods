@@ -1,3 +1,8 @@
+## 1.0.1
+
+- Fixed: the rename box no longer suggests another keyword once the name already connects to something.
+- Changed: pictures of things you haven't discovered are see-through shadows instead of solid black.
+
 ## 1.0.0
 
 - Changed: "Smelting" chests feed the charcoal kiln too.
