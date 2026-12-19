@@ -1,3 +1,7 @@
+## 0.9.3
+
+* Fixed: shadow crash when a building piece's renderer was removed by another mod. The piece is skipped and a warning is logged.
+
 ## 0.9.2
 
 * Changed: placing, breaking, opening and look changes redraw every shadow face in view in the same frame, instead of one face a frame.

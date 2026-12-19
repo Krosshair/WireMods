@@ -651,6 +651,7 @@ namespace WiresShadows
                 foreach (Walked p in Parts)
                 {
                     if ((p.Faces & bit) == 0) continue;
+                    if (p.R == null) { NoteDestroyedRenderer(); continue; }
                     if (p.Ripple != null)
                     {
                         // surfaces that move keep their own margin

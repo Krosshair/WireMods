@@ -130,9 +130,20 @@ namespace WiresShadows
             cb.SetGlobalFloat(EntryCountId, count);
         }
 
+        private static bool s_warnedDestroyed;
+        // Another mod (usually a batching mod) removed a renderer we still had cached.
+        internal static void NoteDestroyedRenderer()
+        {
+            if (s_warnedDestroyed) return;
+            s_warnedDestroyed = true;
+            Plugin.Log.LogWarning("A building piece's renderer was removed by another mod, probably a batching mod. " +
+                "Wire's Shadows skipped it. Batching mods like Valheim Build Optimization or PieceBatcher can conflict with Wire's Shadows.");
+        }
+
         private static void QueueShadowDraw(CommandBuffer cb, Renderer r, Mesh mesh, Material mat,
             int sub, int pass, int entryStart = -1, int entryCount = 0)
         {
+            if (r == null) { NoteDestroyedRenderer(); return; }
             if (mesh == null || mat == null || sub >= mesh.subMeshCount)
             {
                 BindShadowEntries(cb, entryStart, entryCount);
@@ -148,7 +159,11 @@ namespace WiresShadows
                 s_shadowDraws.Add(key, group);
                 return;
             }
-            if (group.Count == 0) group.Add(group.First.localToWorldMatrix);
+            if (group.Count == 0)
+            {
+                if (group.First == null) { group.First = r; return; }
+                group.Add(group.First.localToWorldMatrix);
+            }
             group.Add(r.localToWorldMatrix);
         }
 
@@ -164,7 +179,10 @@ namespace WiresShadows
                     boundStart = key.EntryStart; boundCount = key.EntryCount;
                 }
                 if (group.Count == 0)
-                    cb.DrawRenderer(group.First, key.Mat, key.Sub, key.Pass);
+                {
+                    if (group.First != null) cb.DrawRenderer(group.First, key.Mat, key.Sub, key.Pass);
+                    else NoteDestroyedRenderer();
+                }
                 else
                 {
                     if (!key.Mat.enableInstancing) key.Mat.enableInstancing = true;
