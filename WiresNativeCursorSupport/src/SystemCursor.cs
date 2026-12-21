@@ -38,6 +38,13 @@ namespace WiresNativeCursorSupport
         internal static void Refresh()
         {
             if (!s_enabled) return;
+            // XDefineCursor replaces the window cursor even when Unity has hidden it.
+            if (Application.platform == RuntimePlatform.LinuxPlayer &&
+                (!Cursor.visible || Cursor.lockState == CursorLockMode.Locked))
+            {
+                s_current = null;
+                return;
+            }
             if (!s_active)
             {
                 if (!InitializeBackend()) return;

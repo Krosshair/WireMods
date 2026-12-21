@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.4.5
+- Fixed: the cursor could remain visible when Valheim hides it on native Linux.
+
 ## 0.4.4
 - Fixed: Valheim's cursor no longer flashes for a moment when the cursor appears, such as when opening the inventory or menu.
 
