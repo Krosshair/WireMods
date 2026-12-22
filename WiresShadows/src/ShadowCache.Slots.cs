@@ -14,10 +14,31 @@ namespace WiresShadows
         // individual Release is quadratic in the number of changed slots.
         private bool _batchingReassign;
 
-        private void Reassign() { ReassignCore(); }
         // The benchmark runs this ranking at each phase, so a phase doesn't wait for the next one.
         internal static void ReassignNow() { if (Instance != null) Instance.Reassign(); }
-        private void ReassignCore()
+        // A light found to be on a character after all: not ours to cache. Same as a light
+        // registered when already carried (only real torches get the game's shadows).
+        private void HandToCharacter(Tracked t)
+        {
+            Release(t); DropKept(t);
+            Unsuppress(t);
+            ByLight.Remove(t.Light);
+            Lights.Remove(t);
+            MovingLight(t.Light, true, "carried");
+        }
+
+        // Valheim creates a held or sheathed item on its own and attaches it afterwards, so its
+        // light was registered as one standing still. Put right here, also with the cache off:
+        // Reassign only looks at a light again for its first few seconds.
+        internal static void ItemAttached(GameObject item)
+        {
+            if (Instance == null || item == null || item.GetComponentInParent<Character>() == null) return;
+            foreach (Light light in item.GetComponentsInChildren<Light>(true))
+                if (ByLight.TryGetValue(light, out Tracked t))
+                    Instance.HandToCharacter(t);
+        }
+
+        private void Reassign()
         {
             bool off = Plugin.Shadows.Value == Plugin.ShadowMode.Off;
             if (!Plugin.CachedShadows || !Plugin.UseShader.Value || CasterShader == null || off || !EnsureResources())
@@ -90,13 +111,7 @@ namespace WiresShadows
                 if (!t.Item && Time.time - t.RegisteredAt > SettleChecks) continue;
                 if (light.GetComponentInParent<Character>() != null)
                 {
-                    Release(t); DropKept(t);
-                    Unsuppress(t);
-                    ByLight.Remove(light);
-                    Lights.RemoveAt(i);
-                    // Same existing behavior as a carried light registered
-                    // after parenting. Only real torches get native shadows.
-                    MovingLight(light, true, "carried");
+                    HandToCharacter(t);
                     continue;
                 }
                 // A loose item's glow is tiny (spare slots only, no moving maps); one on a stand
@@ -116,7 +131,7 @@ namespace WiresShadows
                 if (_active && !t.Suppressed) Suppress(t);
                 t.Reach = Reach(t, at);
                 t.Priority = Priority(t, eye);
-                t.WantTier = _tiered ? Mathf.Min(WantTier(t, main) + _squeeze, TierCount - 1) : 0;
+                t.WantTier = Mathf.Min(WantTier(t, main) + _squeeze, TierCount - 1);
             }
             Lights.Sort(ByPriority);
 
@@ -133,33 +148,12 @@ namespace WiresShadows
                                            !Allowed(_slots[sl])))
                     Release(_slots[sl]);
             }
-            // The existing coroutine budgets new shadow-map faces; avoid
-            // synchronous 6-face builds here that bypass its frame budget.
-            // A near-tier upgrade renders in an extra slot while the existing
-            // distant map stays visible. Up to three promotions at once (MaxPromotions)
-            // to keep the normal one-face-per-frame render budget responsive.
+            // Lights moved to a near slot this pass, at most MaxPromotions.
             int promotions = 0;
-            for (int s = 0; s < _near; s++)
-                if (_slots[s] != null && _slots[s].PromotionFrom != null)
-                    promotions++;
             int total = _slots.Length;
             int ultraStart = UltraStart;
             foreach (Tracked t in Lights)
             {
-                if (t.PromotionTo != null)
-                {
-                    Tracked pending = t.PromotionTo;
-                    if (t.Slot < _near || t.Tiny || t.Reach > maxDist)
-                        Release(pending);
-                    else
-                    {
-                        // Keep eviction priority accurate without restarting
-                        // a six-face render already in progress.
-                        pending.Priority = t.Priority;
-                        pending.Reach = t.Reach;
-                    }
-                    continue;
-                }
                 if (!Allowed(t))
                 {
                     t.NearEligibleSince = -1f;
@@ -177,24 +171,19 @@ namespace WiresShadows
                     }
                     continue;
                 }
-                // Full-size maps go to the best-ranked lights for as many as there are full-size
-                // slots (Lights is sorted, best first), the rest get low-res ones. A light used to
-                // need a priority under a fixed cutoff, reached only once you were close and
-                // looking at it, so its upgrade showed while free full-size slots sat empty.
-                bool wantNear = !t.Tiny;
+                // Near slots go to the best-ranked lights (Lights is sorted, best first), the rest get distant ones.
                 int slot;
                 if (t.Slot >= 0)
                 {
-                    // Moved up into view on a distant map: switch to a full-size
-                    // one (one per pass; the rest keep their distant map till then).
-                    if (promotions >= MaxPromotions || t.Slot < _near || !wantNear)
+                    // In a distant slot and ranked for a near one, where moving shadows aren't
+                    // capped: it goes there with its map.
+                    if (promotions >= MaxPromotions || t.Slot < _near || t.Tiny)
                     {
                         t.NearEligibleSince = -1f;
                         continue;
                     }
-                    // Already visible with a valid cached map: require a
-                    // stable near-tier demand before spending six captures.
-                    // Unready maps and loading-screen preloads are unaffected.
+                    // A light in view only once it has ranked that high for a moment, so
+                    // turning round doesn't send lights back and forth.
                     if (t.Ready && KeepReadyVisibleSlot(t) && !Loading() &&
                         Time.time >= _fillUntil)
                     {
@@ -208,88 +197,59 @@ namespace WiresShadows
                     slot = FindSlot(0, _near, t.Priority, true);
                     if (slot < 0)
                         continue;
-                    if (KeepReadyVisibleSlot(t))
-                    {
-                        t.NearEligibleSince = -1f;
-                        BeginNearPromotion(t, slot);
-                        promotions++;
-                        continue;
-                    }
-                    // Offscreen/unready maps can use the existing direct move.
                     t.NearEligibleSince = -1f;
-                    Release(t);
+                    MoveSlot(t, slot);
                     promotions++;
+                    continue;
                 }
                 else if (t.Tiny)
                     slot = Mathf.Max(FindSlot(_near, total, t.Priority, false), FindSlot(0, _near, t.Priority, false));
-                else if (wantNear)
+                else
                 {
                     slot = FindSlot(0, _near, t.Priority, true);
                     if (slot < 0) slot = FindSlot(_near, total, t.Priority, true);
-                }
-                else
-                {
-                    slot = FindSlot(_near, total, t.Priority, true);
-                    if (slot < 0) slot = FindSlot(0, _near, t.Priority, false);
                 }
                 if (slot < 0 && t.Slot < 0 && _ultra > 0)
                     slot = FindSlot(ultraStart, total, t.Priority, true); // distant tier full
                 if (slot < 0)
                     continue;
-                // A light promoted or switched between slot tiers previously
-                // re-rendered synchronously during loading; now all such changes
-                // use the same bounded background rendering queue.
-                bool moving = t.ReleasedFrame == Time.frameCount;
                 Take(t, slot);
-                if (moving && (slot >= _near || promotions < MaxPromotions))
-                {
-                    if (slot < _near) promotions++;
-                    // The existing renderer prioritizes this fresh map.
-                    // A portal exit must not force a synchronous six-face
-                    // render outside the shared loading-frame budget.
-                    continue;
-                }
-                // Do not bypass the RenderDirty frame budget on teleport.
-                // It renders urgent nearby maps first while Loading() is true
-                // and fades unfinished maps in once the world becomes visible.
+                // pushed out of its slot this pass, straight into a near one
+                if (slot < _near && t.ReleasedFrame == Time.frameCount) promotions++;
             }
             // Sized maps: preserve cached quality and reduce churn when moving
             // across tier boundaries. The existing map remains usable, so a
             // downgrade is not urgent. Upgrades still begin immediately.
-            if (_tiered)
+            foreach (Tracked t in _slots)
             {
-                foreach (Tracked t in _slots)
+                if (t == null || t.Light == null || t.Slot < 0 || _mapTier[t.Slot] < 0f)
+                    continue;
+                int mapped = (int)_mapTier[t.Slot];
+                // Only ever bigger. Stepping away used to re-render a map smaller after a few
+                // seconds and walking back re-rendered it bigger again: two whole maps for the
+                // same shadows, over and over while walking round a base. A smaller map only
+                // saves video memory, and when that runs short ShrinkOversized still makes room.
+                bool upgrade = t.WantTier < mapped;
+
+                // A size-only redraw was queued but the player moved back
+                // before it started: cancel it. No geometry change has
+                // happened (any real change clears SizeOnly).
+                if (t.Dirty && t.SizeOnly && t.Face < 0 && !upgrade &&
+                    t.DirtyFaces == 0 && !t.Interact)
                 {
-                    if (t == null || t.Light == null || t.Slot < 0 || _mapTier[t.Slot] < 0f)
-                        continue;
-                    int mapped = (int)_mapTier[t.Slot];
-                    // Only ever bigger. Stepping away used to re-render a map smaller after a few
-                    // seconds and walking back re-rendered it bigger again: two whole maps for the
-                    // same shadows, over and over while walking round a base. A smaller map only
-                    // saves video memory, and when that runs short ShrinkOversized still makes room.
-                    bool upgrade = t.WantTier < mapped;
-
-                    // A size-only redraw was queued but the player moved back
-                    // before it started: cancel it. No geometry change has
-                    // happened (any real change clears SizeOnly).
-                    if (t.Dirty && t.SizeOnly && t.Face < 0 && !upgrade &&
-                        t.DirtyFaces == 0 && !t.Interact)
-                    {
-                        t.Dirty = false;
-                        t.SizeOnly = false;
-                    }
-
-                    if (!upgrade || !t.Ready || t.Dirty || t.Face >= 0 ||
-                        t.PromotionTo != null || t.PromotionFrom != null)
-                        continue;
-                    t.Dirty = true;
-                    t.DirtyAt = Time.time;
-                    t.SizeOnly = true;
+                    t.Dirty = false;
+                    t.SizeOnly = false;
                 }
-                Relax();
-                CompactPools();
-                SizePoolsForWaiting();
+
+                if (!upgrade || !t.Ready || t.Dirty || t.Face >= 0)
+                    continue;
+                t.Dirty = true;
+                t.DirtyAt = Time.time;
+                t.SizeOnly = true;
             }
+            Relax();
+            CompactPools();
+            SizePoolsForWaiting();
             }
             finally
             {
@@ -312,9 +272,6 @@ namespace WiresShadows
         // sudden leakage followed by a one-second shadow fade-in.
         // Existing on-screen maps stay mapped until the light is gone,
         // actually out of shadow distance, or no longer in the view.
-        // Intentional tradeoff: an already-ready far-tier light can retain
-        // lower-resolution shadows until it leaves view, instead of making
-        // a destructive near-tier promotion while you watch.
         private static bool KeepReadyVisibleSlot(Tracked t)
         {
             if (t == null || !t.Ready || t.Light == null ||
@@ -327,97 +284,30 @@ namespace WiresShadows
                 new Bounds(t.Light.transform.position,
                     Vector3.one * (range * 2f)));
         }
-        // Preserve a visible 256px shadow while preparing its 1024px successor.
-        // The candidate is deliberately NOT in Lights/ByLight, and it does not
-        // touch Unity shadow suppression, animators, or flame movement.
-        // The existing RenderDirty coroutine renders the candidate as usual.
-        private void BeginNearPromotion(Tracked original, int nearSlot)
+        // A light's slot changed for another, empty one: its map, and a redraw of it in progress,
+        // go along. Its moving shadows are in the other pool there, drawn anew this frame.
+        private void MoveSlot(Tracked t, int slot)
         {
-            if (original.PromotionTo != null || _slots[nearSlot] != null)
-                return;
-            Tracked candidate = new Tracked
-            {
-                Light = original.Light,
-                Lod = original.Lod,
-                Slot = nearSlot,
-                Reach = original.Reach,
-                Priority = original.Priority,
-                Tiny = original.Tiny,
-                Item = original.Item,
-                Stand = original.Stand,
-                LitAt = original.LitAt,
-                Body = original.Body,
-                OriginalShadows = original.OriginalShadows,
-                OriginalShadowLod = original.OriginalShadowLod,
-                OriginalShadowStrength = original.OriginalShadowStrength,
-                OriginalShadowNearPlane = original.OriginalShadowNearPlane,
-                Sconce = original.Sconce,
-                FakeFlame = original.FakeFlame,
-                WantTier = original.WantTier,
-                Center = RestingPosition(original.Light),
-                PromotionFrom = original,
-                Dirty = true,
-                DirtyAt = Time.time
-            };
-            original.PromotionTo = candidate;
-            _slots[nearSlot] = candidate;
-            if (Time.time - original.LastNearPromotionAt < 15f)
-            original.LastNearPromotionAt = Time.time;
-            WakeRenders();
+            int from = t.Slot;
+            _slots[from] = null;
+            _slots[slot] = t;
+            t.Slot = slot;
+            _mapTier[slot] = _mapTier[from];
+            _mapCube[slot] = _mapCube[from];
+            _mapTier[from] = _mapCube[from] = -1f;
+            DropMoving(from);
         }
 
-        // Called only after all six near faces have been rendered and converted.
-        // Reassign the slot INDEX of the original Tracked object: event hooks,
-        // per-light animations, and registration all keep their original owner.
-        private void CompleteNearPromotion(Tracked candidate)
+        // A slot's moving shadows gone, their map free for another light.
+        private void DropMoving(int sl)
         {
-            Tracked original = candidate.PromotionFrom;
-            int nearSlot = candidate.Slot;
-            if (original == null || original.Light == null || original.PromotionTo != candidate ||
-                original.Slot < _near || original.Slot >= _slots.Length ||
-                nearSlot < 0 || nearSlot >= _near ||
-                _slots[nearSlot] != candidate || _slots[original.Slot] != original)
-            {
-                Release(candidate);
-                return;
-            }
-
-            int farSlot = original.Slot;
-            bool refresh = original.Dirty || original.Face >= 0 || original.DirtyFaces != 0 ||
-                           candidate.Dirty || candidate.DirtyFaces != 0;
-            AbortStage(original);
-            _slots[farSlot] = null;
-            _dynActive[farSlot] = 0f;
-            _dynFacesLast[farSlot] = 0;
-            _nativeMovingActive[farSlot] = 0f;
-            _pickupInvalidFaces[farSlot] = 0;
-            FreeDynSlot(farSlot);
-            FreeSlotMap(farSlot); // sized maps: the candidate's map is already on the near slot
-
-            // The candidate's native comparison map contains the completed
-            // high-res data. Preserve it by transferring ownership, not clearing.
-            _slots[nearSlot] = original;
-            original.Slot = nearSlot;
-            original.Center = candidate.CacheCenter;
-            original.CacheCenter = candidate.CacheCenter;
-            original.RootPos = candidate.RootPos;
-            original.RootRot = candidate.RootRot;
-            original.NativeCacheRange = candidate.NativeCacheRange;
-            original.Ready = true;
-            original.Face = -1;
-            original.Staged = false;
-            ClearDirtyFaces(original);
-            original.ListsReady = false;
-            original.Dirty = refresh;
-            original.DirtyAt = Time.time;
-            // Keep the previous fade strength; do not reveal an unshadowed frame.
-            original.PromotionTo = null;
-            candidate.PromotionFrom = null;
-            candidate.Slot = -1;
-            UploadDynActive();
-            UploadNativeMovingActive();
-            UpdateGlobals();
+            _dynActive[sl] = 0f;
+            _dynFacesLast[sl] = 0;
+            _nativeMovingActive[sl] = 0f;
+            _pickupInvalidFaces[sl] = 0;
+            FreeDynSlot(sl);
         }
+
         private int FindSlot(int from, int to, float priority, bool evict)
         {
             int worst = -1;
@@ -426,11 +316,8 @@ namespace WiresShadows
             {
                 if (_slots[sl] == null)
                     return sl;
-                // A near-slot placeholder already rendering a promoted map
-                // must finish (or be released by its owner), not be evicted
-                // by another light before its expensive faces are complete.
-                // Protect active face renders for the same reason.
-                if (evict && _slots[sl].PromotionFrom == null && _slots[sl].Face < 0 &&
+                // One being drawn finishes first.
+                if (evict && _slots[sl].Face < 0 &&
                     !KeepReadyVisibleSlot(_slots[sl]) && _slots[sl].Priority > worstPriority)
                 { worst = sl; worstPriority = _slots[sl].Priority; }
             }
@@ -445,12 +332,11 @@ namespace WiresShadows
         private Vector3 _lastForward;
         private float _nextTurnReassign;
         // Walking up to a light also re-ranks the slots (not only turning or the 1 s pass), so a
-        // light you're now close to gets its full-size map without waiting.
+        // light you're now close to gets a near slot without waiting.
         private Vector3 _lastReassignEye;
         private const float MovedReassign = 2f;
         private const int MaxPromotions = 3;
-        // A ready far map remains visible while walking. Don't replace it
-        // with a costly new six-face near map for a transient viewpoint.
+        // How long a light in view has to rank for a near slot before it moves there.
         private const float NearPromotionStableSeconds = 1.25f;
 
         // Whether the light is near enough to get shadows at all. LightLod
@@ -478,14 +364,8 @@ namespace WiresShadows
             Vector3 lp = t.Light.transform.position;
             float range = Range(t);
             float cameraDist = Vector3.Distance(lp, eye);
-            // Previously every light whose range contained the camera scored
-            // exactly zero. This made near-slot ranking effectively arbitrary
-            // indoors and delayed distant->near map promotions.
-            // Prefer a light whose illumination AND its cast shadows can
-            // affect the visible room, even when the emitter itself is
-            // farther from the camera. This only improves initial tier
-            // ranking; completed shadows and non-destructive promotions
-            // retain their existing no-pop behavior.
+            // Prefer a light whose light AND shadows can affect the visible room, even when the
+            // flame itself is farther from the camera.
             float influenceGap = Mathf.Max(0f, cameraDist - range);
             float p = 0.42f * influenceGap + 0.28f * cameraDist;
             if (!GeometryUtility.TestPlanesAABB(ReassignFrustum, new Bounds(lp, Vector3.one * (range * 2f))))
@@ -495,7 +375,7 @@ namespace WiresShadows
                 // In view: how much of the screen its light (and so its shadows) covers.
                 // Inside its reach that's all of it; further out, its reach's size against
                 // the distance (about its share of the view). A big one on screen wins a
-                // full-size map over a smaller one at the same distance, and a faint light
+                // near slot over a smaller one at the same distance, and a faint light
                 // (low intensity) counts for less than a bright one of the same size.
                 float screen = cameraDist <= range ? 1f : Mathf.Clamp01(range / cameraDist);
                 float bright = Mathf.Clamp01(SteadyIntensity(t) / 1.5f);
@@ -595,7 +475,7 @@ namespace WiresShadows
                 t.Dirty = false;
                 t.Ready = true;
                 t.Fade = ScreenOpaque() || !t.Light.enabled ? 1f : 0f;
-                // ReassignCore batches all slot uploads at its end. A dense
+                // Reassign batches all slot uploads at its end. A dense
                 // base can reuse dozens of kept maps during one pass; doing
                 // a full upload for each reuse defeats that batching.
                 if (!_batchingReassign) UpdateGlobals();
@@ -610,19 +490,6 @@ namespace WiresShadows
         private void Release(Tracked t)
         {
             if (t == null) return;
-            if (t.PromotionTo != null)
-            {
-                Tracked pending = t.PromotionTo;
-                t.PromotionTo = null;
-                pending.PromotionFrom = null;
-                Release(pending);
-            }
-            if (t.PromotionFrom != null)
-            {
-                if (t.PromotionFrom.PromotionTo == t)
-                    t.PromotionFrom.PromotionTo = null;
-                t.PromotionFrom = null;
-            }
             if (t.Slot < 0) return;
             CancelSearch(t);
             CancelPrep(t);
@@ -630,11 +497,8 @@ namespace WiresShadows
                 _slots[t.Slot] = null;
             if (t.Slot >= 0 && t.Slot < MaxSlots)
             {
-                _dynActive[t.Slot] = 0;
-                _dynFacesLast[t.Slot] = 0;
-                _nativeMovingActive[t.Slot] = 0f;
-                FreeDynSlot(t.Slot);
-                if (!KeepMap(t)) FreeSlotMap(t.Slot);
+                DropMoving(t.Slot);
+                if (!KeepMap(t)) { FreeSlotMap(t.Slot); HiddenPairs.Forget(t); }
             }
             if (t.Ready) t.ReleasedFrame = Time.frameCount;
             AbortStage(t);
@@ -670,15 +534,14 @@ namespace WiresShadows
         }
 
         // The mod off (Enabled, Shadows Off): the map pools and moving maps go back to the card.
-        // They are made again when it comes on. Without this they stayed until the game closed.
+        // They are made again when it comes on.
         private void FreeMapMemory()
         {
-            if (!_tiered && (_dynMaps == null || !_dynMaps.IsCreated())) return;
+            if (!_tiered) return;
             ReleaseTiers();
+            ReleaseNativeMovingResources();
             _tiered = false;
             _fitKey = int.MinValue;
-            if (_dynMaps != null) _dynMaps.Release();
-            if (_farDynMaps != null) _farDynMaps.Release();
         }
 
         private void ReleaseAll()
@@ -689,9 +552,6 @@ namespace WiresShadows
             foreach (Tracked t in _slots)
                 Release(t);
             DropAllKept(); // everything starts over: no map from before
-            System.Array.Clear(_nativeActive, 0, MaxSlots);
-            Shader.SetGlobalFloatArray(NativeActiveId, _nativeActive);
-            // Direct shader reset bypasses UploadArrayIfChanged: force next sync.
             Shader.SetGlobalFloat(CountId, 0);
         }
         // Only upload actual source positions when they change.

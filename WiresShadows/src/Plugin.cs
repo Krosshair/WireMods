@@ -19,7 +19,7 @@ namespace WiresShadows
     {
         public const string Guid = "wire.valheim.shadows";
         public const string Name = "Wire's Shadows";
-        public const string Version = "0.9.3";
+        public const string Version = "0.9.4";
 
         private const string BundleResource = "wiresshadows.bundle"; // the shaders, built into the DLL
 
@@ -37,10 +37,6 @@ namespace WiresShadows
 
         internal const float Distance = 60f;
         internal static ConfigEntry<bool> Benchmark;
-        // Kajetan's testing tools, only with BepInExconfigwire.valheim.shadows.dev present: the switches
-        // below. Without it they keep their
-        // defaults in memory and nothing of them is written to the config.
-        internal static bool Dev;
 
         internal static ConfigEntry<bool> ModAO;
         internal static ConfigEntry<bool> BurleyDiffuse;
@@ -56,7 +52,6 @@ namespace WiresShadows
         
         internal static ConfigEntry<bool> FlickerCulling;
         internal static ConfigEntry<float> FlickerDistance;
-        internal static bool BenchRunning; // the log is on while the benchmark runs
 
         internal static ConfigEntry<bool> UseShader;
 
@@ -76,15 +71,6 @@ namespace WiresShadows
 
         private ConfigEntry<T> Setting<T>(string section, string name, T value, string help) =>
             Setting(section, name, value, new ConfigDescription(help));
-
-        private ConfigFile _hidden;
-        private ConfigEntry<bool> DevSetting(string section, string name, bool value, string help)
-        {
-            if (Dev) return Setting(section, name, value, help);
-            if (_hidden == null)
-                _hidden = new ConfigFile(Path.Combine(Paths.ConfigPath, Guid + ".dev.cfg"), false) { SaveOnConfigSet = false };
-            return _hidden.Bind(section, name, value, help);
-        }
 
         private const string General = "1 - General", Look = "2 - Look", Falloff = "2.1 - Light Falloff", Speed = "3 - Performance", Testing = "4 - Testing";
 
@@ -122,15 +108,11 @@ namespace WiresShadows
         private void Awake()
         {
             Log = Logger;
-            Dev = File.Exists(Path.Combine(Paths.ConfigPath, Guid + ".dev"));
             UseShader = Setting(General, "Enabled", true,
                 "Master switch for Wire's Shadows. Off restores Valheim's lighting and shadows.");
             Shadows = Setting(General, "Shadows", ShadowMode.All,
                 "Which placed lights cast shadows. All: every light. Limited (not recommended): only the lights Valheim gives shadows (fires, braziers, hearths, lanterns); sconces, standing torches and the like get none. It only saves fps when many creatures are inside your lights' reach, and it saves video memory. Off: no shadows from placed lights. Passing effects (spells, a boss's fire) get none from the mod in any mode. Valheim's Point light shadows setting isn't used for placed lights.");
             Shadows.SettingChanged += (_, __) => ShadowCache.ShadowsSettingChanged();
-            // All rendering quality and capacity choices now use the working
-            // built-in defaults. They are not user-facing configuration toggles.
-            // Existing shadow fallbacks handle unsupported GPU formats.
 
             BurleyDiffuse = Setting(Look, "Enhanced shading", true,
                 new ConfigDescription("More natural shading from every light (Burley's diffuse, the one in Unity's Standard shader): rough surfaces such as ground, rock, wood and foliage brighten a little when the light is behind you, smooth ones darken a little at their edges. Looks softer and more believable. Off: Valheim's look. Needs Enabled on."),

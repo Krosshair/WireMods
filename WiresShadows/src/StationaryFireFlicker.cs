@@ -11,8 +11,7 @@ namespace WiresShadows
     // Vanilla's update sets the brightness first and only then works out and writes the
     // position: it returns right after the brightness, so the movement costs nothing.
     // Vanilla's intensity, fade, TTL and accessibility logic are unchanged.
-    // Covers all LightFlicker instances, including character-held torches
-    // whose genuine spatial shadows are handled by the game, not this mod.
+    // Covers every LightFlicker, held torches too (their shadows: ShadowCache.MovingLight).
     [HarmonyPatch(typeof(LightFlicker), nameof(LightFlicker.CustomUpdate))]
     internal static class StationaryFireFlicker
     {

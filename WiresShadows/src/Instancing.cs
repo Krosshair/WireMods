@@ -598,8 +598,6 @@ namespace WiresShadows
         // ---- The benchmarks ----
         internal static bool Active => s_active;
         internal static bool Busy => s_active && (s_pending.Count > 0 || s_reading > 0); // pieces still being taken over
-        internal static int Pieces => s_byPiece.Count;
-        internal static int Batches { get { int n = 0; foreach (Group g in s_groupList) if (g.Screen || g.Casts) n++; return n; } }
 
         private static int s_reading; // models being read back
 
@@ -623,7 +621,6 @@ namespace WiresShadows
         // ---- Each frame (ShadowCache.RunFrame, main camera, before it's culled) ----
         internal static void Frame(Camera cam)
         {
-            WearVisualCycle.Interrupt();
             if (!Wanted) { if (s_active) Disable(); return; }
             if (s_active && (s_bakedProbes != (LightmapSettings.lightProbes != null && LightmapSettings.lightProbes.count > 0) || !RefreshTextureArrays()))
             {
@@ -643,22 +640,17 @@ namespace WiresShadows
 
             if (!s_paused) ShadowCache.SyncLogBatches();
             HoldsDue();
-            Trace.Note("batch registration pending: " + s_pending.Count);
-            Trace.Begin(5);
             if (s_pending.Count > 0) RegisterPending();
-            Trace.End(5, "batch registration");
             foreach (Container chest in s_lids) if (chest != null) ShadowCache.LidFlipped(chest);
             s_lids.Clear();
             RigidFrame(cam);
             if (s_swinging.Count > 0) DoorsFollow();
-            Trace.Begin(5);
             if (!s_paused) SortFrame(cam.transform.position);
-            Trace.End(5, "batch sort");
             for (int i = 0; i < s_boundsDirty.Count; i++) SetBounds(s_boundsDirty[i]);
             s_boundsDirty.Clear();
 
             if (s_groups.Count == 0) return;
-            SendMeasured(); // also while Valheim's renderers draw: the cached maps take pieces from here (FaceCull)
+            Send(); // also while Valheim's renderers draw: the cached maps take pieces from here (FaceCull)
             if (s_paused) return; // Valheim's renderers draw
 
             // a newer pyramid to test against (every other frame), or none any more
@@ -731,10 +723,6 @@ namespace WiresShadows
         }
 
         // What changed since last frame goes to the GPU, and only that.
-        private static void SendMeasured()
-        {
-            Send();
-        }
         private static void Send()
         {
             for (int i = 0; i < s_poolUploads.Count; i++)
@@ -1958,7 +1946,8 @@ namespace WiresShadows
             LightId = Shader.PropertyToID("_WireLight"), FaceBitId = Shader.PropertyToID("_WireFaceBit"), SkipId = Shader.PropertyToID("_WireSkip"),
             DrawArgsId = Shader.PropertyToID("unity_IndirectDrawArgs"), CommandId = Shader.PropertyToID("unity_BaseCommandID");
 
-        // The batch a cached face takes this renderer part from, or -1: drawn by its renderer.
+        // How far a batched part reaches with its ripple, for redrawing only that patch of a face.
+        // False: not known, the whole face is redrawn.
         internal static bool TryBoundRippledFacePart(Renderer r, int sub, out Bounds box)
         {
             box = default;
@@ -2199,7 +2188,7 @@ namespace WiresShadows
         {
             s_faceCount = 0;
             if (!s_active || ids.Count == 0 || s_groups.Count == 0) return false;
-            SendMeasured(); // what changed since the frame's own (a piece broken last frame)
+            Send(); // what changed since the frame's own (a piece broken last frame)
             if (s_itemBuf == null || s_batchBuf == null || s_argsBuf == null || s_listBuf == null) return false;
 
             int n = ids.Count;

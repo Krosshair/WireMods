@@ -79,9 +79,9 @@ namespace WiresShadows
                 UpdateSwings();
             if (Placements.Count > 0)
                 UpdatePlacements();
-            UpdateStandHandoffs(); // Dropped items no longer need a static-map handoff.
+            UpdateStandHandoffs();
             if (!_active || !Plugin.UseShader.Value || !Plugin.CachedShadows ||
-                _dynMaps == null || !Batching ||
+                !Batching ||
                 _slots.Length == 0)
                 return;
             List<Character> characters = Character.GetAllCharacters();
@@ -111,6 +111,7 @@ namespace WiresShadows
                         t.Ready = false;
                         t.Face = -1;
                         t.Dirty = true;
+                        t.SizeOnly = false; // its map is gone, not just the wrong size
                         UpdateGlobals();
                         WakeRenders();
                     }
@@ -361,12 +362,7 @@ namespace WiresShadows
                 }
                 return;
             }
-            // GPU pool growth can involve gigabytes of texture copies with
-            // full-size faces. Batch newly needed
-            // physical cubes per tier to avoid repeated growth/copies in
-            // the SAME frame after teleporting into a densely lit area.
-            // Allocate/retain a physical cube only for a light with active
-            // moving casters; completed faces are never downsampled.
+            // A moving map for each light that needs one and has none yet.
             _movingDenied.Clear();
             for (int k = DynCandidates.Count - 1; k >= 0; k--)
             {
@@ -522,11 +518,6 @@ namespace WiresShadows
 
         private void RunFrame(Camera cam)
         {
-            RunFrameCore(cam);
-        }
-        private void RunFrameCore(Camera cam)
-        {
-            WearVisualCycle.Interrupt();
             // Any camera using the deferred shader (including a modded
             // secondary camera) must never read stale cube indices. Flushing
             // before the main-camera check costs nothing when unchanged.
@@ -534,16 +525,13 @@ namespace WiresShadows
             if (Plugin.UseShader.Value) PrepareReceiverProjection(cam);
             if (cam != Utils.GetMainCamera())
                 return;
-            Trace.Frame();
             // Right before rendering, after anything (other mods too) has
             // moved the lights this frame.
             UploadLightPositions();
-            Trace.Begin(6); TiledFrame(cam); LitFrame(cam); RoomFrame(cam); Trace.End(6, "tiled+particles+room"); Trace.Begin(6); Occlusion.Frame(cam); Trace.End(6, "occlusion"); Trace.Begin(6); Instancing.Frame(cam); Trace.End(6, "instancing frame (includes change work above)"); // every known point light in one pass (ShadowCache.Tiled; weather particles: ShadowCache.Particles)
+            TiledFrame(cam); LitFrame(cam); RoomFrame(cam); Occlusion.Frame(cam); Instancing.Frame(cam); // every known point light in one pass (ShadowCache.Tiled; weather particles: ShadowCache.Particles)
             // What you just did, drawn before this frame shows: the batches now have it, and
             // what was broken is gone (Unity removes it before drawing).
-            Trace.Begin(7);
             if (s_additions.Count > 0) DrawAdditions();
-            Trace.End(7, "added pieces");
             if (s_redrawNow) { s_redrawNow = false; RedrawNow(); }
             if (!_framePending)
                 return;
@@ -557,8 +545,7 @@ namespace WiresShadows
 
         // Native VisEquipment.UpdateLodgroup runs ONLY when an equipped item
         // actually changes (VisEquipment.UpdateEquipmentVisuals' changed flag).
-        // Previously this renderer array stayed stale for the character's
-        // entire lifetime after its first sword/armor/hair attachment.
+        // The character's renderers are looked up again then.
         internal static void EquipmentVisualChanged(VisEquipment visual)
         {
             if (visual == null) return;
@@ -710,8 +697,6 @@ namespace WiresShadows
                 rect = MirrorFaceRegion(rect, size);
                 _nativeMovingTouched[rectBase + f] = rect;
 
-                // Direct nearest-depth map, no RGHalf intermediate and
-                // no midpoint-combine pass. Existing face caching unchanged.
                 QueueMovingClear(FaceSlice(rectBase, f), rect);
                 // The GPU casters subtract the light from the model translation before adding vertices.
                 Matrix4x4 faceVp = proj * FaceViewBasis[f];

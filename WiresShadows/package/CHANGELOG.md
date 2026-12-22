@@ -1,3 +1,15 @@
+## 0.9.4
+
+* Fixed: a light could have hard-edged pieces cut out of it that moved with the camera, most visibly the glow of an upgraded weapon.
+* Fixed: the light of a held or sheathed item could keep a shadow from where it was first seen, for example after turning the mod off and on again.
+* Fixed: after a long session, moving machines hidden behind walls (windmills, spinning wheels, Eitr refineries) could cost performance for shadows nobody sees.
+* Fixed: a light could miss the shadow of an item, stand or door, or keep an old one, when it changed while that light's shadows were being prepared.
+* Fixed: shadows could keep the old shape of the ground when another player dug or raised it several times in quick succession.
+* Fixed: a light could keep an old shadow, or miss a new one, when an item near it settled, disappeared or changed on a stand just as you walked away.
+* Improved: less CPU and GPU work in big bases. A light you walk up to keeps the shadows it has, instead of having all of them drawn again.
+* Fixed: with Enabled off or Shadows set to Off, the shadow maps of moving things kept their video memory.
+* Fixed: the video memory needed for shadow maps was estimated too low, which matters on cards that are nearly full.
+
 ## 0.9.3
 
 * Fixed: shadow crash when a building piece's renderer was removed by another mod. The piece is skipped and a warning is logged.

@@ -7,7 +7,7 @@ namespace WiresShadows
     // time: each light a sphere drawn over the screen that reads the G-buffer again and adds itself
     // on top, so where lights overlap (a hearth, sconces and torches in one room) every pixel is lit
     // over and over. Here, after Unity's lighting, a compute shader sorts the lights into 16 x 16
-    // pixel tiles (each tile's depth range against each light's box on screen and depth range), and
+    // pixel tiles (each light's box on screen against each tile), and
     // one full-screen pass lights each pixel with the lights of its tile, reading the G-buffer once.
     // Unity still issues its own draw for each of those lights, collapsed to nothing in its vertex
     // shader (WireIsTiled), so nothing is lit twice; forward-drawn things (water, glass) are still
@@ -61,8 +61,8 @@ namespace WiresShadows
         {
             if (!TiledWanted) { TiledOff(LitWanted); return; } // the falloff copy carries on for the weather particles
             if (_tCam != cam) { TiledOff(); _tCam = cam; }
-            // The tiles' depth: the camera's depth texture, which the game's camera doesn't ask
-            // Unity for (without it the tiles all read as sky and nothing was lit). One depth copy a
+            // The lighting pass reads each pixel's depth from the camera's depth texture, which
+            // Valheim's camera doesn't ask Unity for (without it nothing was lit). One depth copy a
             // frame, Unity's own.
             if ((cam.depthTextureMode & DepthTextureMode.Depth) == 0)
             {
@@ -165,7 +165,7 @@ namespace WiresShadows
         }
 
         // The lights for this frame: every one the mod knows that Unity would light this way (a point
-        // light, on, no cookie, no Unity shadows), with its box on screen and its depth range.
+        // light, on, no cookie, no Unity shadows), with its box on screen.
         private int TiledGather(Camera cam)
         {
             Matrix4x4 view = cam.worldToCameraMatrix, proj = cam.projectionMatrix;

@@ -348,18 +348,12 @@ namespace WiresShadows
         [HarmonyPatch(typeof(WearNTear), "SetHealthVisual")]
         private static class WearChanges
         {
-            private static void Prefix(WearNTear __instance, out int __state) => __state = Look(__instance);
+            private static void Prefix(WearNTear __instance, out int __state) => __state = WearLook.Of(__instance);
 
-            private static void Postfix(WearNTear __instance, bool triggerEffects, int __state)
+            private static void Postfix(WearNTear __instance, int __state)
             {
-                if (!s_active) return;
-                int after = Look(__instance);
-                if (after != __state && !(triggerEffects && WearVisualCycle.Restored(__instance, __state, after))) Reset();
+                if (s_active && WearLook.Changed(__instance, __state, WearLook.Of(__instance))) Reset();
             }
-
-            private static int Look(WearNTear w) =>
-                (w.m_new != null && w.m_new.activeSelf ? 1 : 0) | (w.m_worn != null && w.m_worn.activeSelf ? 2 : 0) |
-                (w.m_broken != null && w.m_broken.activeSelf ? 4 : 0);
         }
     }
 }

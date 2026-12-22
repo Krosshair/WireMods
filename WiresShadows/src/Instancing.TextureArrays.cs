@@ -26,11 +26,9 @@ namespace WiresShadows
         private sealed class TextureChannel
         {
             internal readonly List<Texture2D> Sources=new List<Texture2D>(2);
-            internal readonly List<uint> Updates=new List<uint>(2);
             internal readonly Dictionary<Texture2D,int> Layers=new Dictionary<Texture2D,int>();
             internal Texture2DArray Array;
             internal int Capacity, TrackedCount;
-            internal TextureState State;
         }
 
         private struct TextureState
@@ -273,11 +271,11 @@ namespace WiresShadows
                     TextureChannel channel=add.Channel;
                     family.Channels[add.Index]=channel;
                     channel.Layers.Add(add.Source,add.Slice);
-                    channel.Sources.Add(add.Source);channel.Updates.Add(add.Source.updateCount);
+                    channel.Sources.Add(add.Source);
                     if(add.Replacement!=null)
                     {
                         Texture2DArray old=channel.Array;
-                        channel.Array=add.Replacement;channel.Capacity=add.Capacity;channel.State=TextureState.Read(add.Source);
+                        channel.Array=add.Replacement;channel.Capacity=add.Capacity;
                         string property="_WireArray"+ArrayTextureNames[add.Index];
                         family.Draw.SetTexture(property,channel.Array);
                         family.TextureMask|=1<<add.Index;
@@ -354,7 +352,6 @@ namespace WiresShadows
                     // Explicit writes may not increment updateCount in
                     // every engine API. Copy on notification too.
                     CopyTextureLayer(t,use.Channel.Array,use.Slice);
-                    use.Channel.Updates[use.Slice]=state.Update;
                 }
                 tracked.State=state;tracked.Dirty=tracked.ContentDirty=false;
             }

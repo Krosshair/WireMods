@@ -169,6 +169,12 @@ namespace WiresShadows
         private static void Postfix(Demister __instance) => ShadowCache.WispDemisterAwake(__instance);
     }
 
+    [HarmonyPatch(typeof(VisEquipment), "AttachItem")]
+    internal static class ItemGoesOnCharacter
+    {
+        private static void Postfix(GameObject __result) => ShadowCache.ItemAttached(__result);
+    }
+
     [HarmonyPatch(typeof(LightLod), "Awake")]
     internal static class LightLodAwake
     {

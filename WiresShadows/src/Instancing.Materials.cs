@@ -233,10 +233,6 @@ namespace WiresShadows
             s_materialSent=count;
         }
 
-        internal static string MaterialStats =>
-            "materials "+s_materialEntries.Count+", families "+s_mats.Count+
-            ", array families "+s_arrayFamilies.Count+", copied textures "+s_trackedTextures.Count+
-            ", draw groups "+Batches+", batch slots "+s_ids+", instance slots "+s_slots;
         private static void ClearMaterialRows()
         {
             ClearTextureArrays();

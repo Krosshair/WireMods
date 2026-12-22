@@ -126,9 +126,7 @@ namespace WiresShadows
                 Body = body != null && !body.isKinematic && !mounted ? body : null,
                 OriginalShadows = light.shadows,
                 OriginalShadowLod = lod != null && ShadowLod(lod),
-                OriginalShadowStrength = light.shadowStrength,
                 OriginalShadowNearPlane = light.shadowNearPlane,
-                Sconce = IsSconce(light),
                 FakeFlame = fire != null,
                 Temporary = IsTemporary(light),
                 RegisteredAt = Time.time
@@ -409,16 +407,68 @@ namespace WiresShadows
                 // to, while the old one shows): the faces it already drew have the old state. Left
                 // to finish, it would replace the patched map and bring the old shadow back (0.5 to
                 // 1 s, until the redraw queued after it). Start it again, with the change in it.
-                if (t.Face >= 0) { c.AbortStage(t); t.Face = -1; }
-                t.Dirty = true;
-                t.DirtyAt = Time.time;
-                t.SizeOnly = false;
+                StartOver(c, t);
                 return false;
             }
             if (t.Face >= 0) { c.AbortStage(t); t.Face = -1; }
             if (t.Dirty) t.SizeOnly = false;
             return true;
         }
+
+        // The whole map again, from the start, its surroundings searched again too.
+        private static void StartOver(ShadowCache c, Tracked t)
+        {
+            if (t.Face >= 0) { c.AbortStage(t); t.Face = -1; }
+            t.Dirty = true;
+            t.DirtyAt = Time.time;
+            t.SizeOnly = false; // not just a resize any more: Reassign mustn't drop it
+            t.ListsReady = false;
+        }
+
+        // A door, a dropped or placed item or what's on a stand changed: every light that reaches it
+        // redraws the faces it's on, or its whole map if that wasn't finished. now: something you see
+        // happen, shown without waiting. patch puts the change into a light's lists; without it, or
+        // when they're out of date already, its surroundings are searched again. The caller wakes the
+        // renders. (Pieces and ground have their own way: PieceChanged.)
+        private static void RedrawAround(Vector3 center, float radius, bool now, System.Action<Tracked> patch = null)
+        {
+            ShadowCache c = Instance;
+            if (c == null || !c._active) return;
+            NoteChange(center, radius);
+            foreach (Tracked t in c._slots)
+            {
+                if (t == null || t.Light == null) continue;
+                // Its surroundings being gathered over frames right now (Prepared): those lists replace
+                // the light's own, so the change goes in there too, or the gather starts again.
+                if (s_preps.TryGetValue(t, out Prep gathering) && Reaches(gathering.P, center, radius))
+                {
+                    if (patch != null) patch(gathering.P);
+                    else CancelPrep(t);
+                }
+                if (!Reaches(t, center, radius)) continue;
+                if (now ? !PatchVisible(c, t) : t.Face >= 0 || !t.Ready || t.Dirty)
+                {
+                    StartOver(c, t);
+                    continue;
+                }
+                int faces = FacesFor(center - t.Center, radius);
+                QueueFullFaces(t, faces);
+                if (patch == null) t.ListsReady = false;
+                else if (t.ListsReady) patch(t);
+                if (now && faces != 0) Interacted(t, center, radius);
+            }
+            if (now) RequestRedrawNow();
+        }
+
+        private static bool Reaches(Tracked t, Vector3 center, float radius)
+        {
+            float reach = Range(t) + radius;
+            return (t.Center - center).sqrMagnitude <= reach * reach;
+        }
+
+        // Still has something to redraw round here: its map doesn't show the change yet.
+        private static bool StillDue(Tracked t, Vector3 center, float radius) =>
+            t != null && t.Light != null && (t.Dirty || t.Face >= 0 || t.DirtyFaces != 0) && Reaches(t, center, radius);
 
         // Something you did: every light you see redraws what changed, all at once, before the
         // frame is drawn. Spread over frames it swept round one side at a time and read as lag. Faces
@@ -469,7 +519,6 @@ namespace WiresShadows
             if (viewer == null) return;
             GeometryUtility.CalculateFrustumPlanes(viewer, InteractView);
             s_viewFrame = Time.frameCount;
-            Trace.Begin(1);
             // each light's faces together, its objects gone through once (OnePass, Walk)
             s_keepWalk = true;
             s_nearReusable = false;
@@ -481,7 +530,6 @@ namespace WiresShadows
                     int mask = t.DirtyFaces;
                     for (int face = 0; face < 6; face++)
                         if ((mask & (1 << face)) != 0 && FaceSeen(t, face)) RedrawFace(t, 1 << face);
-                    if (t.DirtyFaces != 0) Trace.Note("  light #" + t.Light.GetInstanceID() + " faces left for later (not in view), mask " + t.DirtyFaces);
                     if (t.DirtyFaces == 0) t.Interact = false;
                 }
             }
@@ -490,7 +538,6 @@ namespace WiresShadows
                 s_keepWalk = s_nearReusable = false;
                 s_directWalk.Forget(); s_explicitWalk.Forget();
             }
-            Trace.End(1, "REDRAW NOW, all lights");
             UpdateGlobals();
         }
         private static void RequestRedrawNow()
@@ -549,13 +596,10 @@ namespace WiresShadows
                     done = true;
                     foreach (Tracked t in _slots)
                     {
-                        if (t == null || t.Light == null) continue;
-                        float reach = Range(t) + p.Radius;
                         // only lights in view: one off screen draws its faces once you look its
                         // way, and waiting for it held the placement in the moving maps for the
                         // whole cap
-                        if ((t.Center - p.Center).sqrMagnitude <= reach * reach &&
-                            (t.Dirty || t.Face >= 0 || t.DirtyFaces != 0) &&
+                        if (StillDue(t, p.Center, p.Radius) &&
                             (view == null || GeometryUtility.TestPlanesAABB(PlacementView, new Bounds(t.Light.transform.position, Vector3.one * (Range(t) * 2f)))))
                         {
                             done = false;
@@ -588,34 +632,8 @@ namespace WiresShadows
             }
             w.Until = Time.time + SwingSeconds;
             w.Ending = false;
-            NoteChange(w.Center, w.Radius);
             foreach (Renderer r in w.Renderers) SwingHidden.Add(r);
-            // Queue only affected faces on nearby lights. A bounded render
-            // budget prevents synchronous GPU stalls when a gate is opened.
-            for (int sl = 0; sl < c._slots.Length; sl++)
-            {
-                Tracked t = c._slots[sl];
-                if (t == null || t.Light == null || !Reaches(t, w))
-                    continue;
-                if (!PatchVisible(c, t))
-                {
-                    // A full map is already queued/in progress; make sure
-                    // that pass accounts for the now-moving door.
-                    ClearDirtyFaces(t);
-                    t.ListsReady = false;
-                    t.Dirty = true;
-                    t.DirtyAt = Time.time;
-                    Interacted(t, w.Center, w.Radius);
-                    continue;
-                }
-                // Don't render GPU shadow maps from Door.SetState. Queue
-                // affected faces and process them across subsequent frames.
-                int faces = FacesFor(w.Center - RestingPosition(t.Light), w.Radius);
-                QueueFullFaces(t, faces);
-                t.ListsReady = false;
-                Interacted(t, w.Center, w.Radius); // a door opened or closed: an interaction
-            }
-            RequestRedrawNow();
+            RedrawAround(w.Center, w.Radius, true);
             c.WakeRenders();
         }
 
@@ -672,7 +690,7 @@ namespace WiresShadows
             {
                 if (r == null) continue;
                 // Keep placed food in DropVisuals: its texture alpha can be gloss, not transparency.
-                // Only what casts a shadow, as for a piece (PieceChangedCore). Food prefabs carry
+                // Only what casts a shadow, as for a piece (PieceChanged). Food prefabs carry
                 // switched-off parts (the bread's spare "pie" model) and steam that casts nothing; a
                 // switched-off renderer's bounds sit at the world's origin, which stretched the
                 // food's area across the map: its removal queued every face of every light and the
@@ -697,28 +715,11 @@ namespace WiresShadows
         {
             ShadowCache c = Instance;
             if (c == null || !c._active) return;
-            NoteChange(d.PlacedCenter, d.PlacedRadius);
-            foreach (Tracked t in c._slots)
+            RedrawAround(d.PlacedCenter, d.PlacedRadius, Interacting, t =>
             {
-                if (t == null || t.Light == null) continue;
-                float reach = Range(t) + d.PlacedRadius;
-                if ((t.Center - d.PlacedCenter).sqrMagnitude > reach * reach) continue;
-                if (Interacting ? !PatchVisible(c, t) : t.Face >= 0 || !t.Ready || t.Dirty)
-                {
-                    // a full map on its way, or due: as before
-                    if (t.Face >= 0) { c.AbortStage(t); t.Face = -1; }
-                    t.Dirty = true;
-                    t.DirtyAt = Time.time;
-                    t.ListsReady = false;
-                    if (Interacting) Interacted(t, d.PlacedCenter, d.PlacedRadius);
-                    continue;
-                }
-                QueueFullFaces(t, FacesFor(d.PlacedCenter - t.Center, d.PlacedRadius));
-                if (t.ListsReady && d.Item != t.Light.GetComponentInParent<ItemDrop>())
+                if (d.Item != t.Light.GetComponentInParent<ItemDrop>())
                     foreach (Renderer r in d.Renderers) AddStaticItemRenderer(t, r);
-                if (Interacting) Interacted(t, d.PlacedCenter, d.PlacedRadius);
-            }
-            if (Interacting) RequestRedrawNow();
+            });
             c.WakeRenders();
         }
 
@@ -750,35 +751,17 @@ namespace WiresShadows
         {
             ShadowCache c = Instance;
             if (c == null || !c._active) return;
-            NoteChange(d.PlacedCenter, d.PlacedRadius);
-            foreach (Tracked t in c._slots)
+            RedrawAround(d.PlacedCenter, d.PlacedRadius, Interacting, t =>
             {
-                if (t == null || t.Light == null) continue;
-                float reach = Range(t) + d.PlacedRadius;
-                if ((t.Center - d.PlacedCenter).sqrMagnitude > reach * reach) continue;
-                if (Interacting ? !PatchVisible(c, t) : t.Face >= 0 || !t.Ready || t.Dirty)
-                {
-                    // a full map on its way, or due: as before
-                    if (t.Face >= 0) { c.AbortStage(t); t.Face = -1; }
-                    t.Dirty = true;
-                    t.DirtyAt = Time.time;
-                    t.ListsReady = false;
-                    if (Interacting) Interacted(t, d.PlacedCenter, d.PlacedRadius);
-                    continue;
-                }
-                int affectedFaces = FacesFor(d.PlacedCenter - t.Center, d.PlacedRadius);
-                QueueFullFaces(t, affectedFaces);
-                if (affectedFaces != 0 && Interacting) Interacted(t, d.PlacedCenter, d.PlacedRadius);
-                if (!t.ListsReady || d.Renderers == null) continue;
+                if (d.Renderers == null) return;
                 for (int i = t.Explicit.Count - 1; i >= 0; i--)
                     if (System.Array.IndexOf(d.Renderers, t.Explicit[i]) >= 0)
                     {
                         t.Explicit.RemoveAt(i);
                         t.ExplicitSub.RemoveAt(i);
                     }
-            }
+            });
             // Still drawable this frame: its lights start on the next one.
-            if (Interacting) RequestRedrawNow();
             c.WakeAt(Time.frameCount + 2); // a removal: a frame later than it could be (WakeRenders)
         }
         private static readonly List<ItemDrop> LostDrops = new List<ItemDrop>();
@@ -947,12 +930,6 @@ namespace WiresShadows
             return a.IsInTransition(0) || a.GetCurrentAnimatorStateInfo(0).normalizedTime < 1f;
         }
 
-        private static bool Reaches(Tracked t, Swing w)
-        {
-            float reach = Range(t) + w.Radius;
-            return (t.Center - w.Center).sqrMagnitude < reach * reach;
-        }
-
         private void UpdateSwings()
         {
             for (int i = Swings.Count - 1; i >= 0; i--)
@@ -1006,46 +983,16 @@ namespace WiresShadows
                             }
                         }
                     }
-                    NoteChange(w.Center, w.Radius);
                     foreach (Renderer r in w.Renderers) SwingHidden.Remove(r);
-                    for (int sl = 0; sl < _slots.Length; sl++)
-                    {
-                        Tracked t = _slots[sl];
-                        if (t == null || t.Light == null || !Reaches(t, w))
-                            continue;
-                        // A usable, complete map only needs the cube directions
-                        // touched by the door. Recollect casters once when those
-                        // faces render, now that the door is no longer hidden.
-                        // Do not cancel unrelated pending partial updates.
-                        if (t.Ready && t.Face < 0 && !t.Dirty)
-                        {
-                            int faces = FacesFor(w.Center - t.Center, w.Radius);
-                            QueueFullFaces(t, faces);
-                            t.ListsReady = false;
-                        }
-                        else
-                        {
-                            // Incomplete or already-dirty maps need a complete
-                            // refresh: their unseen faces may contain the old pose.
-                            ClearDirtyFaces(t);
-                            t.ListsReady = false;
-                            t.Dirty = true;
-                            t.SizeOnly = false;
-                            t.DirtyAt = Time.time;
-                        }
-                    }
+                    RedrawAround(w.Center, w.Radius, false);
                     WakeRenders();
                     continue;
                 }
                 // Keep drawing it as moving until those maps have it again,
                 // so there's no frame without its shadow.
                 bool waiting = false;
-                for (int sl = 0; sl < _slots.Length && !waiting; sl++)
-                {
-                    Tracked t = _slots[sl];
-                    waiting = t != null && t.Light != null &&
-                        (t.Dirty || t.Face >= 0 || t.DirtyFaces != 0) && Reaches(t, w);
-                }
+                foreach (Tracked t in _slots)
+                    if (StillDue(t, w.Center, w.Radius)) { waiting = true; break; }
                 if (!waiting)
                     Swings.RemoveAt(i);
             }
@@ -1170,32 +1117,8 @@ namespace WiresShadows
         // Never render GPU faces on the mount/drop event itself.
         private static void QueueStaticItemChange(Vector3 center, float radius)
         {
-            ShadowCache c = Instance;
-            if (c == null || !c._active) return;
-            NoteChange(center, radius);
-            foreach (Tracked t in c._slots)
-            {
-                if (t == null || t.Light == null) continue;
-                float reach = Range(t) + radius;
-                if ((t.Center - center).sqrMagnitude > reach * reach) continue;
-                int faces = FacesFor(center - t.Center, radius);
-                if (Interacting && PatchVisible(c, t))
-                    { QueueFullFaces(t, faces); }
-                else if (t.Face >= 0)
-                {
-                    c.AbortStage(t);
-                    t.Face = -1;
-                    t.Dirty = true; // redo full map if the earlier pass is incomplete
-                }
-                else if (t.Ready && !t.Dirty)
-                    { QueueFullFaces(t, faces); }
-                else t.Dirty = true;
-                if (t.Dirty) t.DirtyAt = Time.time;
-                t.ListsReady = false;
-                if (Interacting) Interacted(t, center, radius); // put on or taken off by you
-            }
-            if (Interacting) RequestRedrawNow();
-            c.WakeRenders();
+            RedrawAround(center, radius, Interacting);
+            if (Instance != null) Instance.WakeRenders();
         }
 
         private void UpdateStandHandoffs()
@@ -1207,16 +1130,7 @@ namespace WiresShadows
                 if (Time.frameCount <= s.ChangedFrame) continue;
                 bool waiting = false;
                 foreach (Tracked t in _slots)
-                {
-                    if (t == null || t.Light == null) continue;
-                    float reach = Range(t) + s.Radius;
-                    if ((t.Center - s.Center).sqrMagnitude <= reach * reach &&
-                        (t.Dirty || t.Face >= 0 || t.DirtyFaces != 0))
-                    {
-                        waiting = true;
-                        break;
-                    }
-                }
+                    if (StillDue(t, s.Center, s.Radius)) { waiting = true; break; }
                 if (!waiting)
                 {
                     s.Handoff = false;
@@ -1253,18 +1167,14 @@ namespace WiresShadows
 
         private static void Notify(ChangeKind kind, Transform root, Vector3 position, Object who, Bounds bounds = default)
         {
-            WearVisualCycle.Interrupt();
             if (s_sharedGeometry) ClearRootGeometry();
             ChangeKind previous = s_change;
             Transform previousRoot = s_changeRoot;
             Bounds previousBounds = s_changeBounds;
             s_change = kind; s_changeRoot = root; s_changeBounds = bounds;
-            Trace.Arm("CHANGE " + kind + " " + (root != null ? root.name : "-") + " at " + position);
-            Trace.Begin(0);
             try
             {
                 PieceChanged(position, who);
-                Trace.End(0, "change handed to all lights");
             }
             finally
             {

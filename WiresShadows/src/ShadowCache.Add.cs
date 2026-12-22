@@ -74,7 +74,7 @@ namespace WiresShadows
                 // a full redraw on the way has it in its lists already
                 if (t.Light == null || a.Piece == null || !t.Ready || t.Dirty || t.Face >= 0) continue;
                 if (a.Piece != built) { built = a.Piece; drawable = NewParts(built); }
-                int tier = _tiered && t.Slot >= 0 ? (int)_mapTier[t.Slot] : -1;
+                int tier = t.Slot >= 0 ? (int)_mapTier[t.Slot] : -1;
                 if (!drawable || keepNearer < 0 || tier < 0 || !RestingPosition(t.Light).Equals(t.CacheCenter))
                 {
                     QueueFullFaces(t, a.Faces);

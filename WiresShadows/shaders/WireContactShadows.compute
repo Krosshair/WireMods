@@ -64,8 +64,6 @@ int4 _WireContactWave;                  // xy: this dispatch's wave offset; zw: 
 float4 _WireContactDepthValues;         // x: far depth value, y: near depth value
 Texture2D<half4> _WireContactNormal;    // the G-buffer's world normal (rgb * 2 - 1)
 float4 _WireContactSun;                 // xyz: toward the sun (world), w: the game's sun shadow distance (m)
-Texture2D<float4> _WireContactMask;     // the sun's screen-space shadow mask, as Unity just made it
-float _WireContactFloor;                // at or below this the mask is in full shadow already
 float4 _WireContactEye;                 // raw depth to eye depth: 1 / (x * raw + y), as Unity's _ZBufferParams z, w
 float _WireContactLength;               // how far the trace goes (samples, at most SAMPLE_COUNT)
 float4 _WireContactRay0;                // view ray (world, 1 m along the camera's forward) through pixel (0, 0)'s centre
@@ -78,7 +76,6 @@ bool EarlyOutPixel(int2 p, float depth)
     if (depth == _WireContactDepthValues.x) return true;                          // the sky
     if (1.0 / (_WireContactEye.x * depth + _WireContactEye.y) > _WireContactSun.w) return true; // past the sun's shadows
     if (p.x < 0 || p.y < 0 || p.x >= _WireContactWave.z || p.y >= _WireContactWave.w) return true;
-    if (_WireContactMask.Load(int3(p, 0)).r <= _WireContactFloor) return true;  // already as dark as a contact shadow gets
     float3 n = _WireContactNormal.Load(int3(p, 0)).rgb * 2 - 1;
     return dot(n, _WireContactSun.xyz) <= 0;                                       // facing away from the sun
 }

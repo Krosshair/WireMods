@@ -176,7 +176,7 @@ namespace WiresShadows
                     if (!object.ReferenceEquals(m.Smelter, null)) MachineBySmelter.Remove(m.Smelter);
                     foreach (Renderer r in m.Renderers) MachineHidden.Remove(r);
                     MachineByOwner.Remove(m.Owner);
-                    if (Pairs.TryGetValue(m, out var gone)) { foreach (Pair p in gone.Values) { p.State = 2; s_pairFree.Push(p.Index); } Pairs.Remove(m); }
+                    HiddenPairs.Forget(m);
                     Machines.RemoveAt(i);
                     continue;
                 }
@@ -233,11 +233,50 @@ namespace WiresShadows
         // so that light stops drawing them. Asked again when that light's cached map is redrawn.
         private sealed class Pair { internal Machine M; internal int Index; internal int Stamp; internal float Start, Asked; internal byte State; } // 0 counting, 1 hidden, 2 seen
         private const int MaxPairs = 1024;
+
+        // The pairs, each with its place in the GPU's counts. One lasts as long as its machine and the
+        // map it was counted on (also while that map is kept, KeptMaps).
+        private static class HiddenPairs
+        {
+            private static readonly Dictionary<Machine, Dictionary<Tracked, Pair>> All = new Dictionary<Machine, Dictionary<Tracked, Pair>>();
+            private static readonly Stack<int> Free = new Stack<int>();
+            private static int s_next;
+
+            internal static Pair Find(Machine m, Tracked t) =>
+                All.TryGetValue(m, out var byLight) && byLight.TryGetValue(t, out Pair p) ? p : null;
+
+            // null: every place is taken
+            internal static Pair Take(Machine m, Tracked t)
+            {
+                if (Find(m, t) is Pair have) return have;
+                if (Free.Count == 0 && s_next >= MaxPairs) return null;
+                if (!All.TryGetValue(m, out var byLight)) All[m] = byLight = new Dictionary<Tracked, Pair>();
+                return byLight[t] = new Pair { M = m, Index = Free.Count > 0 ? Free.Pop() : s_next++, Stamp = int.MinValue };
+            }
+
+            internal static void Forget(Machine m)
+            {
+                if (!All.TryGetValue(m, out var byLight)) return;
+                foreach (Pair p in byLight.Values) GiveBack(p);
+                All.Remove(m);
+            }
+
+            internal static void Forget(Tracked t)
+            {
+                foreach (var byLight in All.Values)
+                    if (byLight.TryGetValue(t, out Pair p)) { GiveBack(p); byLight.Remove(t); }
+            }
+
+            private static void GiveBack(Pair p)
+            {
+                p.State = 2; // no longer counting (SeenBack takes it off its list)
+                Free.Push(p.Index);
+            }
+
+            internal static void Clear() { All.Clear(); Free.Clear(); s_next = 0; }
+        }
         private static readonly Dictionary<Component, Machine> MachineByOwner = new Dictionary<Component, Machine>();
-        private static readonly Dictionary<Machine, Dictionary<Tracked, Pair>> Pairs = new Dictionary<Machine, Dictionary<Tracked, Pair>>();
         private static readonly List<Pair> s_counting = new List<Pair>();
-        private static readonly Stack<int> s_pairFree = new Stack<int>();
-        private static int s_pairNext;
         private static readonly List<Group> s_machineGroups = new List<Group>();
         private static ComputeBuffer s_seenBuf;
         private static bool s_seenPending;
@@ -257,12 +296,8 @@ namespace WiresShadows
         {
             if (!(owner is Component c) || !MachineByOwner.TryGetValue(c, out Machine m) || (m.Spin == null && m.Anim == null))
                 return false;
-            if (!Pairs.TryGetValue(m, out var byLight)) Pairs[m] = byLight = new Dictionary<Tracked, Pair>();
-            if (!byLight.TryGetValue(t, out Pair p))
-            {
-                if (s_pairFree.Count == 0 && s_pairNext >= MaxPairs) return false;
-                byLight[t] = p = new Pair { M = m, Index = s_pairFree.Count > 0 ? s_pairFree.Pop() : s_pairNext++, Stamp = int.MinValue };
-            }
+            Pair p = HiddenPairs.Take(m, t);
+            if (p == null) return false;
             if (p.Stamp != t.MapStamp)
             {
                 // a new cached map (built, broken, a door): counted afresh
@@ -277,9 +312,8 @@ namespace WiresShadows
         // The shader's count index for caster k drawn for light t: 0 when not counting.
         private static int CountIndex(Machine m, Tracked t)
         {
-
-            if (m == null || !Pairs.TryGetValue(m, out var byLight) || !byLight.TryGetValue(t, out Pair p) || p.State != 0) return 0;
-            return p.Index + 1;
+            Pair p = m != null ? HiddenPairs.Find(m, t) : null;
+            return p != null && p.State == 0 ? p.Index + 1 : 0;
         }
 
         private static void EnsureSeenBuffer()
@@ -315,7 +349,7 @@ namespace WiresShadows
         {
             s_seenBuf?.Release(); s_seenBuf = null;
             s_seenPending = false;
-            s_counting.Clear(); Pairs.Clear(); s_pairFree.Clear(); s_pairNext = 0;
+            s_counting.Clear(); HiddenPairs.Clear();
             foreach (Group group in s_machineGroups) group.Machine = null;
             s_machineGroups.Clear();
         }

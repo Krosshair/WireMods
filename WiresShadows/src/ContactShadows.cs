@@ -34,8 +34,7 @@ namespace WiresShadows
             DepthValuesId = Shader.PropertyToID("_WireContactDepthValues"), NormalId = Shader.PropertyToID("_WireContactNormal"),
             SunId = Shader.PropertyToID("_WireContactSun"), EyeId = Shader.PropertyToID("_WireContactEye"),
             LengthId = Shader.PropertyToID("_WireContactLength"), Ray0Id = Shader.PropertyToID("_WireContactRay0"),
-            RayXId = Shader.PropertyToID("_WireContactRayX"), RayYId = Shader.PropertyToID("_WireContactRayY"),
-            MaskId = Shader.PropertyToID("_WireContactMask"), FloorId = Shader.PropertyToID("_WireContactFloor");
+            RayXId = Shader.PropertyToID("_WireContactRayX"), RayYId = Shader.PropertyToID("_WireContactRayY");
         private static readonly int SunStrengthId = Shader.PropertyToID("_WireSunShadowStrength");
         private static readonly int[] Wave = new int[4];
 
@@ -154,10 +153,6 @@ namespace WiresShadows
             s_cb.SetComputeVectorParam(Compute, Ray0Id, ray0);
             s_cb.SetComputeVectorParam(Compute, RayXId, across);
             s_cb.SetComputeVectorParam(Compute, RayYId, down);
-            // The sun's mask is not read here to skip pixels already in shadow: bound to the compute pass,
-            // it left the draw below going nowhere in the built game (the Unity editor hid that).
-            s_cb.SetComputeTextureParam(Compute, trace, MaskId, Texture2D.whiteTexture);
-            s_cb.SetComputeFloatParam(Compute, FloorId, -1f);
             BuildDispatches(lp, w, h);
             s_cb.SetComputeVectorParam(Compute, LightId, s_light);
             for (int i = 0; i < s_count; i++)

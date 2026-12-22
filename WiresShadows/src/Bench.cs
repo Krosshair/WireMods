@@ -32,14 +32,11 @@ namespace WiresShadows
 
         private void Start()
         {
-            Plugin.BenchRunning = true;
             _wasShader = Plugin.UseShader.Value; _wasCached = Plugin.CachedShadows;
             _steps = new[] { Step.Full, Step.Vanilla, Step.Vanilla, Step.Full };
             _ms = new double[_steps.Length];
             Begin(0);
         }
-
-        private static void Set(BepInEx.Configuration.ConfigEntry<bool> e, bool v) { if (e != null && e.Value != v) e.Value = v; }
 
         // Everything back as the player has it.
         private void Normal()
@@ -136,7 +133,6 @@ namespace WiresShadows
         {
             if (_restored) return;
             _restored = true;
-            Plugin.BenchRunning = false;
             Normal();
             Plugin.Benchmark.Value = false;
         }

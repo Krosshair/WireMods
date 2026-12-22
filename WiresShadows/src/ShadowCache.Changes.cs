@@ -111,125 +111,40 @@ namespace WiresShadows
         // iron bars intersecting a light's range. Reused list; only on change.
         private static readonly List<Renderer> ChangedPieceRenderers = new List<Renderer>(16);
 
-        internal static void PieceChanged(Vector3 position, float settle, Object who) { PieceChangedCore(position, settle, who); }
-
         // Parts of a standing thing switched for others (Swapped): the lights that reach any of its
         // models, switched on or not, redraw the faces it's on, and only it is sorted into their lists
         // again (Resort).
         private static readonly List<Renderer> SwappedRenderers = new List<Renderer>(32);
         private static readonly HashSet<Renderer> SwappedParts = new HashSet<Renderer>();
         private static readonly List<MeshFilter> SwappedFilters = new List<MeshFilter>(16);
-        private static readonly List<MeshFilter> s_wearFilters = new List<MeshFilter>(8);
-        private static readonly List<Renderer> s_wearRenderers = new List<Renderer>(8);
-        private static readonly List<Material> s_wearMaterials = new List<Material>(4);
-        private static readonly List<Collider> s_wearColliders = new List<Collider>(8);
-
-        private static void IncludeWearBounds(ref Bounds? bounds, Bounds part)
-        {
-            if (bounds.HasValue)
-            {
-                Bounds union = bounds.Value;
-                union.Encapsulate(part);
-                bounds = union;
-            }
-            else bounds = part;
-        }
-
-        // The placed-item form can have a permanently inactive equipment model
-        // far below its actual mesh. Snapshot visible geometry on both sides of
-        // the wear change, not every authored mesh in the prefab. Restrict this
-        // to the single aliased stage and the existing stationary item registry.
-        internal static bool TryWearItemBounds(WearNTear wear, out Bounds? bounds)
-        {
-            bounds = null;
-            if (Instance == null || wear == null || wear.m_new == null ||
-                wear.m_new != wear.m_worn || wear.m_new != wear.m_broken ||
-                wear.transform.parent != null || !wear.gameObject.activeInHierarchy ||
-                !wear.TryGetComponent(out ItemDrop item) || !item.IsPiece() ||
-                !Drops.TryGetValue(item, out DropCaster d) || !d.Placed || d.Loose || d.Mounted ||
-                !d.CanCacheGeometry || !wear.m_new.transform.IsChildOf(wear.transform)) return false;
-            try
-            {
-                wear.GetComponentsInChildren(false, s_wearRenderers);
-                foreach (Renderer renderer in s_wearRenderers)
-                {
-                    if (renderer == null || !renderer.gameObject.activeInHierarchy ||
-                        renderer is ParticleSystemRenderer || renderer is TrailRenderer ||
-                        renderer is LineRenderer) continue;
-                    if (!(renderer is MeshRenderer) || renderer.isPartOfStaticBatch ||
-                        renderer.HasPropertyBlock() || !DropVisuals.Contains(renderer) ||
-                        !renderer.TryGetComponent(out MeshFilter mf) || mf.sharedMesh == null) return false;
-                    renderer.GetSharedMaterials(s_wearMaterials);
-                    foreach (Material mat in s_wearMaterials)
-                        if (mat != null && (Tessellated(mat) || (mat.HasProperty(RippleDistanceId) && mat.GetFloat(RippleDistanceId) != 0f))) return false;
-                }
-                wear.GetComponentsInChildren(false, s_wearFilters);
-                foreach (MeshFilter filter in s_wearFilters)
-                {
-                    if (filter == null || !filter.gameObject.activeInHierarchy || filter.sharedMesh == null) continue;
-                    if (!TryBoundMesh(filter.transform.localToWorldMatrix, default,
-                        filter.sharedMesh.bounds, 0f, out Bounds world)) return false;
-                    IncludeWearBounds(ref bounds, world);
-                }
-                wear.GetComponentsInChildren(false, s_wearColliders);
-                foreach (Collider collider in s_wearColliders)
-                {
-                    if (collider == null || !collider.gameObject.activeInHierarchy) continue;
-                    Bounds local;
-                    if (collider is BoxCollider bc) local = new Bounds(bc.center, bc.size);
-                    else if (collider is MeshCollider mc && mc.sharedMesh != null) local = mc.sharedMesh.bounds;
-                    else continue; // Only these classes generate cached near-plane proxy geometry.
-                    if (!TryBoundMesh(collider.transform.localToWorldMatrix, default, local, 0f, out Bounds world))
-                        return false;
-                    IncludeWearBounds(ref bounds, world);
-                }
-                return true;
-            }
-            finally
-            {
-                s_wearRenderers.Clear(); s_wearMaterials.Clear(); s_wearFilters.Clear(); s_wearColliders.Clear();
-            }
-        }
-
-        internal static Bounds? UnionWearBounds(Bounds? before, Bounds? after)
-        {
-            if (after.HasValue) IncludeWearBounds(ref before, after.Value);
-            return before;
-        }
-
         // The frame a look last changed: its batched model only switches just before that frame is
         // drawn, so no face is redrawn until the next one, or it kept the old shadow.
         private static int s_swapFrame = -1;
 
-        internal static void PartsSwapped(Component who, Bounds? knownBounds = null)
+        internal static void PartsSwapped(Component who)
         {
             if (s_sharedGeometry) ClearRootGeometry();
             if (Instance == null || who == null) return;
             s_swapFrame = Time.frameCount;
-            Bounds all;
-            if (knownBounds.HasValue) all = knownBounds.Value;
-            else
+            who.GetComponentsInChildren(true, SwappedFilters);
+            Bounds all = default;
+            bool any = false;
+            foreach (MeshFilter filter in SwappedFilters)
             {
-                who.GetComponentsInChildren(true, SwappedFilters);
-                all = default;
-                bool any = false;
-                foreach (MeshFilter filter in SwappedFilters)
+                if (filter == null || filter.sharedMesh == null) continue;
+                // worked out from the mesh: a switched-off renderer has no bounds to ask for
+                Bounds local = filter.sharedMesh.bounds;
+                Matrix4x4 m = filter.transform.localToWorldMatrix;
+                for (int i = 0; i < 8; i++)
                 {
-                    if (filter == null || filter.sharedMesh == null) continue;
-                    // worked out from the mesh: a switched-off renderer has no bounds to ask for
-                    Bounds local = filter.sharedMesh.bounds;
-                    Matrix4x4 m = filter.transform.localToWorldMatrix;
-                    for (int i = 0; i < 8; i++)
-                    {
-                        Vector3 corner = m.MultiplyPoint3x4(local.center + Vector3.Scale(local.extents,
-                            new Vector3((i & 1) * 2 - 1, (i & 2) - 1, (i & 4) / 2 - 1)));
-                        if (!any) { all = new Bounds(corner, Vector3.zero); any = true; }
-                        else all.Encapsulate(corner);
-                    }
+                    Vector3 corner = m.MultiplyPoint3x4(local.center + Vector3.Scale(local.extents,
+                        new Vector3((i & 1) * 2 - 1, (i & 2) - 1, (i & 4) / 2 - 1)));
+                    if (!any) { all = new Bounds(corner, Vector3.zero); any = true; }
+                    else all.Encapsulate(corner);
                 }
-                SwappedFilters.Clear();
-                if (!any) return;
             }
+            SwappedFilters.Clear();
+            if (!any) return;
             Transform root = who.transform.root;
             bool item = root.GetComponent<ItemDrop>() != null;
             root.GetComponentsInChildren(true, SwappedRenderers);
@@ -400,7 +315,7 @@ namespace WiresShadows
             return true;
         }
 
-        private static void PieceChangedCore(Vector3 position, float settle, Object who)
+        internal static void PieceChanged(Vector3 position, float settle, Object who)
         {
             ShadowCache cache = Instance;
             if (cache == null) return;
@@ -449,7 +364,6 @@ namespace WiresShadows
             float extent = hasBounds ? affected.extents.magnitude : 0f;
             float changeRadius = hasBounds ? extent + 0.05f : 1f;
             NoteChange(changeCenter, extent + 4f);
-            Trace.Note("box " + affected.size + ", bounded=" + boundedChange);
             // yours, or ground and scenery whoever changed it: shown without waiting
             bool now = Interacting || s_change == ChangeKind.Area;
             bool dirtied = false;
@@ -476,8 +390,7 @@ namespace WiresShadows
                         Vector3 p = hasBounds ? affected.ClosestPoint(searching.Center) : position;
                         if ((searching.Center - p).sqrMagnitude < reach2) CancelSearch(t);
                     }
-                    if ((t.Center - nearest).sqrMagnitude >= reach2) { Trace.Note("  light " + t.Light.name + "#" + t.Light.GetInstanceID() + " out of range"); continue; }
-                    Trace.Note("  light " + t.Light.name + "#" + t.Light.GetInstanceID() + " in range " + Range(t).ToString("0.0") + ", ready=" + t.Ready + ", dirty=" + t.Dirty);
+                    if ((t.Center - nearest).sqrMagnitude >= reach2) { continue; }
                     // For a completed map, a local piece change only affects the
                     // cube directions subtended by that piece. Reuse the already
                     // face redraw queue rather than refreshing
@@ -488,7 +401,6 @@ namespace WiresShadows
                     // its next complete refresh queued instead.
                     if (hasBounds && cache.Unseen(t, affected))
                     {
-                        Trace.Note("    behind walls, skipped");
                         if (!PatchLists(t, false, ref patch)) t.ListsReady = false; // for later redraws
                         continue;
                     }
@@ -505,7 +417,6 @@ namespace WiresShadows
                                 CanAdd(t, proxyChanged, changedFaces))
                             {
                                 PatchLists(t, proxyChanged, ref patch); // for its next full redraw
-                                Trace.Note("    piece added on top, faces mask " + changedFaces);
                                 s_additions.Add(new Addition { T = t, Piece = placed, Faces = changedFaces });
                                 continue;
                             }
@@ -513,7 +424,6 @@ namespace WiresShadows
                             if (boundedChange && t.ListsReady && !t.Dirty && !proxyChanged && !t.ProxiesStale)
                                 QueueBoundedFaces(t, changedFaces, damage);
                             else QueueFullFaces(t, changedFaces);
-                            Trace.Note("    faces mask " + changedFaces + " marked, rectangle=" + (boundedChange && t.ListsReady && !t.Dirty && !proxyChanged && !t.ProxiesStale) + ", listsReady=" + t.ListsReady + ", proxyChanged=" + proxyChanged);
                             // A piece placed or broken: its lists are patched, not searched again.
                             if (!PatchLists(t, proxyChanged, ref patch)) t.ListsReady = false;
                             if (now) Interacted(t, changeCenter, changeRadius); // placed or broken by you
@@ -531,7 +441,6 @@ namespace WiresShadows
                             t.DirtyAt = Time.time + settle;
                         }
                         if (now) Interacted(t, changeCenter, changeRadius);
-                        Trace.Note("    whole map marked for a redraw");
                         t.SizeOnly = false; // something round it changed: searched again
                         dirtied = true;
                     }

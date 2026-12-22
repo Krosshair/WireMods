@@ -5,12 +5,11 @@
     <ValheimManaged Condition="'$(ValheimManaged)' == ''">D:\SteamLibrary\steamapps\common\Valheim\valheim_Data\Managed</ValheimManaged>
 
     <TargetFramework>net472</TargetFramework>
-    <Version>0.9.2</Version>
+    <Version>0.9.4</Version>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <AssemblyName>WiresShadows</AssemblyName>
     <RootNamespace>WiresShadows</RootNamespace>
-    <DefineConstants Condition="'$(WireTrace)' == 'true'">$(DefineConstants);WIRETRACE</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="wiresshadows.bundle" LogicalName="wiresshadows.bundle" />

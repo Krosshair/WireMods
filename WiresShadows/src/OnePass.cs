@@ -19,6 +19,7 @@ namespace WiresShadows
         private static readonly int FaceDistancesId = Shader.PropertyToID("_WireFaceDistances"),
             FaceSourceSliceId = Shader.PropertyToID("_WireFaceSourceSlice");
         private static int CacheScratchSlice(int tier) => tier == FullTier ? ScratchCubes * 6 : 0;
+        private static int FaceSlices(int tier) => CacheScratchSlice(tier) + 1; // the moving batch's slots, then the cached face
         private RenderTargetIdentifier CacheScratch(int tier) =>
             new RenderTargetIdentifier(_tierFlatRG[tier], 0, CubemapFace.Unknown, CacheScratchSlice(tier));
 
@@ -86,7 +87,7 @@ namespace WiresShadows
             {
                 int r = TierRes(k);
                 _tierFlatRG[k] = new RenderTexture(r, r, 0, RenderTextureFormat.RFloat)
-                { dimension = TextureDimension.Tex2DArray, volumeDepth = k == FullTier ? ScratchCubes * 6 + 1 : 1, useMipMap = false, filterMode = FilterMode.Point, name = "WireFaceDistances" + k };
+                { dimension = TextureDimension.Tex2DArray, volumeDepth = FaceSlices(k), useMipMap = false, filterMode = FilterMode.Point, name = "WireFaceDistances" + k };
                 if (!_tierFlatRG[k].Create()) { ReleaseOnePassFaces(); return false; }
                 _tierRipple[k] = new RenderTexture(r, r, 32, RenderTextureFormat.Depth)
                 { filterMode = FilterMode.Point, name = "WireTierFaceRipple" + k };
@@ -173,15 +174,6 @@ namespace WiresShadows
             }
             pass = way.Pass;
             return way.Draw;
-        }
-
-        // Kept for the face's second draw (DrawRippled) if this part's surface moves.
-        private static bool TakeRippled(Renderer r, Material orig, int sub)
-        {
-            Material draw = RippleWay(orig, out int pass);
-            if (draw == null) return false;
-            s_rippled.Add(new Rippled { Renderer = r, Material = draw, Sub = sub, Pass = pass });
-            return true;
         }
 
         // ---- Batched pieces (Instancing) ----

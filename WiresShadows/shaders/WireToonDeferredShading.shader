@@ -134,8 +134,10 @@ Shader "Hidden/WireToonDeferredShading"
                 o.slot = -1;
                 #endif
                 #if defined(POINT) && !defined(SHADOWS_CUBE)
-                // lit by the tiled pass with every other light at once: this one draws nothing
-                if (WireIsTiled(_LightPos.xyz)) o.pos = float4(0, 0, -2, 1);
+                // lit by the tiled pass with every other light at once: this one adds nothing. It still
+                // has to cover its pixels: Unity marked them in the stencil for this light, and only this
+                // draw clears the marks. Left behind, they cut pieces out of the next light.
+                if (WireIsTiled(_LightPos.xyz)) o.slot = -2;
                 #endif
                 return o;
             }
@@ -262,6 +264,16 @@ Shader "Hidden/WireToonDeferredShading"
                     uint k = (uint)w.pos.x & 255;
                     float u = k / 255.0;
                     _WireAttenCapture[k] = tex2Dlod(_LightTextureB0, float4(u, u, 0, 0)).r;
+                }
+                #endif
+                #if defined(POINT) && !defined(SHADOWS_CUBE)
+                if (w.slot < -1.5)
+                {
+                    #ifdef UNITY_HDR_ON
+                    return 0;
+                    #else
+                    return 1; // exp2(-0): the LDR buffer is multiplied
+                    #endif
                 }
                 #endif
                 unity_v2f_deferred i;

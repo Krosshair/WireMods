@@ -19,7 +19,7 @@ namespace WiresShadows
         private float[] ReachOf(Tracked t, int sl)
         {
             // fading in, the walls' shadow isn't full yet
-            if (ReachCompute == null || !_tiered || t.Fade < 1f || _mapTier[sl] < 0f) return null;
+            if (ReachCompute == null || t.Fade < 1f || _mapTier[sl] < 0f) return null;
             int tier = (int)_mapTier[sl], cube = (int)_mapCube[sl];
             long map = (long)t.MapStamp << 24 | (long)tier << 16 | (long)cube;
             if (t.WallsMap == map) return t.Walls;
@@ -31,7 +31,6 @@ namespace WiresShadows
                 ReachCompute.SetBuffer(0, "_WireReach", _reachBuffer);
                 ReachCompute.SetFloat("_WireReachCube", cube);
                 ReachCompute.SetInt("_WireReachRes", _pool[tier].width);
-                Trace.Note("  wall copy asked, light #" + t.Light.GetInstanceID());
                 ReachCompute.Dispatch(0, 6 * ReachCells * ReachCells / 64, 1, 1);
                 AsyncGPUReadback.Request(_reachBuffer, r =>
                 {

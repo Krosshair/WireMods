@@ -29,7 +29,7 @@ namespace WiresShadows
             int sl = t.Slot;
             if (sl < 0 || sl >= MaxSlots || _mapTier[sl] < 0f || t.Light == null || !t.Ready || t.Dirty || t.Staged ||
                 t.DirtyFaces != 0 || t.Tiny || Movable(t) ||
-                !ByLight.TryGetValue(t.Light, out Tracked own) || own != t) // a promotion's stand-in: never taken again
+                !ByLight.TryGetValue(t.Light, out Tracked own) || own != t) // no longer registered: never taken again
                 return false;
             DropKept(t);
             t.KeptTier = (int)_mapTier[sl];
@@ -69,6 +69,7 @@ namespace WiresShadows
             FreeCube(t.KeptTier, t.KeptCube);
             t.KeptTier = t.KeptCube = -1;
             _kept.Remove(t);
+            HiddenPairs.Forget(t);
         }
 
         private void DropAllKept()
@@ -77,6 +78,7 @@ namespace WiresShadows
             {
                 FreeCube(t.KeptTier, t.KeptCube);
                 t.KeptTier = t.KeptCube = -1;
+                HiddenPairs.Forget(t);
             }
             _kept.Clear();
         }
@@ -91,6 +93,7 @@ namespace WiresShadows
                 int cube = o.KeptCube;
                 o.KeptTier = o.KeptCube = -1;
                 _kept.RemoveAt(i);
+                HiddenPairs.Forget(o);
                 return cube; // still marked used: it's the new map's now
             }
             return -1;
@@ -111,27 +114,45 @@ namespace WiresShadows
         }
     }
 
-    // Which pieces of ground have an edit waiting for their new mesh.
+    // Ground with an edit waiting for its new mesh. What moved is read off the mesh itself, so it doesn't
+    // matter how many edits arrive together, whose they are or where.
     internal static class TerrainEdits
     {
-        private static readonly System.Collections.Generic.Dictionary<Heightmap, (Vector3 Pos, float Radius)> Waiting =
-            new System.Collections.Generic.Dictionary<Heightmap, (Vector3, float)>();
+        private static readonly HashSet<Heightmap> Waiting = new HashSet<Heightmap>();
+        private static readonly List<Vector3> Before = new List<Vector3>(), After = new List<Vector3>();
 
-        internal static void Note(Heightmap ground, Vector3 pos, float radius)
+        internal static void Note(Heightmap ground)
         {
-            if (ground != null) Waiting[ground] = (pos, radius);
+            if (ground != null) Waiting.Add(ground);
         }
 
-        // The ground's lowest and highest point round the edit, as its mesh is now.
-        private static bool Heights(Heightmap ground, Vector3 pos, float radius, ref Bounds box, ref bool any)
+        internal static void Forget(Heightmap ground) => Waiting.Remove(ground);
+
+        private static void Read(Heightmap ground, List<Vector3> points)
         {
-            if (!ground.TryGetComponent(out MeshFilter filter) || filter.sharedMesh == null) return false;
-            Matrix4x4 m = filter.transform.localToWorldMatrix;
-            foreach (Vector3 v in filter.sharedMesh.vertices)
+            points.Clear();
+            if (ground.TryGetComponent(out MeshFilter filter) && filter.sharedMesh != null) filter.sharedMesh.GetVertices(points);
+        }
+
+        // The box round every point that moved, where it was and where it is. Two points further out as
+        // well: the ones next to a moved point get a new normal, which lowers their copy (OnePass.Lowered)
+        // differently, and that tilts the ground up to the next ones.
+        private static bool Moved(List<Vector3> before, List<Vector3> after, int row, out Bounds box)
+        {
+            box = default;
+            if (after.Count != before.Count || after.Count != row * row) return false;
+            bool any = false;
+            for (int i = 0; i < after.Count; i++)
             {
-                Vector3 w = m.MultiplyPoint3x4(v);
-                if (Mathf.Abs(w.x - pos.x) > radius || Mathf.Abs(w.z - pos.z) > radius) continue;
-                if (any) box.Encapsulate(w); else { box = new Bounds(w, Vector3.zero); any = true; }
+                if (before[i].Equals(after[i])) continue;
+                int x = i % row, z = i / row;
+                if (!any) { box = new Bounds(after[i], Vector3.zero); any = true; }
+                for (int nz = Mathf.Max(0, z - 2); nz <= Mathf.Min(row - 1, z + 2); nz++)
+                    for (int nx = Mathf.Max(0, x - 2); nx <= Mathf.Min(row - 1, x + 2); nx++)
+                    {
+                        box.Encapsulate(before[nz * row + nx]);
+                        box.Encapsulate(after[nz * row + nx]);
+                    }
             }
             return any;
         }
@@ -139,22 +160,19 @@ namespace WiresShadows
         [HarmonyLib.HarmonyPatch(typeof(Heightmap), "RebuildRenderMesh")]
         private static class Rebuilt
         {
-            private static void Prefix(Heightmap __instance, out (Bounds Box, bool Any) __state)
+            private static void Prefix(Heightmap __instance)
             {
-                __state = default;
-                if (Waiting.TryGetValue(__instance, out var edit))
-                    Heights(__instance, edit.Pos, edit.Radius, ref __state.Box, ref __state.Any);
+                if (Waiting.Contains(__instance)) Read(__instance, Before);
             }
 
-            private static void Postfix(Heightmap __instance, (Bounds Box, bool Any) __state)
+            private static void Postfix(Heightmap __instance)
             {
                 // Valheim rebuilds the ground in the same mesh: its lowered copy (OnePass.Lowered) is out of date.
                 if (__instance.TryGetComponent(out MeshFilter filter)) ShadowCache.GroundChanged(filter.sharedMesh);
-                if (!Waiting.TryGetValue(__instance, out var edit)) return;
-                Waiting.Remove(__instance);
-                Bounds box = __state.Box;
-                bool any = __state.Any;
-                if (!Heights(__instance, edit.Pos, edit.Radius, ref box, ref any)) return;
+                if (!Waiting.Remove(__instance)) return;
+                Read(__instance, After);
+                if (!Moved(Before, After, __instance.m_width + 1, out Bounds box)) return;
+                box.center += __instance.transform.position; // Valheim's ground is never turned or scaled
                 // the surface drawn sits up to its material's Displacement off the mesh
                 if (__instance.TryGetComponent(out MeshRenderer r) && r.sharedMaterial != null &&
                     r.sharedMaterial.HasProperty("_Displacement"))
@@ -167,34 +185,34 @@ namespace WiresShadows
     [HarmonyLib.HarmonyPatch(typeof(TerrainComp), "DoOperation")]
     internal static class TerrainEdited
     {
-        private static void Postfix(Heightmap ___m_hmap, Vector3 pos, TerrainOp.Settings modifier)
+        private static void Postfix(Heightmap ___m_hmap, TerrainOp.Settings modifier)
         {
             if (modifier == null || (!modifier.m_level && !modifier.m_raise && !modifier.m_smooth)) return; // paint only: same shape
-            TerrainEdits.Note(___m_hmap, pos, modifier.GetRadius() + 1f);
+            TerrainEdits.Note(___m_hmap);
         }
     }
 
-    // Someone else's edit, arriving here.
+    // Someone else's edits, arriving here. The first load is usually old edits coming in with their zone,
+    // which the lights there wait for anyway (AreaWait), unless it's the ground's very first edit.
     [HarmonyLib.HarmonyPatch(typeof(TerrainComp), "Load")]
     internal static class TerrainReceived
     {
-        private static void Prefix(int ___m_operations, out int __state) => __state = ___m_operations;
+        private static void Prefix(uint ___m_lastDataRevision, out bool __state) => __state = ___m_lastDataRevision == uint.MaxValue;
 
-        private static void Postfix(bool __result, int __state, Heightmap ___m_hmap, int ___m_operations,
-            Vector3 ___m_lastOpPoint, float ___m_lastOpRadius)
+        private static void Postfix(bool __result, bool __state, Heightmap ___m_hmap, int ___m_operations)
         {
-            if (__result && ___m_operations == __state + 1)
-                TerrainEdits.Note(___m_hmap, ___m_lastOpPoint, ___m_lastOpRadius + 1f);
+            if (__result && (!__state || ___m_operations == 1)) TerrainEdits.Note(___m_hmap);
         }
     }
 
-    // ...or unloads it, mesh, material and all.
+    // Valheim unloads a piece of ground, mesh, material and all.
     [HarmonyLib.HarmonyPatch(typeof(Heightmap), "OnDestroy")]
     internal static class GroundUnloaded
     {
         private static void Prefix(Heightmap __instance)
         {
             ShadowCache.GroundGone(__instance);
+            TerrainEdits.Forget(__instance);
         }
     }
 }

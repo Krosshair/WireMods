@@ -25,10 +25,6 @@ namespace WiresShadows
             internal float NativeCacheRange = 1f; // normalized range of the actually rendered native-depth map
             internal Vector3 CacheCenter; // exact origin of the published depth map
             internal int Slot = -1;
-            // During a non-destructive distant->near promotion both maps exist.
-            // Only the distant source is registered in Lights/ByLight.
-            internal Tracked PromotionTo;
-            internal Tracked PromotionFrom;
             internal float Reach, Priority;
             internal ulong TiledProjectionVersion;
             internal Vector3 TiledPosition;
@@ -44,13 +40,12 @@ namespace WiresShadows
             internal bool Instant;       // just lit: its new map is drawn whole and shows at the flame's strength
             internal bool Temporary;     // a passing effect (an attack's fire, a spell): lights, but never gets a shadow map
             internal int ReleasedFrame = -1;
-            internal float NearEligibleSince = -1f; // far map has remained eligible for near promotion
-            internal float LastNearPromotionAt = -100f; // diagnostic for repeat promotions
+            internal float NearEligibleSince = -1f; // since when it has ranked for a near slot
             internal int MapStamp;       // counts its cached map redraws (machines behind walls are counted again)
             internal Rigidbody Body;     // a loose item's physics body
             internal sbyte CanMove = -1; // 1: on something with a body (item, ship, cart, character); 0: a fixed piece's; -1: not looked yet
             internal bool Rolling;       // using the game's own shadows while it moves
-            internal bool Staged;        // re-rendering into the staging cube, swapped in when done
+            internal bool Staged;        // redrawn into a new cube, its old map shown until that's done
             internal List<Renderer> Explicit = new List<Renderer>();  // untagged shaders, drawn directly
             internal List<Renderer> Sheets = new List<Renderer>();     // two-sided flat ones, both passes
             internal List<Mesh> ProxyMeshes = new List<Mesh>();       // colliders inside the near plane
@@ -81,15 +76,12 @@ namespace WiresShadows
             internal LightShadows OriginalShadows;
             internal bool OriginalShadowLod;
             internal bool Suppressed;    // Unity's own shadows off for this light
-            internal bool Sconce;        // detected once per registered light
             // Identify firelights to use the resting cached source position.
             internal bool FakeFlame;
-            internal float OriginalShadowStrength;
             internal float OriginalShadowNearPlane;
             internal Vector3 RootPos;    // where the light's object stood when its map was made
             internal Quaternion RootRot;
             internal int WantTier;       // map size it needs on screen (Tiers)
-            internal int RenderReason; // diagnostic classification of an in-progress map
             internal int RenderTier, RenderCube = -1; // where the render in progress goes (Tiers)
             internal float RenderRange;
             internal float WaitSince = -1f, WaitUntil; // waiting for its area to load in (AreaWait)
@@ -99,17 +91,6 @@ namespace WiresShadows
 
         internal static ShadowCache Instance;
 
-        // Record prefab class once; no additional work in the rendering loop.
-        private static bool IsSconce(Light light)
-        {
-            if (light == null) return false;
-            Piece piece = light.GetComponentInParent<Piece>();
-            string n = (piece != null ? piece.name : light.transform.root.name).ToLowerInvariant();
-            return n.Contains("sconce") || n.Contains("walltorch") ||
-                n.Contains("wall_torch") || n.Contains("walllantern") ||
-                n.Contains("wall_lantern") || n.Contains("walllight") ||
-                n.Contains("wall_light");
-        }
         internal static Shader CasterShader;
 
         private static readonly List<Tracked> Lights = new List<Tracked>();
@@ -128,23 +109,16 @@ namespace WiresShadows
         private const int LoadingFacesPerFrame = 6;
         private const float KeepMargin = 15f;
         private const float SwapMargin = 10f;
-        // Near slots need a tighter hysteresis: nearby lights must not remain
-        // trapped in the 256px tier because an old light owns a near slot.
+        // Near slots change hands more easily: the lights nearest you should hold them.
         private const float NearSwapMargin = 2.5f;
 
-        // Moving casters (characters, doors, the preview): a second map per
-        // full-size slot, redrawn every frame, only for the cube faces they're
-        // in and only for lights whose reach is on screen.
-        private RenderTexture _dynMaps;
+        // Moving casters (characters, doors, the preview): a second map per light, only for the cube
+        // faces they're in and only for lights whose reach is on screen.
         private readonly float[] _dynActive = new float[MaxSlots]; // 1 = the slot's moving map is in use
-        private RenderTexture _farDynMaps;
-        private static readonly int FarDynMapsId = Shader.PropertyToID("_WireFarDynMaps");
 
-        // Static shadow slots are logical. Moving-shadow faces occupy a compact,
-        // lossless physical cube pool, growing only when another light really
-        // needs moving shadows. Resolution and exact shader comparisons unchanged.
-        // The native comparison copies are made from 16-bit maps (RHalf, RGHalf): 16-bit depth
-        // keeps all of it at half the memory of 24-bit (which the card stores in 4 bytes).
+        // A light only has a moving map while something moves in its reach: one from its pool, near or
+        // distant like its slot.
+        // 16-bit depth: half the memory of 24-bit, which the card stores in 4 bytes.
         private const int NativeDepthBits = 16;
         private int _dynNearCapacity, _dynFarCapacity;
         private readonly int[] _dynPhysical = new int[MaxSlots];
@@ -268,22 +242,11 @@ namespace WiresShadows
         // Exactly the rect actually touched by the moving-face scissor.
         // Used ONLY while copying/converting an already dirty native face.
         private readonly RectInt[] _nativeMovingTouched = new RectInt[MaxSlots * 6];
-        internal void InvalidateMovingFaces()
-        {
-            // One-shot invalidation on debug toggle, no additional per-frame
-            // work when the scissor experiment is disabled.
-            for (int f = 0; f < _faceHash.Length; f++)
-                _faceHash[f] = int.MinValue;
-        }
-        private static readonly int DynMapsId = Shader.PropertyToID("_WireDynMaps");
         private static readonly int DynActiveId = Shader.PropertyToID("_WireDynActive");
         private bool _active;
 
         private Tracked[] _slots = new Tracked[0];
         private readonly Vector4[] _slotData = new Vector4[MaxSlots];
-        // Re-renders of a light that already has a map go into a spare cube
-        // (one per tier), a face per frame, and are copied in whole when done:
-        // no hitch, and never a half-updated map.
         private Material _combine;
 
 
@@ -405,15 +368,8 @@ namespace WiresShadows
         private static readonly int NearCutId = Shader.PropertyToID("_WireNearCut");
         internal static Shader CombineShader;
 
-        // Extra depth-only cube ARRAYS: same slots/resolutions as existing WLO
-        // cached static maps. Conversion runs on face refresh, not per frame.
-        // Each tier owns one temporary native-depth cube, just like the
-        // existing RHalf stage. Never expose a partially refreshed PCF cube.
-
-        private readonly float[] _nativeActive = new float[MaxSlots];
         private readonly float[] _nativeInvRanges = new float[MaxSlots];
-        // Native moving depth is a second representation of the same existing
-        // RGHalf faces. No new caster traversal and no new face refreshes.
+        // The moving maps' pools.
         private RenderTexture _nativeMovingNear, _nativeMovingFar;
 
         private readonly float[] _nativeMovingActive = new float[MaxSlots];
@@ -484,12 +440,10 @@ namespace WiresShadows
                 _uploadedNativeMovingRanges, ref _hasUploadedNativeMovingRanges);
         private void ReleaseNativeMovingResources()
         {
-            if (_nativeMovingNear != null) _nativeMovingNear.Release();
-            if (_nativeMovingFar != null) _nativeMovingFar.Release();
-
-
+            _framePending = false; // a recorded pass draws into the maps going away
+            if (_nativeMovingNear != null) { _nativeMovingNear.Release(); Destroy(_nativeMovingNear); }
+            if (_nativeMovingFar != null) { _nativeMovingFar.Release(); Destroy(_nativeMovingFar); }
             _nativeMovingNear = _nativeMovingFar = null;
-
             System.Array.Clear(_nativeMovingActive, 0, MaxSlots);
             UploadNativeMovingActive();
         }
@@ -502,16 +456,12 @@ namespace WiresShadows
                 Plugin.Log.LogWarning("[native-moving] Shadowmap unsupported; point lights keep Valheim's own shadows.");
                 return false;
             }
-            RenderTexture source = near ? _dynMaps : _farDynMaps;
-            if (source == null || !source.IsCreated()) return false;
             int width = _movRes; // the moving maps' size
             int slices = near ? _dynNearCapacity : _dynFarCapacity;
             RenderTexture target = near ? _nativeMovingNear : _nativeMovingFar;
             if (target != null && target.IsCreated() && target.width == width && target.volumeDepth == 6 * slices)
                 return true;
-            RenderTexture oldNative = target;
-            int oldCubes = oldNative != null && oldNative.IsCreated() ? oldNative.volumeDepth / 6 : 0;
-            // 16-bit depth: the maps it's converted from are 16-bit (RGHalf), more bits would hold nothing
+            if (target != null) { target.Release(); Destroy(target); }
             target = new RenderTexture(width, width, NativeDepthBits, RenderTextureFormat.Shadowmap)
             {
                 dimension = TextureDimension.CubeArray, volumeDepth = slices * 6,
@@ -520,33 +470,17 @@ namespace WiresShadows
             };
             if (!target.Create())
             {
-                target.Release();
+                target.Release(); Destroy(target);
+                if (near) _nativeMovingNear = null; else _nativeMovingFar = null;
                 _nativeMovingFailed = true;
                 Plugin.Log.LogWarning("[native-moving] Depth array allocation failed; point lights keep Valheim's own shadows.");
                 return false;
-            }
-            if (oldNative != null && oldCubes > 0)
-            {
-                // Preserve the native comparison depth of every populated
-                // physical cube during sparse-pool growth (whole faces).
-                int[] owners = near ? _dynNearOwners : _dynFarOwners;
-                for (int cube = 0; cube < oldCubes; cube++)
-                {
-                    int logical = owners[cube];
-                    if (logical < 0 || _nativeMovingActive[logical] <= 0.5f) continue;
-                    for (int face = 0; face < 6; face++)
-                        Graphics.CopyTexture(oldNative, cube * 6 + face, 0,
-                            target, cube * 6 + face, 0);
-                }
-                oldNative.Release();
-                Destroy(oldNative);
             }
             if (near) _nativeMovingNear = target; else _nativeMovingFar = target;
             Shader.SetGlobalTexture(near ? NativeMovingNearId : NativeMovingFarId, target);
             return true;
         }
-        // src/srcSlice: where the face was drawn (its slot's cube in the colour array, or the
-        // native-only scratch cube); cube/face: where it goes in the depth array.
+        // src/srcSlice: the scratch slice the face was drawn in; cube/face: where it goes in the depth array.
         private bool QueueNativeMovingFace(Tracked t, RenderTexture src, int srcSlice, int cube, int face, RectInt touched)
         {
             // Caller already validated the native tier once for this light.
@@ -560,11 +494,7 @@ namespace WiresShadows
             int slice = cube * 6 + face;
             // The source draw and both conversion steps run in-order in the
             // SAME GPU command buffer, avoiding readback, stalls and extra CPU.
-            // The direct moving-caster pass drew only a small scissored rect
-            // on this face; copying and converting all of it for every changed light
-            // and face was far more than changed.
-            // Copy and convert only pixels actually changed. Empty/full-face
-            // and non-direct fallbacks stay exactly as before.
+            // Only the pixels that changed; the whole face if that isn't known.
             PublishFaceDepth(_frameCb, dst, slice, 1f / Mathf.Max(1f, Range(t)), src, srcSlice,
                 PartialFaceRegion(touched, src.width));
             return true;
@@ -582,19 +512,7 @@ namespace WiresShadows
             }
         }
         private static readonly int NativeInvRangeId = Shader.PropertyToID("_WireNativeInvRange");
-        private static readonly int NativeActiveId = Shader.PropertyToID("_WireNativeActive");
         private static readonly int NativeRangesId = Shader.PropertyToID("_WireNativeInvRanges");
-
-        private void ReleaseNativeResources()
-        {
-            System.Array.Clear(_nativeActive, 0, MaxSlots);
-            Shader.SetGlobalFloatArray(NativeActiveId, _nativeActive);
-            // Direct shader reset bypasses UploadArrayIfChanged: force next sync.
-        }
-
-
-
-
 
         // A staged re-render that won't finish (slot lost, item started rolling).
         private void AbortStage(Tracked t)
@@ -621,12 +539,11 @@ namespace WiresShadows
 
         internal static int SlotCount => Mathf.Clamp(Plugin.Slots, 1, NearMax);
         internal static int FarCount => Mathf.Clamp(Plugin.FarSlots, 0, FarMax);
-        // Ultra-distant slots share the distant tier's maps (same resolution), after
-        // its own slots; together they must fit the distant tier's maximum.
+        // Ultra-distant slots come after the distant ones: cached shadows only, nothing moving.
         internal static int UltraCount => Mathf.Clamp(Plugin.UltraSlots, 0, FarMax - FarCount);
         private int UltraStart => _slots.Length - _ultra;
         private int _ultra;
-        private int _near; // slots below this use the full-size maps
+        private int _near; // slots below this are near ones: moving shadows without the distant lights' cap
 
         // ---- Setup ----
 
@@ -658,16 +575,10 @@ namespace WiresShadows
             ReleaseAll();
             foreach (Tracked t in Lights)
                 Unsuppress(t);
-            ReleaseNativeResources();
-
             ReleaseNativeMovingResources();
             ReleaseTiers();
 
-
             ReleaseReach();
-            if (_dynMaps != null) _dynMaps.Release();
-
-            if (_farDynMaps != null) _farDynMaps.Release();
 
             _frameCb?.Release();
             _faceCb?.Release();
@@ -716,19 +627,24 @@ namespace WiresShadows
         private int _fitKey = int.MinValue, _fitRes, _fitSlots, _fitNearMoving, _fitFarMoving;
         private long _fitBudget; // MapBudget when the sizes were last worked out
 
-        // Bytes a texel, as allocated below. The cached and moving maps are kept only as 16-bit
-        // comparison depth (2 B); the colour versions (RHalf 2 B, RGHalf 4 B) are scratch faces and
-        // one moving scratch cube (RFloat, 24 B a texel for its 6 faces). Scratch faces: front/back
-        // cubes with 16-bit depth (4 B x 6 x 2), two flat faces (2 B x 2), the native copy flat
-        // (2 B), the native stage cube (2 B x 6) and the moving flat (4 B).
-        // The depth buffers for rippled pieces (OnePass): 32-bit, one a size of the four sized maps
-        // (a half, a quarter, an eighth as wide) and one the moving maps' size; 4 B x (1 + 1/4 + 1/16 +
-        // 1/64 + 1) a texel of the near size, 149 / 16.
-        private static long Need(int res, int slots, int far, int farRes, int moving)
+        // Bytes outside the cached maps' pools: the moving maps (16-bit depth), and each size's faces
+        // to draw into, as MakeOnePassFaces makes them (distances 4 B a texel, the depth for rippled
+        // pieces 8 B, as Unity's 32-bit depth comes with a stencil).
+        private static long FixedBytes(int res, int moving)
         {
-            long r2 = (long)res * res, f2 = (long)farRes * farRes, ripple = r2 * 149 / 16;
-            return slots * 6 * r2 * 2 + far * 6 * f2 * 2 + moving * 6 * r2 * 2 + r2 * (48 + 4 + 2 + 12 + 4 + 24) + f2 * (48 + 4 + 2 + 12) + ripple;
+            long sum = moving * 6L * res * res * 2;
+            for (int k = 0; k < TierCount; k++)
+            {
+                long r = (res << FullTier) >> k;
+                sum += r * r * (4 * FaceSlices(k) + 8);
+            }
+            return sum;
         }
+
+        // What the maps are planned to take: near lights' at the full size, the others' at a quarter
+        // of it. The pools hold what the lights turn out to need, within what's left.
+        private static long Need(int res, int slots, int far, int farRes, int moving) =>
+            slots * 6L * res * res * 2 + far * 6L * farRes * farRes * 2 + FixedBytes(res, moving);
 
         // Every map as native comparison depth: needs the depth conversion shaders (the combine
         // shader's depth pass), the Shadowmap format and the direct moving-shadow draws. Anything
@@ -738,17 +654,6 @@ namespace WiresShadows
             CombineShader != null && CombineShader.passCount >= 3 && SupportsShadowmap() && SharedFacePass();
         private RenderTexture _movScratch; // moving shadows are drawn here, then converted
         private int _movRes;
-
-        private static RenderTexture CubeArray(int res, int cubes, RenderTextureFormat format, string name)
-        {
-            var rt = new RenderTexture(res, res, 0, format)
-            {
-                dimension = TextureDimension.CubeArray, volumeDepth = 6 * Mathf.Max(1, cubes),
-                useMipMap = false, filterMode = FilterMode.Point, name = name
-            };
-            rt.Create();
-            return rt;
-        }
 
         private void FitToMemory(ref int res, ref int slots, int far, int farRes)
         {
@@ -781,8 +686,7 @@ namespace WiresShadows
 
         // One way to keep shadow maps: each light's map sized by the screen, kept once as 16-bit
         // depth in a pool of its size, both sides of a face drawn in one render (Tiers, OnePass).
-        // The near/far arrays, their colour copies and the two-render faces that came before it are
-        // gone. A GPU or bundle that can't do it gets the game's own point-light shadows instead.
+        // A GPU or bundle that can't do it gets Valheim's point-light shadows instead.
         private static bool s_unsupportedLogged;
         private bool EnsureResources()
         {
@@ -802,7 +706,7 @@ namespace WiresShadows
             int farRes = res / 4;
             FitToMemory(ref res, ref slots, far + ultra, farRes);
             if (_tiered && _resolution == res && _near == slots && _slots.Length == slots + far + ultra && _ultra == ultra &&
-                _dynMaps != null && _farDynMaps != null && _movRes == res)
+                _movScratch != null && _movRes == res)
                 return true;
             _movRes = res;
             ReleaseAll();
@@ -811,21 +715,16 @@ namespace WiresShadows
             _ultra = ultra;
             far += ultra;
             _slots = new Tracked[slots + far];
-            // Moving-shadow pools at their full size from the start: the memory share already
-            // counts them whole (FitToMemory), and growing them as lights need them meant a new
-            // texture and a copy of every moving map, several times over on arriving at a base.
+            // Moving-shadow pools at their full size from the start: the memory share counts them whole
+            // (FitToMemory), and growing one means a new texture.
             _dynNearCapacity = Mathf.Max(1, Mathf.Min(slots, _nearMovingCap));
             _dynFarCapacity = Mathf.Max(1, Mathf.Min(far, _farMovingCap));
             ResetDynPool();
             Shader.SetGlobalFloat("_WireDynRes", res);
 
             // The cached maps' pools: what's left of the memory budget after the moving maps and scratch.
-            long r2 = (long)res * res;
-            long other = (long)(_fitNearMoving + _fitFarMoving) * 6 * r2 * 2 + r2 * 2 * 24
-                + r2 * 4 * 6 * (ScratchCubes - 1) // the batch's extra scratch cubes (RFloat)
-                + r2 * 4 * 8; // the double size's face scratch and ripple depth
-            _heldFixed = other;
-            _tiered = SetUpTiers(System.Math.Max(_fitBudget - other, 0L));
+            _heldFixed = FixedBytes(res, _fitNearMoving + _fitFarMoving);
+            _tiered = SetUpTiers(System.Math.Max(_fitBudget - _heldFixed, 0L));
             if (!_tiered)
             {
                 ReleaseTiers();
@@ -834,23 +733,9 @@ namespace WiresShadows
                 return false;
             }
 
-            // Moving shadows: drawn into one scratch cube, kept only as depth (EnsureNativeMovingTier).
-            // The colour arrays the shader still declares stay tiny.
+            // Moving shadows: drawn into the scratch faces, kept only as depth (EnsureNativeMovingTier).
             ReleaseNativeMovingResources();
-            if (_dynMaps != null) _dynMaps.Release();
-            if (_farDynMaps != null) _farDynMaps.Release();
-
-
-            _dynMaps = CubeArray(16, 1, RenderTextureFormat.RGHalf, "WireDynShadowMaps");
-            _farDynMaps = CubeArray(16, 1, RenderTextureFormat.RGHalf, "WireFarDynShadowMaps");
-            _movScratch = _tierFlatRG[FullTier]; // shared distance array, final slice reserved for cached faces
-            if (!_dynMaps.IsCreated() || !_farDynMaps.IsCreated() || !_movScratch.IsCreated())
-            {
-                Plugin.Log.LogError("Couldn't create moving-shadow maps at " + res + " px.");
-                return false;
-            }
-            Shader.SetGlobalTexture(DynMapsId, _dynMaps);
-            Shader.SetGlobalTexture(FarDynMapsId, _farDynMaps);
+            _movScratch = _tierFlatRG[FullTier]; // its last slice is the cached faces'
             System.Array.Clear(_dynActive, 0, _dynActive.Length);
             System.Array.Clear(_dynFacesLast, 0, _dynFacesLast.Length);
 

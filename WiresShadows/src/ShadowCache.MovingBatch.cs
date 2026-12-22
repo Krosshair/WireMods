@@ -657,7 +657,6 @@ namespace WiresShadows
                     AddGroup(p.Center, p.Radius, p.Hash, false, p.Renderers, true, KindSwing, placement: true);
             AddParticleGroups(cam, far2);
             AddLogGroups(cam, far2);
-            AddFlyerGroups(cam, far2);
             // A broken piece's falling chunks, for the few seconds they last: one group per piece (not
             // one per chunk), redrawn every frame only while a chunk still moves, at rest drawn once.
             // Breaking a lot made dozens of chunk groups, each redrawn every frame in every light.
@@ -945,7 +944,7 @@ namespace WiresShadows
             return px1 > px0 && py1 > py0 ? new RectInt(px0, py0, px1 - px0, py1 - py0) : default;
         }
 
-        // Reporting piggybacks on the already-existing LateUpdate -> Stats call.
+        // A position (or angles) as a number that changes once it moves by 1 / scale.
         private static int Quantize(Vector3 v, float scale) =>
             Mathf.RoundToInt(v.x * scale) * 73856093 ^ Mathf.RoundToInt(v.y * scale) * 19349663 ^ Mathf.RoundToInt(v.z * scale) * 83492791;
 
@@ -954,8 +953,7 @@ namespace WiresShadows
         // planes: the sphere reaches past one within radius * sqrt 2).
         private static int FacesFor(Vector3 d, float radius)
         {
-            // Same six half-space tests as before, without Vector3
-            // indexer/modulo operations in the light x caster hot path.
+            // Written out per axis: this runs for every light times every caster.
             float x = d.x, y = d.y, z = d.z;
             float ax = Mathf.Abs(x), ay = Mathf.Abs(y), az = Mathf.Abs(z);
             float xOther = Mathf.Max(ay, az);

@@ -20,7 +20,7 @@ namespace WiresShadows
     // memory for another light's bigger map (smaller doesn't save anything otherwise).
     //
     // Needs the lighting shader that reads these pools (it declares _WireTieredShader) and native depth;
-    // otherwise the near/far arrays stay as before.
+    // without them point lights keep Valheim's shadows.
     internal sealed partial class ShadowCache
     {
         internal static Shader LightingShader;
@@ -44,7 +44,6 @@ namespace WiresShadows
         private static readonly int MapTierId = Shader.PropertyToID("_WireMapTier");
         private static readonly int MapCubeId = Shader.PropertyToID("_WireMapCube");
         private static readonly int TierResId = Shader.PropertyToID("_WireTierRes");
-        private static readonly int TieredId = Shader.PropertyToID("_WireTiered");
 
         private int TierRes(int tier) => Mathf.Max(1, (_resolution << FullTier) >> tier);
         private long CubeBytes(int tier) { long r = TierRes(tier); return 6L * r * r * 2; } // 16-bit depth
@@ -66,7 +65,6 @@ namespace WiresShadows
             }
             for (int s = 0; s < MaxSlots; s++) { _mapTier[s] = -1f; _mapCube[s] = -1f; }
             Shader.SetGlobalVector(TierResId, new Vector4(TierRes(0), TierRes(1), TierRes(2), TierRes(3)));
-            Shader.SetGlobalFloat(TieredId, 1f);
             if (!MakeOnePassFaces()) return false;
             Plugin.Log.LogInfo("Shadow maps sized by screen: " + TierRes(0) + "/" + TierRes(1) + "/" + TierRes(2) + "/" + TierRes(3) +
                 " px, up to " + (_poolBudget >> 20) + " MB for them.");
@@ -83,7 +81,6 @@ namespace WiresShadows
                 _poolUsed[k].Clear();
             }
             for (int s = 0; s < MaxSlots; s++) { _mapTier[s] = -1f; _mapCube[s] = -1f; }
-            Shader.SetGlobalFloat(TieredId, 0f);
         }
 
         private long PoolBytes()
@@ -370,12 +367,10 @@ namespace WiresShadows
             {
                 Tracked t = sl < _slots.Length ? _slots[sl] : null;
                 bool ready = t != null && t.Ready && t.Light != null && _mapTier[sl] >= 0f;
-                _nativeActive[sl] = 0f; // the near/far arrays aren't used
                 _nativeInvRanges[sl] = ready ? 1f / t.NativeCacheRange : 0f;
             }
             Shader.SetGlobalFloatArray(MapTierId, _mapTier);
             Shader.SetGlobalFloatArray(MapCubeId, _mapCube);
-            Shader.SetGlobalFloatArray(NativeActiveId, _nativeActive);
             Shader.SetGlobalFloatArray(NativeRangesId, _nativeInvRanges);
         }
     }

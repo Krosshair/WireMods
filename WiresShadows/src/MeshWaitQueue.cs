@@ -12,7 +12,6 @@ namespace WiresShadows
         private readonly Dictionary<TMesh,Waiters> byMesh = new Dictionary<TMesh,Waiters>();
         private readonly Dictionary<TRoot,List<TMesh>> byRoot = new Dictionary<TRoot,List<TMesh>>();
         private readonly Stack<List<TMesh>> free = new Stack<List<TMesh>>();
-        internal int Roots => byRoot.Count;
         internal void Wait(TRoot root,TMesh mesh)
         {
             if(!byRoot.TryGetValue(root,out List<TMesh> deps))
