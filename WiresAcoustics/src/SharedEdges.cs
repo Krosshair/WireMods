@@ -23,14 +23,12 @@ namespace WiresAcoustics
         }
         private static readonly Entry[] Entries = new Entry[Capacity];
         private static int s_next, s_used, s_world;
-        internal static int Hits, Misses, Published;
 
         internal static void Clear()
         {
             for (int i = 0; i < Entries.Length; i++) Entries[i] = null;
             s_next = s_used = 0;
             s_world++;
-            Hits = Misses = Published = 0;
         }
 
         // Cached probes never substitute for the three rays on the current
@@ -66,10 +64,8 @@ namespace WiresAcoustics
                     into.Has[k] = e.Has[k];
                     into.Edges[k] = e.Edges[k];
                 }
-                Hits++;
                 return true;
             }
-            Misses++;
             return false;
         }
 
@@ -93,15 +89,6 @@ namespace WiresAcoustics
             }
             s_next = (s_next + 1) % Capacity;
             if (s_used < Capacity) s_used++;
-            Published++;
-        }
-
-        internal static string Summary()
-        {
-            string report = "shared edges cache " + Hits + " reused, " +
-                Misses + " misses, " + Published + " completed probe sets";
-            Hits = Misses = Published = 0;
-            return report;
         }
     }
 }

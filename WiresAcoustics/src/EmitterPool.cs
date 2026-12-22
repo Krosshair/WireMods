@@ -233,18 +233,13 @@ namespace WiresAcoustics
         {
             if (source.TryGetComponent<PooledSoundRelay>(out var relay)) relay.Armed = true;
             FilterFor(source)?.RefreshHdr();
-            NativeAudio.NoteStart(source,0f,10);
-            long probe = NativeAudio.TraceClock();
             source.Play();
-            NativeAudio.NotePlayDuration(source,probe,13);
         }
 
         internal static void PlayDelayed(AudioSource source, float delay)
         {
             if (source.TryGetComponent<PooledSoundRelay>(out var relay)) relay.Armed = true;
             FilterFor(source)?.RefreshHdr();
-            NativeAudio.NoteStart(source,delay,11);
-            long probe = NativeAudio.TraceClock();
             // Unity stores PlayDelayed as a negative relative time and adds it
             // to the FMOD clock in a later ProcessScheduledSources call.
             // PlayScheduled stores the absolute deadline instead. Preserve the
@@ -256,14 +251,10 @@ namespace WiresAcoustics
             {
                 double clock = AudioSettings.dspTime;
                 if (clock > 0.0 && !double.IsInfinity(clock))
-                {
-                    NativeAudio.NoteStart(source, delay, 16);
                     source.PlayScheduled(clock + delay);
-                }
                 else source.PlayDelayed(delay);
             }
             else source.PlayDelayed(delay);
-            NativeAudio.NotePlayDuration(source,probe,14);
         }
 
         internal static void Register(ZNetScene scene)

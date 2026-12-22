@@ -8,8 +8,7 @@ namespace WiresAcoustics
     // clicks; only a sound that's just starting takes its values at once.
     //
     // The callback only does work while Budget has the sound's processing on: every playing sound
-    // with something to do (muffling, air, distance, direction). With the debug log on, every
-    // callback is timed for its report.
+    // with something to do (muffling, air, distance, direction).
     //
     // Every change is smooth: values glide, and the callback is only switched off once everything
     // has glided back to untouched (a jump in the signal is a click).
@@ -91,58 +90,6 @@ namespace WiresAcoustics
             EmitterPool.FilterFor(source) ??
             source.gameObject.AddComponent<AcousticFilter>();
 
-        // Audio-thread time spent in these callbacks (Stopwatch ticks), read and reset by Budget.
-        // With how many callbacks ran the HRTF.
-        private static long s_ticks;
-        private static int s_calls, s_hrtfCalls;
-        // Aggregated on the audio callback without formatting/logging and
-        // only when diagnostics were requested on the main thread.
-        private static long s_peakCallbackTicks;
-        // Detailed tier counters are collected only while Debug log is on.
-        private static volatile bool s_diagnostics;
-        internal static bool Diagnostics
-        {
-            get => s_diagnostics;
-            set
-            {
-                if (s_diagnostics == value) return;
-                s_diagnostics = value;
-                NativeAudio.SetDiagnostics(Meter, value);
-            }
-        }
-        private static long s_ticksFull, s_ticksPlain;
-        private static int s_callsFull, s_callsPlain, s_callsSilent;
-        internal static string DiagnosticsSummary()
-        {
-            long full = System.Threading.Interlocked.Exchange(ref s_ticksFull, 0L);
-            long plain = System.Threading.Interlocked.Exchange(ref s_ticksPlain, 0L);
-            int a = System.Threading.Interlocked.Exchange(ref s_callsFull, 0);
-            int c = System.Threading.Interlocked.Exchange(ref s_callsPlain, 0);
-            int silent = System.Threading.Interlocked.Exchange(ref s_callsSilent, 0);
-            long peak = System.Threading.Interlocked.Exchange(ref s_peakCallbackTicks, 0L);
-            if (NativeAudio.Available)
-            {
-                NativeAudio.WireTakeDiagnostics(out long nf, out long np, out long nk, out int na, out int nc, out int ns);
-                full += nf; plain += np; peak = System.Math.Max(peak, nk); a += na; c += nc; silent += ns;
-            }
-            double ms = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            return "DSP HRTF " + a + "/" + (full * ms).ToString("F1") + "ms, plain " + c + "/" + (plain * ms).ToString("F1") +
-                "ms, silent bypasses " + silent + ", worst single callback " + (peak * ms).ToString("F3") + "ms";
-        }
-        internal static long TakeTicks(out int calls, out int hrtfCalls)
-        {
-            calls = System.Threading.Interlocked.Exchange(ref s_calls, 0);
-            hrtfCalls = System.Threading.Interlocked.Exchange(ref s_hrtfCalls, 0);
-            long ticks = System.Threading.Interlocked.Exchange(ref s_ticks, 0L);
-            if (NativeAudio.Available)
-            {
-                ticks += NativeAudio.WireTakeTicks(out int n, out int h);
-                calls += n; hrtfCalls += h;
-            }
-            return ticks;
-        }
-
-        private static volatile int s_channels, s_length;
         private volatile float m_targetGain = 1f, m_targetCutoff = 22000f, m_targetTop = 1f;
         private volatile bool m_snap = true;
         private volatile bool m_hrtf;
@@ -182,12 +129,15 @@ namespace WiresAcoustics
         // Vanilla ZSFX only refreshes looping reverb when this authored flag
         // is set. Unflagged loops need our existing batched geometry tick.
         internal bool NativeReverbLoop;
-        internal float StartedAt, LastOcc, LastCoverage;
-        internal int LastVolumeSamples;
-        // Main-thread-only propagation diagnostics: not read on the audio callback.
-        internal string AcousticPath = "unmeasured";
-        internal int AcousticRouteCount, AcousticGeneration;
-        internal float AcousticResolvedAt;
+        internal float StartedAt;
+        internal void ClearAnalytic()
+        {
+            AnalyticActive = false;
+            AnalyticPoseValid = false;
+            AnalyticHasPortal = false;
+            AnalyticWall = null;
+            AnalyticIndirectGain = 0f;
+        }
         // The walls between you and it at the last check, and the probe passes kept for them (Corners).
         internal Corners.Walls Walls;
         internal Corners.Record[] Records;
@@ -267,7 +217,6 @@ namespace WiresAcoustics
             get => m_nativeDistanceGain;
             set { if (m_nativeDistanceGain == value) return; m_nativeDistanceGain = value; NativeChanged(); }
         }
-        internal volatile float AirCutoff = 22000f;   // the air as a cutoff: only for estimates and the debug log
         private volatile float m_nativeAirDistance = 0f;
         internal float AirDistance
         {
@@ -305,13 +254,11 @@ namespace WiresAcoustics
 
         internal void SetAir(float dist)
         {
-            if (Plugin.DebugLog.Value) AirCutoff = AirAt(dist);
             AirDistance = Plugin.Air.Value ? dist : 0f;
         }
 
         internal void ClearAir()
         {
-            AirCutoff = 22000f;
             AirDistance = 0f;
             GroundDipDb = 0f;
         }
@@ -327,20 +274,9 @@ namespace WiresAcoustics
             m_hrtf || DspGain < .999f || DspCutoff < 20000f || m_targetGain < .999f || m_targetCutoff < 20000f || m_targetTop < .999f || AirDistance > 1.5f || GroundDipDb > .2f ||
             DistanceGain < .999f || DistanceGain > 1.001f || SourceLevel < .999f || SourceLevel > 1.001f;
 
-        internal static float AirAt(float dist)
-        {
-            if (!Plugin.Air.Value) return 22000f;
-            int key = AirKey;
-            if (!Airs.TryGetValue(key, out float[] air)) Airs[key] = air = AirTable(KeyCelsius(key), KeyHumidity(key));
-            float x = Mathf.Clamp(dist, 0f, AirMax) / AirStep;
-            int i = Mathf.Min((int)x, air.Length - 2);
-            return Mathf.Lerp(air[i], air[i + 1], x - i);
-        }
-
-        // The air's absorption as ISO 9613-1 gives it, as the frequency it takes 3 dB off at each
-        // distance (the low-pass's cutoff), every 2 m to 1 km, per weather (worked out the first time
-        // each is needed), per whole degree and 2% of humidity (Climate; at most 1.5 dB off per degree
-        // and 2.5 dB per 2% at 16 kHz and 150 m, the worst being hot and dry).
+        // The air's absorption (ISO 9613-1) is worked out per weather, the first time each is needed:
+        // per whole degree and 2% of humidity (Climate; at most 1.5 dB off per degree and 2.5 dB per 2%
+        // at 16 kHz and 150 m, the worst being hot and dry).
         private static volatile int s_airKey = Key(16, 76);
         internal static int AirKey => s_airKey;
         internal static int Key(int celsius, int humidity) => (celsius + 100) * 64 + humidity / 2;
@@ -354,27 +290,6 @@ namespace WiresAcoustics
             SyncNativeAir();
         }
         private const float AirStep = 2f, AirMax = 1000f;
-        private static readonly System.Collections.Generic.Dictionary<int, float[]> Airs =
-            new System.Collections.Generic.Dictionary<int, float[]>();
-
-        private static float[] AirTable(float celsius, float humidity)
-        {
-            var medium = new AirMedium(celsius + 273.15, humidity);
-            var t = new float[(int)(AirMax / AirStep) + 1];
-            for (int i = 0; i < t.Length; i++)
-            {
-                float d = i * AirStep;
-                double lo = 20.0, hi = 22000.0;
-                if (medium.Absorption(hi) * d < 3.0) { t[i] = 22000f; continue; }
-                for (int k = 0; k < 40; k++)
-                {
-                    double m = System.Math.Sqrt(lo * hi);
-                    if (medium.Absorption(m) * d < 3.0) lo = m; else hi = m;
-                }
-                t[i] = (float)lo;
-            }
-            return t;
-        }
 
         // The air as a filter of its own. A low-pass can't follow it: the air's loss grows with the
         // square of the frequency, so the cutoff alone left far sounds' top end (12-16 kHz) up to 25 dB
@@ -819,8 +734,6 @@ namespace WiresAcoustics
 
         internal void Set(float gain, Tone tone, bool snap)
         {
-            if (Plugin.DebugLog != null && Plugin.DebugLog.Value)
-                AcousticTrace.Record(this, m_targetGain, m_targetCutoff, gain, tone.Cut);
             bool changed = m_targetGain != gain || m_targetCutoff != tone.Cut || m_targetTop != tone.Top;
             m_targetGain = gain;
             m_targetCutoff = tone.Cut;
@@ -833,12 +746,9 @@ namespace WiresAcoustics
         }
 
         internal float TargetGain => m_targetGain;
-        internal float TargetCutoff => m_targetCutoff;
-        // Observed DSP state, sampled on the main thread for debug only.
+        // Where the DSP's glide is now.
         internal float DspGain => m_native?.Gain ?? m_gain;
         internal float DspCutoff => m_native?.Cutoff ?? m_cutoff;
-        internal float EstimatedCompositeGain => m_targetGain * DistanceGain * SourceLevel;
-        internal float EstimatedCompositeCutoff => Mathf.Min(m_targetCutoff, AirCutoff);
 
         internal void SetDirection(Vector3 d)
         {
@@ -938,11 +848,7 @@ namespace WiresAcoustics
                 f.ClearAir();
                 f.Placed = false;
                 f.RouteSpread = 0f;
-                f.AnalyticActive = false;
-                f.AnalyticPoseValid = false;
-                f.AnalyticHasPortal = false;
-                f.AnalyticWall = null;
-                f.AnalyticIndirectGain = 0f;
+                f.ClearAnalytic();
                 f.Physical(false);
                 if (f.OwnReverbMix >= 0f && f.Source != null) { f.Source.reverbZoneMix = f.OwnReverbMix; f.OwnReverbMix = -1f; }
                 f.SourceLevel = 1f;
@@ -950,12 +856,6 @@ namespace WiresAcoustics
             }
             Budget.Clear();
         }
-
-        // Debug: what this filter is doing to the sound right now.
-        internal string Explain() =>
-            "gain " + m_targetGain.ToString("F2") + ", cut " + m_targetCutoff.ToString("F0") + ", air " + AirCutoff.ToString("F0") +
-            ", distance " + DistanceGain.ToString("F2") + (SourceLevel < .999f ? ", level " + (20f * Mathf.Log10(Mathf.Max(1e-5f, SourceLevel))).ToString("F0") + " dB" : "") + (m_physical ? " (game's range " + m_origMax.ToString("F0") + " m)" : "") + ", width " + Width.ToString("F2") +
-            (Source != null ? ", " + Source.rolloffMode + " " + Source.minDistance.ToString("F0") + "-" + Source.maxDistance.ToString("F0") + " m" : "");
 
         // Realistic distance: how far a sound carries depends on how loud it is. The game's own range
         // for it is what says that (a sconce's crackle is set to a few metres, a hearth to 10, a troll's
@@ -1042,58 +942,6 @@ namespace WiresAcoustics
             m_physical = on;
         }
 
-        internal static string Format()
-        {
-            if (NativeAudio.Available)
-            {
-                NativeAudio.WireObservedFormat(out int ch, out int len);
-                if (ch > 0) { s_channels = ch; s_length = len; }
-            }
-            string r = s_channels > 0 ? "filter sees " + s_channels + " channel(s), " + s_length + " samples per buffer at " + s_rate + " Hz" : "filter not run yet";
-            return r + ", " + Live.Count + " sounds known";
-        }
-
-        // Debug (Budget, with Debug log on): this sound's level going in and coming out, to see
-        // what the processing does to loudness. Sums of squares since the last report.
-        private static volatile bool s_meter;
-        internal static bool Meter
-        {
-            get => s_meter;
-            set
-            {
-                if (s_meter == value) return;
-                s_meter = value;
-                NativeAudio.SetDiagnostics(value, Diagnostics);
-            }
-        }
-        private volatile AudioMeterHistory m_meterHistory;
-        internal void EnsureMeterHistory()
-        {
-            NativeAudio.Voice voice = m_native;
-            if (voice != null) { voice.EnsureMeter(); return; }
-            if (m_meterHistory == null) m_meterHistory = new AudioMeterHistory();
-        }
-        internal void ReadMeterHistory(out double input, out double output,
-                                       out long samples, out long dropped)
-        {
-            NativeAudio.Voice voice = m_native;
-            if (voice != null) { voice.ReadMeter(out input, out output, out samples, out dropped); return; }
-            AudioMeterHistory history = m_meterHistory;
-            if (history == null) { input = output = 0d; samples = dropped = 0; return; }
-            history.Read(out input, out output, out samples, out dropped);
-        }
-        internal float LastInputRms, LastOutputRms, LastProcessingDb;
-        internal long LastDroppedMeterPackets;
-        internal long LastMeterSamples;
-
-
-        private static double Energy(float[] d)
-        {
-            double e = 0d;
-            for (int i = 0; i < d.Length; i++) e += d[i] * d[i];
-            return e;
-        }
-
         internal void ReadRelay(float[] data, int channels)
         {
             if (m_relayEnabled) OnAudioFilterRead(data, channels);
@@ -1121,14 +969,8 @@ namespace WiresAcoustics
                     return;
                 }
             }
-            AudioMeterHistory meterHistory = m_meterHistory;
-            bool meter = Meter && meterHistory != null, diagnostic = Diagnostics;
-            bool timed = diagnostic || meter;
-            long t0 = timed ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
-            double beforeEnergy = meter ? Energy(data) : 0d;
             float target = m_targetGain * DistanceGain * SourceLevel;
-            bool silent = m_gain < 1e-4f && target < 1e-4f;
-            if (silent)
+            if (m_gain < 1e-4f && target < 1e-4f) // silent
             {
                 System.Array.Clear(data, 0, data.Length);
                 m_gain = target;
@@ -1136,46 +978,10 @@ namespace WiresAcoustics
                 m_primed = false;
             }
             else Process(data, channels);
-            if (!timed) return;
-            long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
-            if (meter) meterHistory.Publish(beforeEnergy, Energy(data), data.Length);
-            long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
-            if (diagnostic)
-            {
-                long duration = t2 - t0;
-                long prior = System.Threading.Interlocked.Read(ref s_peakCallbackTicks);
-                while (duration > prior)
-                {
-                    long observed = System.Threading.Interlocked.CompareExchange(
-                        ref s_peakCallbackTicks, duration, prior);
-                    if (observed == prior) break;
-                    prior = observed;
-                }
-            }
-            System.Threading.Interlocked.Add(ref s_ticks, t2 - t0);
-            System.Threading.Interlocked.Increment(ref s_calls);
-            bool hrtf = m_hrtf && channels == 2;
-            if (hrtf && !silent) System.Threading.Interlocked.Increment(ref s_hrtfCalls);
-            if (diagnostic)
-            {
-                if (silent) System.Threading.Interlocked.Increment(ref s_callsSilent);
-                else if (hrtf)
-                {
-                    System.Threading.Interlocked.Add(ref s_ticksFull, t1 - t0);
-                    System.Threading.Interlocked.Increment(ref s_callsFull);
-                }
-                else
-                {
-                    System.Threading.Interlocked.Add(ref s_ticksPlain, t1 - t0);
-                    System.Threading.Interlocked.Increment(ref s_callsPlain);
-                }
-            }
         }
 
         private void Process(float[] data, int channels)
         {
-            s_channels = channels;
-            s_length = data.Length;
             // Audio callbacks normally contain full frames, but an empty
             // or malformed buffer must never reach 1/frames processing.
             if (channels <= 0 || channels > MaxChannels || data.Length < channels ||

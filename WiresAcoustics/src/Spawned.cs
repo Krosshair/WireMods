@@ -9,8 +9,6 @@ namespace WiresAcoustics
     // inside what was just placed, instead of searching the whole scene every few seconds.
     internal static class Spawned
     {
-        private static int s_sources, s_zones;
-
         internal static void Take(GameObject root)
         {
             if (!Plugin.Enabled.Value || root == null) return;
@@ -20,10 +18,9 @@ namespace WiresAcoustics
                 if (src == null || src.GetComponent<AcousticFilter>() != null || src.GetComponent<PooledSoundRelay>() != null) continue;
                 if (man != null && man.m_guiMixer != null && src.outputAudioMixerGroup == man.m_guiMixer) continue;
                 src.gameObject.AddComponent<AcousticFilter>().Active = false; // switched on by Budget while it matters
-                s_sources++;
             }
             foreach (AudioReverbZone z in root.GetComponentsInChildren<AudioReverbZone>(true))
-                if (Room.RemoveZone(z)) s_zones++;
+                Room.RemoveZone(z);
             Room.Invalidate();
         }
 
@@ -49,13 +46,6 @@ namespace WiresAcoustics
             {
                 if (__result != null) Take(__result.gameObject);
             }
-        }
-
-        internal static string Summary()
-        {
-            string s = "placed with locations: " + s_sources + " sounds, " + s_zones + " reverb zones removed";
-            s_sources = s_zones = 0;
-            return s;
         }
     }
 }

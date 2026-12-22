@@ -20,6 +20,7 @@ namespace WiresAcoustics
     {
         private const int Rays = 64;
         internal const float MaxDistance = 50f; private const float Interval = .2f, Smooth = .35f, RescanEvery = 30f; // a safety net: locations and dungeons are handled as they're placed (Spawned)
+        private static float s_next, s_nextScan, s_nextVoice, s_nextRecheck;
         private static readonly Vector3[] Dirs = BuildDirs();
         // The upward survey rays (more than ~20 degrees up) each get one more ray, cast back down from the
         // sky toward you: the first thing it meets is the outermost surface, where the rain lands (Roofs).
@@ -35,7 +36,6 @@ namespace WiresAcoustics
         private static NativeArray<RaycastCommand> s_cmds;
         private static NativeArray<RaycastHit> s_hits;
         private static bool s_pending, s_haveCurrent;
-        private static float s_next, s_nextScan, s_nextLog, s_nextVoice, s_nextRecheck;
         private static Vector3 s_from;
         // The smallest gap that counts as an opening, as a sphere's radius (picked: a seam between snapped
         // pieces is millimetres, the smallest window or grate is tens of centimetres).
@@ -57,8 +57,7 @@ namespace WiresAcoustics
         // event coverage causes stale acoustic state at a stationary listener.
         // Stationary, unchanged rooms retain their measured geometry.
         // Known construction, terrain and door events call Invalidate().
-        internal static void Invalidate() { s_roomDirty = true; RoomStats.Invalidated++; }
-
+        internal static void Invalidate() { s_roomDirty = true; }
 
         // Measured, smoothed (read by Occlusion for the per-sound reverb send).
         internal static float Enclosure;
@@ -196,13 +195,9 @@ namespace WiresAcoustics
         private static class Tick
         {
             private static bool s_wasOn, s_wasHrtf, s_wasRoomReverb;
-            private static void Prefix() => FrameProbe.Begin();
 
             private static void Postfix(AudioMan __instance)
             {
-                long t0 = Plugin.DebugLog.Value ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
-                int gc0 = t0 != 0L ? System.GC.CollectionCount(0) : 0;
-                FrameProbe.Postfix();
                 Frame.Begin();
                 // Switched off while playing: hand every live sound back to the game, finish pending work.
                 bool on = Plugin.Enabled.Value, hrtf = on && Plugin.Hrtf.Value;
@@ -224,38 +219,22 @@ namespace WiresAcoustics
                     // game's own reverb zone: removed at once, not at the next safety check
                     if (lt != s_listener) { s_listener = lt; s_nextScan = 0f; s_roomDirty = true; s_haveCast = false; }
                     // everything not timed on its own adds up as "the rest"
-                    long r = Cost.Start(), rest = 0L;
                     Hearing.Update(lt);
-                    long probe = NativeAudio.TraceClock();
                     Starts.Step(); // outstanding results
-                    FrameProbe.Step = FrameProbe.Elapsed(probe);
                     AcousticFilter.Strength = Mathf.Clamp01(Plugin.HrtfStrength.Value);
-                    long c = Cost.Start();
-                    if (r != 0L) rest += c - r;
                     Follow.Step();
                     PortalLoop.Step(Hearing.Camera);
-                    Cost.Add(ref Cost.Follow, c);
-                    c = Cost.Start();
                     Directions.Step(Hearing.Camera);
-                    Cost.Add(ref Cost.Dirs, c);
-                    r = Cost.Start();
                     Ambience.Pan(__instance, lt, Time.deltaTime);
                     float t = Time.time;
                     GeometryEvents.Step(t); // building changes held while a base loads in
                     OpenPanelArea.Step(); // piece types waiting to have their openness measured
-                    c = Cost.Start();
-                    if (r != 0L) rest += c - r;
                     if (t >= s_nextVoice) { s_nextVoice = t + Interval; Occlusion.Voices(Hearing.At); }
                     if (t >= s_nextRecheck) { s_nextRecheck = t + .5f; Occlusion.Recheck(Hearing.At); }
-                    Cost.Add(ref Cost.Recheck, c);
-                    if (r != 0L) Cost.AddTicks(ref Cost.Rest, rest);
-                    c = Cost.Start();
                     Budget.Step(t);
-                    Cost.Add(ref Cost.Budget, c);
                     if (t >= s_nextScan)
                     {
                         s_nextScan = t + RescanEvery;
-                        long t1 = Plugin.DebugLog.Value ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
                         RemoveVanilla();
                         // The existing 30-second maintenance sweep is our
                         // bounded fallback for geometry changed by other
@@ -265,29 +244,19 @@ namespace WiresAcoustics
                         // 192/30 = 6.4 room rays per stationary second.
                         if (Plugin.Occlusion.Value || Plugin.RoomReverb.Value)
                             Room.Invalidate();
-                        if (t1 != 0L) Cost.Add(ref Cost.Scan, t1);
                     }
                 }
                 Run(__instance);
                 // last: the wall checks' results take what's left of the frame's budget (Frame)
                 if (Plugin.Enabled.Value && s_listener != null)
                 {
-                    long c = Cost.Start();
-                    long probe = NativeAudio.TraceClock();
                     Batch.Step(Hearing.At); // physical propagation from the actual acoustic listener
-                    FrameProbe.Batch = FrameProbe.Elapsed(probe);
-                    probe = NativeAudio.TraceClock();
                     Starts.Schedule(); // new sounds: worker rays, then immediate result consumption
-                    FrameProbe.Schedule = FrameProbe.Elapsed(probe);
-                    Cost.Add(ref Cost.Batch, c);
                 }
-                Cost.AddTick(t0, gc0);
-                FrameProbe.End();
             }
 
             private static void Run(AudioMan __instance)
             {
-                WriteLog();
                 // The rays measure the space for the reverb and for muffling ambience: on if either is.
                 if (!Plugin.Enabled.Value || (!Plugin.RoomReverb.Value && !Plugin.Occlusion.Value))
                 {
@@ -320,9 +289,7 @@ namespace WiresAcoustics
                 {
                     s_pending = false;
 
-                    long c = Cost.Start();
                     Measure();
-                    Cost.Add(ref Cost.Measure, c);
                 }
                 if (!Plugin.RoomReverb.Value) { RestoreZones(); EnsureArrays(); }
                 else Setup(listener.transform);
@@ -336,12 +303,10 @@ namespace WiresAcoustics
                 if (s_haveCast && !s_roomDirty &&
                     (from - s_lastCastPosition).sqrMagnitude < .18f * .18f)
                 {
-                    RoomStats.Skipped++;
                     return;
                 }
                 s_lastCastPosition = from;
                 s_haveCast = true; s_roomDirty = false;
-                RoomStats.Scheduled++;
                 s_from = from;
                 var q = RayJobs.Query(Mask);
                 for (int i = 0; i < Rays; i++)
@@ -399,7 +364,6 @@ namespace WiresAcoustics
                 for (int i = VanillaZones.Count - 1; i >= 0; i--)
                     if (VanillaZones[i].Zone == null) VanillaZones.RemoveAt(i);
             VanillaZones.Add(new VanillaZone { Zone = z, Enabled = z.enabled });
-            if (Plugin.DebugLog.Value) Plugin.Log.LogInfo("[acoustics] suspended vanilla reverb zone " + z.name);
             z.enabled = false;
             return true;
         }
@@ -493,23 +457,6 @@ namespace WiresAcoustics
         // from simply looking at open sky. Only the former is a portal.
         internal static bool PortalEvidence(int i) => Opening[i] >= 0f && SealedBy[i] < 0;
         internal static readonly float[] Dist = new float[Rays], Alpha = new float[Rays], Facing = new float[Rays];
-
-        private static bool s_logDue;
-        private static float s_logEnclosure, s_logNearest, s_logOpen, s_logVolume;
-        private static int s_logGaps;
-        private static string s_logNow = "";
-
-        private static void WriteLog()
-        {
-            if (!s_logDue) return;
-            s_logDue = false;
-            Plugin.Log.LogInfo(s_logNow);
-            Plugin.Log.LogInfo("[acoustics] space: enclosed " + s_logEnclosure.ToString("P0") + ", volume " + s_logVolume.ToString("F0") + " m3 (" + s_logGaps + " rays out through gaps), size " + s_path.ToString("F1") + " m (nearest " +
-                s_logNearest.ToString("F1") + " m), absorption " + s_alpha.ToString("F2") + " (open " + s_logOpen.ToString("P0") + "), RT60 " +
-                s_decay.ToString("F2") + " s -> " + s_current + "; " + Portals.Summary() + "; " + Ocean.Summary() + "; " + Ambience.Summary() + "; " + Spawned.Summary() + ", following their owner " + Follow.Count + "; " + Occlusion.Summary() + "; " + Budget.Summary() + "; " + Budget.Loudness() + "; " + AcousticFilter.DiagnosticsSummary() + "; " +
-                Batch.Summary() + "; " + Starts.Summary() + "; " + SharedEdges.Summary() + "; " + RoomStats.Summary() + "; " + Cost.Report() + "; " + Budget.Toggles());
-            AcousticTrace.Emit();
-        }
 
         // The three rays form an orthogonal 8 cm consistency sample.
         // A centre ray can pass a seam and hit distant terrain; a nonzero
@@ -826,19 +773,6 @@ namespace WiresAcoustics
             // This does not schedule ANY additional physics work.
             EnvironmentalField.Measure(Dirs, Picked, Hit);
             if (AudioMan.instance != null) Ambience.Update(AudioMan.instance, Closed);
-
-            if (Plugin.DebugLog.Value && Time.time >= s_nextLog)
-            {
-                // written on the next tick, so building the summary doesn't add to this one
-                s_nextLog = Time.time + 3f;
-                s_logDue = true;
-                s_logEnclosure = enclosure; s_logNearest = nearest; s_logOpen = escaped / Rays;
-                s_logVolume = volume; s_logGaps = 0;
-                for (int i = 0; i < Rays; i++) if (Opening[i] >= 0f) s_logGaps++;
-                s_logNow = "[acoustics] now: " + (enclosure >= .35f ? "inside" : "outside") + " (closed in " + enclosure.ToString("P0") + "), space " +
-                    (path * RoomScale).ToString("F1") + " m heard (" + path.ToString("F1") + " m built), reverb " + decay.ToString("F2") + " s, " + (alpha < .05f ? "bright" : alpha < .12f ? "warm" : "soft") +
-                    "; " + Ambience.Now();
-            }
         }
 
         // Trees, as the game itself defines them (Solids). They scatter sound more than they reflect
@@ -1039,8 +973,6 @@ namespace WiresAcoustics
             if (id == 0) return null;
             return Table.TryGetValue(id, out Info i) ? i : Make(id, h.collider);
         }
-
-
 
         internal static Bounds BoxOf(Info s)
         {

@@ -92,7 +92,6 @@ namespace WiresAcoustics
             s_stage = Stage.Riding;
             s_t = 0f;
             s_started = Time.time;
-            if (Plugin.DebugLog.Value) Plugin.Log.LogInfo("[acoustics] portal hum carried through, exit at " + s_exit.ToString("F0"));
         }
 
         // Every frame, from the game's audio update.
@@ -177,7 +176,6 @@ namespace WiresAcoustics
                 Intensity(s_from) = 0f;
             }
             else Object.Destroy(own.gameObject);
-            if (Plugin.DebugLog.Value) Plugin.Log.LogInfo("[acoustics] portal hum handed to the exit portal");
             Reset();
         }
 

@@ -759,24 +759,5 @@ namespace WiresAcoustics
                     f.Hrtf = false;
                 }
         }
-
-        // Debug: what comes in from outside, for the "now" line.
-        internal static string Now()
-        {
-            if (s_inside <= 0f) return "outside sound: as the game plays it";
-            var sb = new System.Text.StringBuilder("outside sound: through the walls ");
-            sb.Append(Db(s_gain)).Append(" dB at ").Append(s_cutoff.ToString("F0")).Append(" Hz");
-            for (int o = 0; o < Slots; o++)
-            {
-                Copy c = Copies[o, 0];
-                if (c == null || c.Src == null || !c.Src.isPlaying || c.Target <= 0f) continue;
-                sb.Append(", opening ").Append(o + 1).Append(' ').Append(Db(c.Target)).Append(" dB, ").Append((c.Width * 100f).ToString("F0")).Append("% wide");
-            }
-            return sb.ToString();
-        }
-
-        private static string Db(float a) => a <= 1e-5f ? "-inf" : (20f * Mathf.Log10(a)).ToString("F0");
-
-        internal static string Summary() => "ambience gain " + s_gain.ToString("F2") + ", low-pass " + s_cutoff.ToString("F0") + " Hz, inside " + s_inside.ToString("F2") + ", nearest opening access " + s_bestOpening.ToString("F2") + ", routed mix " + s_openingMix.ToString("F2") + ", " + EnvironmentalField.Summary() + ", roof rain mix " + s_roofPresence.ToString("F2") + ", random one-shots " + RandomAmbients.Count;
     }
 }

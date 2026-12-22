@@ -1,3 +1,7 @@
+## 0.11.1
+
+* Removed: the Debug log and Audio dropout trace settings.
+
 ## 0.11.0
 
 * Improved: muffled sounds are shaped much closer to how sound really bends round corners and passes through walls, with the lows, mids and highs each worked out on their own. The highs drop as far as the path calls for and then level off, instead of falling away ever more steeply, so what's behind a doorframe, a corner or a wall keeps far more of its detail and is easier to recognise. Stone, wood, metal and other materials also differ in how much of the top end they let through.

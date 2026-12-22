@@ -46,15 +46,6 @@ namespace WiresAcoustics
         private static NativeArray<RaycastCommand> s_cmds;
         private static NativeArray<RaycastHit> s_hits;
         private static bool s_pending;
-        private static int s_geometryRetries, s_motionRetries, s_volumeRays;
-        internal static string Summary()
-        {
-            string report = "new-sound rechecks geometry " + s_geometryRetries +
-                ", large movement " + s_motionRetries +
-                ", initial volume rays " + s_volumeRays;
-            s_geometryRetries = s_motionRetries = s_volumeRays = 0;
-            return report;
-        }
         private static readonly RaycastHit[] Down = new RaycastHit[MaxHits];
 
         private static ZSFX s_hold; // the sound whose start is being held (UpdateReverb inside Play)
@@ -122,7 +113,6 @@ namespace WiresAcoustics
         private static void Hold(Req request)
         {
             request.AskedTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-            NativeAudio.NoteStart(request.Src,0f,15);
             Queue.Add(request);
             s_hold = request.Z;
             s_holdSource = request.Src;
@@ -382,8 +372,7 @@ namespace WiresAcoustics
                 // perpetual movement must never starve a moving sound.
                 if (geometryChanged || ((listenerMoved || sourceMoved) && r.MoveRetries < 1))
                 {
-                    if (geometryChanged) s_geometryRetries++;
-                    else { s_motionRetries++; r.MoveRetries++; }
+                    if (!geometryChanged) r.MoveRetries++;
                     r.Eye = Hearing.At;
                     r.Origin = current;
                     if (!r.Aimed) r.To = current;
@@ -393,7 +382,7 @@ namespace WiresAcoustics
                 if (r.Air)
                 {
                     PlaceInOpenAir(r);
-                    if (!Plugin.Occlusion.Value) { AcousticFilter ready = Occlusion.Resume(r.Z, r.Src, 0f, Occlusion.Block.Clear, r.Filter); Travel(r.Z, r.Src, Waited(r, now), ready); continue; }
+                    if (!Plugin.Occlusion.Value) { AcousticFilter ready = Occlusion.Resume(r.Z, r.Src, 0f, Occlusion.Block.Clear, 1f, 22000f, r.Filter); Travel(r.Z, r.Src, Waited(r, now), ready); continue; }
                     // its walls from the new spot, next
                     r.Air = false;
                     r.To = r.Origin = r.Z.transform.position;
@@ -429,9 +418,8 @@ namespace WiresAcoustics
                             ref block, ref occ, ref gain, ref cutoff, ref coverage, true);
                 }
                 Occlusion.Own = null;
-                if (f != null) f.LastVolumeSamples = r.VolumeN;
                 f = Occlusion.Resume(r.Z, r.Src, occ, block,
-                                 gain, cutoff, coverage, f);
+                                 gain, cutoff, f);
                 // First-play sources use the same continuous wall coverage
                 // as playing loops, rather than switching on the first
                 // follow-up propagation batch. No additional scene casts.
@@ -448,9 +436,6 @@ namespace WiresAcoustics
                         {
                             f.AnalyticActive = true;
                             f.AnalyticIndirectGain = 0f;
-                            f.LastCoverage = firstCovered;
-                            f.LastOcc = firstCovered;
-                            f.AcousticPath = "start/analytic-box";
                             AnalyticOcclusion.Route(f, r.To);
                             f.Set(firstGain, firstCut, true);
                         }
@@ -488,7 +473,6 @@ namespace WiresAcoustics
             }
             if (live < Queue.Count) Queue.RemoveRange(live, Queue.Count - live);
             if (live == 0) return;
-            long buildCost = Cost.Start();
             int n = live, c = 0;
             EnsureRayEntries(n);
             DirectCommands.Clear();
@@ -537,7 +521,6 @@ namespace WiresAcoustics
                             e.VolumeFirst = c;
                             e.VolumeN = r.VolumeN;
                             c += r.VolumeN;
-                            s_volumeRays += r.VolumeN;
                         }
                     }
                 }
@@ -556,7 +539,6 @@ namespace WiresAcoustics
             else for (int i = 0; i < n; i++) build.Execute(i);
             s_flightCount = n;
             Queue.Clear();
-            Cost.Add(ref Cost.RayBuild, buildCost);
             RayJobs.Submit(commands, hits, 4, MaxHits, prepared);
             s_pending = true;
             // RayJobs.Submit already completed every dependency and physics ray.

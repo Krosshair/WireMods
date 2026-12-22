@@ -66,7 +66,6 @@ Native SIMD DSP builds are available for Windows x64, Linux x64 and macOS (Intel
 * **General:** Enabled (master switch), Room reverb, Realistic distance, Muffling, HRTF (headphones), Travel time, Doppler (requires Realistic distance), Air, Wind, Sound placement, Voice chat and Random loop start.
 * **Tuning:** Reverb strength (0-2), HRTF strength (0-1), Muffling strength (0-1.5).
 * **Advanced tuning:** Source-volume rays (0, 4, 8, 16 or 32 additional rays; default 16, adapted to source size and distance), Unshaped source sphere radius (0-3 m; default 0 for point sources), Dynamic mix, Adaptive dynamics and Master peak protection. The last three are enabled by default where compatible mixer hooks are available.
-* **Debug:** Debug log, optional audio dropout trace (F8 saves a capture when enabled).
 
 ## Installation and compatibility
 

@@ -12,8 +12,6 @@ namespace WiresAcoustics
     [HarmonyPatch(typeof(TimedDestruction), nameof(TimedDestruction.Trigger), new System.Type[0])]
     internal static class VanillaShortAmbient
     {
-        private static int s_reports;
-
         private static void Prefix(TimedDestruction __instance)
         {
             if (Plugin.Enabled == null || !Plugin.Enabled.Value || __instance == null) return;
@@ -40,12 +38,6 @@ namespace WiresAcoustics
             // Retain the object long enough even for pitch variation, mixer
             // scheduling, and frame timing. A dead source costs no DSP work.
             __instance.m_timeout = Mathf.Max(__instance.m_timeout, expectedTime + 2f);
-
-            if (Plugin.DebugLog.Value && s_reports++ < 24)
-                Plugin.Log.LogInfo("[acoustics] vanilla short ambient natural completion: " +
-                    src.clip.name + " clip=" + src.clip.length.ToString("F2") +
-                    "s pitch=" + pitch.ToString("F2") +
-                    " expected=" + expectedTime.ToString("F2") + "s");
         }
     }
 }

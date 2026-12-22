@@ -36,6 +36,23 @@ namespace WiresAcoustics
             // A clear ray does not erase measured stationary wall geometry.
         }
 
+        // A finished probe of the wall face the sound is behind, covering the spot.
+        private static bool OnWall(AcousticFilter f, Corners.Record record) =>
+            record != null && record.Valid && record.Pending <= 0 &&
+            Mathf.Abs(Vector3.Dot(record.N, f.EdgeWallNormal)) >= .99f &&
+            Corners.Covers(record, f.EdgeWallAt, f.EdgeWallNormal);
+
+        // Only one edge: a single half-plane is the geometry the Fresnel solution
+        // actually describes. Two sides of a window cannot be represented by
+        // averaging half-plane solutions. -1: none or more than one.
+        private static int OnlyEdge(Corners.Record record)
+        {
+            int count = 0, edge = -1;
+            for (int k = 0; k < Corners.Dirs; k++)
+                if (record.Has[k]) { count++; edge = k; }
+            return count == 1 ? edge : -1;
+        }
+
         // A source volume must NOT be replaced by a point-source Fresnel
         // result. Instead integrate the validated single-edge solution
         // over its measured source points. Runs only when a completed
@@ -54,14 +71,9 @@ namespace WiresAcoustics
             for (int r = 0; r < f.Records.Length; r++)
             {
                 Corners.Record record = f.Records[r];
-                if (record == null || !record.Valid || record.Pending > 0 ||
-                    Mathf.Abs(Vector3.Dot(record.N, f.EdgeWallNormal)) < .99f ||
-                    !Corners.Covers(record, f.EdgeWallAt,
-                        f.EdgeWallNormal)) continue;
-                int count = 0, edgeIndex = -1;
-                for (int k = 0; k < Corners.Dirs; k++)
-                    if (record.Has[k]) { count++; edgeIndex = k; }
-                if (count != 1) continue;
+                if (!OnWall(f, record)) continue;
+                int edgeIndex = OnlyEdge(record);
+                if (edgeIndex < 0) continue;
                 Vector3 edge = record.Edges[edgeIndex];
                 Vector3 openDir = Corners.Dir(record.N, edgeIndex);
                 float lowEnergy = 0f, highEnergy = 0f, topEnergy = 0f, bending = 0f;
@@ -118,23 +130,14 @@ namespace WiresAcoustics
             Corners.Record record = null;
             for (int i = 0; i < f.Records.Length; i++)
             {
-                Corners.Record rec = f.Records[i];
-                if (rec == null || !rec.Valid || rec.Pending > 0 ||
-                    Mathf.Abs(Vector3.Dot(rec.N, f.EdgeWallNormal)) < .99f ||
-                    !Corners.Covers(rec, f.EdgeWallAt, f.EdgeWallNormal))
-                    continue;
-                record = rec;
+                if (!OnWall(f, f.Records[i])) continue;
+                record = f.Records[i];
                 break;
             }
             if (record == null) return false;
 
-            // Only one edge: a single half-plane is the geometry the
-            // Fresnel solution actually describes. Two sides of a window
-            // cannot be represented by averaging half-plane solutions.
-            int edgeCount = 0, edgeIndex = -1;
-            for (int k = 0; k < Corners.Dirs; k++)
-                if (record.Has[k]) { edgeCount++; edgeIndex = k; }
-            if (edgeCount != 1) return false;
+            int edgeIndex = OnlyEdge(record);
+            if (edgeIndex < 0) return false;
 
             Vector3 direct = source - listener;
             Vector3 edge = record.Edges[edgeIndex];
@@ -143,10 +146,6 @@ namespace WiresAcoustics
                 f.EdgeWallGain, f.EdgeWallCutoff, false, out float gain, out Tone cutoff,
                 out float bend)) return false;
 
-            f.AcousticPath = "single-edge-fresnel";
-            f.AcousticRouteCount = 1;
-            f.AcousticResolvedAt = Time.time;
-            f.AcousticGeneration = Occlusion.WorldGen;
             f.EdgeLastListener = listener;
             f.EdgeLastSource = source;
             f.EdgePositionKnown = true;

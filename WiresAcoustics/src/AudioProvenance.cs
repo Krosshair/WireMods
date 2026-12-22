@@ -14,14 +14,6 @@ namespace WiresAcoustics
     // This is a spawn/play EVENT, never an Update or a scene-wide scan.
     internal static class AudioProvenance
     {
-        private static int s_randomStarted, s_lavaStarted;
-        internal static string Summary()
-        {
-            int random = s_randomStarted, lava = s_lavaStarted;
-            s_randomStarted = s_lavaStarted = 0;
-            return "producer calls: random ambience " + random + ", positional lava " + lava;
-        }
-
         private static readonly MethodInfo NativePlay =
             AccessTools.Method(typeof(ZSFX), nameof(ZSFX.Play), System.Type.EmptyTypes);
         private static readonly MethodInfo PlayRandomMethod =
@@ -62,7 +54,6 @@ namespace WiresAcoustics
         private static void MarkAndPlay(ZSFX sfx, bool lava)
         {
             if (sfx == null) return;
-            if (lava) s_lavaStarted++; else s_randomStarted++;
             if (Plugin.Enabled.Value)
             {
                 AcousticFilter filter = sfx.GetComponent<AcousticFilter>();

@@ -260,8 +260,6 @@ namespace WiresAcoustics
             f.AnalyticLastStrength = strength;
             f.AnalyticLastIndirect = f.AnalyticIndirectGain;
             f.AnalyticWorldGen = Occlusion.WorldGen;
-            f.LastCoverage = covered;
-            f.LastOcc = covered;
             if (!f.AnalyticHasPortal) Route(f, source);
             if (f.AnalyticIndirectGain > 0f && covered > 0f)
             {

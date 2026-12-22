@@ -130,15 +130,5 @@ namespace WiresAcoustics
             }
             return nb;
         }
-
-
-
-        internal static string Summary()
-        {
-            if (List.Count == 0) return "openings none";
-            var sb = new System.Text.StringBuilder("openings");
-            foreach (Portal p in List) sb.Append(" " + p.Share.ToString("P0") + " at " + p.Dist.ToString("F1") + " m");
-            return sb.ToString();
-        }
     }
 }

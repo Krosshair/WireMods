@@ -17,34 +17,24 @@ namespace WiresAcoustics
         private static readonly float[] LogCutoff = { Mathf.Log(22000f), Mathf.Log(1500f), Mathf.Log(800f), Mathf.Log(500f) };
         internal const float SourceClearance = .05f; // a ray stops just short of the sound (what makes it is left out by Counts)
         internal const float Twin = .08f; // the two rays beside each line: a seam between pieces is a centimetre or two
-        private static int s_checked, s_muffled, s_added, s_loopChecks;
-        private static int s_openProxyHits, s_saturatedRayBuffers;
-        private static float s_worstOcc;
-        private static string s_worst;
 
         // A new sound's wall check came back (Starts): the rest of its start, with that answer.
         private struct StartResult
         {
-            internal bool Ready, HasSpectrum;
-            internal float Occ, Gain, Coverage;
+            internal bool Ready;
+            internal float Occ, Gain;
             internal Tone Cutoff;
             internal Block Block;
         }
 
         internal static AcousticFilter Resume(ZSFX z, AudioSource src, float occ, Block block,
-            AcousticFilter existing = null) =>
-            Run(z, src, existing, new StartResult { Ready = true, Occ = occ, Block = block });
-
-        internal static AcousticFilter Resume(ZSFX z, AudioSource src, float occ, Block block,
-            float gain, Tone cutoff, float coverage, AcousticFilter existing = null) =>
-            Run(z, src, existing, new StartResult { Ready = true, HasSpectrum = true,
-                Occ = occ, Block = block, Gain = gain, Cutoff = cutoff, Coverage = coverage });
+            float gain, Tone cutoff, AcousticFilter existing = null) =>
+            Run(z, src, existing, new StartResult { Ready = true,
+                Occ = occ, Block = block, Gain = gain, Cutoff = cutoff });
 
         private static void Postfix(ZSFX __instance, AudioSource ___m_audioSource)
         {
-            long t0 = Plugin.DebugLog.Value ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
             Run(__instance, ___m_audioSource);
-            if (t0 != 0L) Cost.Add(ref Cost.Sound, t0);
         }
 
         private static AcousticFilter Run(ZSFX __instance, AudioSource ___m_audioSource, AcousticFilter existing = null, in StartResult result = default)
@@ -54,7 +44,6 @@ namespace WiresAcoustics
             AcousticFilter f = existing != null ? existing : __instance.GetComponent<AcousticFilter>();
             if (f != null && f.Cue) return f; // a game cue: as the game made it
             if (Stackify.Active) Stackify.Restore(src); // a chest's sound from Wire's Stackify: a world sound at the chest
-            if (Plugin.DebugLog.Value) Describe(__instance, src, f);
             // The game's random ambience (a bird, a gust, an insect) is put at a made-up spot round you
             // at your own height: indoors that's often inside your own room, a bird singing next to you
             // with nothing in the way. It's the world outside, so it's moved up into the open air
@@ -105,11 +94,7 @@ namespace WiresAcoustics
                 // A pooled/restarted source needs current owner geometry
                 // before its very first occlusion rays and HRTF width.
                 if (!result.Ready || !Area.ReusePrepared(f, sound)) f.AreaKnown = false;
-                f.AnalyticActive = false;
-                f.AnalyticPoseValid = false;
-                f.AnalyticHasPortal = false;
-                f.AnalyticWall = null;
-                f.AnalyticIndirectGain = 0f;
+                f.ClearAnalytic();
             }
             // A sound starting now gets its direct ray at once and jumps to it (a frame late would let
             // its start through the wall). If walls are in the way, the paths round them (openings,
@@ -133,10 +118,8 @@ namespace WiresAcoustics
                 return f;
             }
             Own = null;
-            s_checked++;
-            if (occ > .05f) s_muffled++;
             if (occ <= .05f && f == null && !hrtf && starting) return f;
-            if (f == null) { f = __instance.gameObject.AddComponent<AcousticFilter>(); s_added++; }
+            if (f == null) f = __instance.gameObject.AddComponent<AcousticFilter>();
             else { AudioClip clip = src.clip; f.Stereo = clip != null && clip.channels > 1; }
             f.Kind = AcousticFilter.Kinds.Sfx;
             f.Placed = true;
@@ -154,17 +137,8 @@ namespace WiresAcoustics
             if (starting)
             {
                 f.StartedAt = Time.time;
-                f.LastOcc = occ;
-                f.LastCoverage = result.HasSpectrum ? result.Coverage :
-                                 (block.Walls > 0 || block.Terrain || block.Soft > 0f ? 1f : 0f);
-                f.AcousticPath = f.LastCoverage <= 0f ? "start/clear" :
-                                 f.LastCoverage < 1f ? "start/partial" : "start/through";
-                f.AcousticRouteCount = 0;
-                f.AcousticResolvedAt = Time.time;
-                f.AcousticGeneration = WorldGen;
                 f.Walls = Corners.From(block);
-                if (result.HasSpectrum) { gain = result.Gain; cutoff = result.Cutoff; }
-                else Wall(block, out gain, out cutoff);
+                if (result.Ready) { gain = result.Gain; cutoff = result.Cutoff; }
                 f.Routed = false;
                 f.RouteSpread = 0f;
                 f.RoutePoint = to;
@@ -188,15 +162,8 @@ namespace WiresAcoustics
             f.Hrtf = hrtf;
             // what's muffled is quieter in the room's reverb too (ReverbSend)
             if (reverb) Send(f, ReverbSend(dist, starting ? gain : f.TargetGain));
-            // Debug: the most muffled sound of each report (one line per report, not one per sound).
-            if (Plugin.DebugLog.Value && occ > s_worstOcc)
-            {
-                s_worstOcc = occ;
-                s_worst = __instance.name + " " + dist.ToString("F1") + " m, " + occ.ToString("F2") + " walls: gain " + gain.ToString("F2") + ", low-pass " + cutoff.ToString("F0") + " Hz";
-            }
             return f;
         }
-
 
         // How much of the room's reverb a sound gets: past the room's critical distance it's mostly
         // reverb (Room.Critical). Times what gets through to you: Unity's room reverb hears a sound
@@ -299,7 +266,6 @@ namespace WiresAcoustics
                 else b.Soft += GroupW[g]; // you or the sound inside its box: the old weight
                 occ += GroupW[g];
             }
-            if (full && Plugin.DebugLog.Value) s_saturatedRayBuffers++;
             // A saturated physics hit buffer does not prove that an
             // additional acoustic wall exists. Do not fabricate a 15 dB
             // wall when the recorded hits are open-frame collider proxies.
@@ -318,7 +284,6 @@ namespace WiresAcoustics
         private static float Counts(Solids.Info s, Vector3 to, out Bounds box)
         {
             box = default;
-            if (s.AcousticProxy && Plugin.DebugLog.Value) s_openProxyHits++;
             // Open panel is a physical composite surface, never entirely
             // absent; its open area and solid transmission are combined
             // by energy, rather than an all-clear/all-blocked switch.
@@ -351,28 +316,6 @@ namespace WiresAcoustics
             else if (s.Ground || layer == Solids.StaticSolid) s.Weight = 1f;
             else s.Weight = .3f;
             Loss(s, part);
-        }
-
-        // Walls in between as gain and low-pass cutoff (strength applied), between the table's steps.
-        // Debug: each sound once by name, as the game made it and how it's handled here.
-        private static readonly System.Collections.Generic.HashSet<string> Described = new System.Collections.Generic.HashSet<string>();
-        private static void Describe(ZSFX z, AudioSource src, AcousticFilter f)
-        {
-            string n = z.name.Replace("(Clone)", "");
-            if (Described.Count > 2000 || !Described.Add(n)) return;
-            if (f != null) Area.Measure(f, z.transform);
-            string how = src.spatialBlend < .5f ? (Ambience.IsAmbient(src) ? "ambience (muffled by how enclosed you are)" : "unplaced, left as the game plays it") : "placed";
-            string shape = f != null && f.AreaRadius > 0f ? ", shape " + (2f * f.AreaRadius).ToString("F1") + " m wide" : "";
-            string domain = f == null ? "untracked point" : f.LocalizedEvent ? "localized point" :
-                f.WeaponSource ? "visual weapon" : f.FireLoop ? "fire/flame" :
-                f.AreaRadius > 0f ? "volume" : "point";
-            string owner = f != null && f.ShapeRoot != null ? f.ShapeRoot.name : "none";
-            Plugin.Log.LogInfo("[acoustics] sound " + n + ": " + how +
-                "; emission " + domain + ", owner " + owner +
-                "; blend " + src.spatialBlend.ToString("F2") + ", " +
-                (src.outputAudioMixerGroup != null ? src.outputAudioMixerGroup.name : "no mixer group") + ", " + src.rolloffMode + " " +
-                src.minDistance.ToString("F0") + "-" + src.maxDistance.ToString("F0") + " m, spread " +
-                src.spread.ToString("F0") + ", volume " + src.volume.ToString("F2") + shape);
         }
 
         // The colour of a wall nobody has measured: a plank wall.
@@ -447,6 +390,7 @@ namespace WiresAcoustics
             internal Vector3 NearAt, NearN, FarAt, FarN;
             internal Solids.Info FirstBox; // measured single planar wall collider for analytic source coverage
             internal float NearGain, FarGain;
+            internal bool Blocked => Walls > 0 || Terrain || Soft > 0f || Through < 1f || BendGain < 1f;
             internal static Block Clear => new Block { Through = 1f, ThroughHigh = 1f, ThroughTop = 1f, BendGain = 1f, BendHigh = 1f, BendTop = 1f, LastWall = -10f };
         }
 
@@ -599,9 +543,9 @@ namespace WiresAcoustics
             b.BendTop *= c.Top;
         }
 
-
         // What's in the way as a gain and a low-pass (strength applied): soft layers by the table,
         // walls by what they measure, a hill by its ridge.
+        // Walls in between as gain and low-pass cutoff (strength applied), between the table's steps.
         internal static void Wall(in Block b, out float gain, out Tone cutoff)
         {
             Muffle(b.Soft, out gain, out cutoff);
@@ -734,7 +678,6 @@ namespace WiresAcoustics
             ChangeAt[WorldGen % Kept] = at;
             ChangeAll[WorldGen % Kept] = everywhere;
             if (door || everywhere) DoorGen++;
-            AcousticTrace.RecordGeometry(at, everywhere, door, WorldGen);
             // Existing audible loops should not wait for their half-metre
             // movement threshold or the periodic safety recheck after a
             // piece is created, removed, or a door changes.
@@ -839,21 +782,6 @@ namespace WiresAcoustics
             // Batch.GeometryChanged sets FastGeometryResponse for an actual
             // piece placement, removal, terrain edit or door change.
             Batch.Enqueue(f, p, Plugin.RoomReverb.Value && !src.bypassReverbZones);
-            s_loopChecks++;
-        }
-
-        internal static string Summary()
-        {
-            string s = "sounds checked " + s_checked + ", muffled " + s_muffled + (s_worst != null ? " (most: " + s_worst + ")" : "") +
-                ", filters added late " + s_added +
-                ", loop checks " + s_loopChecks +
-                ", composite open-panel hits " + s_openProxyHits +
-                ", saturated ray buffers " + s_saturatedRayBuffers +
-                "; " + AudioProvenance.Summary() + "; " + AcousticFilter.Format();
-            s_checked = s_muffled = s_added = s_loopChecks = 0;
-            s_openProxyHits = s_saturatedRayBuffers = 0;
-            s_worstOcc = 0f; s_worst = null;
-            return s;
         }
     }
 }

@@ -11,22 +11,12 @@ namespace WiresAcoustics
     // Integrate received LOW and HIGH energy over solid angle. This is
     // the correct compact representation of a dense spatially extended
     // source when playback must stay ONE unspatialized Valheim ambient loop.
-    // Weather, biome and other ambience may supply distinct emission
-    // domains later; the transfer below itself has no rain-specific rules.
-    internal enum EmitterDomain : byte
-    {
-        ExteriorSurface, AtmosphericVolume, Vegetation, Shoreline
-    }
-
+    // The transfer below itself has no rain-specific rules.
     internal static class EnvironmentalField
     {
         internal static bool Ready { get; private set; }
         internal static float Gain { get; private set; } = 1f;
         internal static Tone Cutoff { get; private set; } = new Tone(22000f, 1f);
-
-        private static float s_direct, s_boundary, s_high;
-        private static int s_openDirections, s_wallDirections, s_surveys;
-        private static EmitterDomain s_domain;
 
         // A uniform Fibonacci sphere already built by Room is a solid-angle
         // quadrature. Exterior impact surfaces are in the outdoor region;
@@ -84,8 +74,6 @@ namespace WiresAcoustics
             RaycastHit[] picked, bool[] hit)
         {
             float low = 0f, high = 0f, top = 0f, reference = 0f;
-            float directEnergy = 0f, wallEnergy = 0f;
-            int openings = 0, walls = 0;
             // Incoming energy and the fully open outdoor reference
             // must have identical integration weights.
             for (int i = 0; i < directions.Length; i++)
@@ -106,7 +94,6 @@ namespace WiresAcoustics
                     // a tiny hole never gets the level of a broad courtyard.
                     gain = 1f;
                     cutoff = 22000f;
-                    openings++;
                 }
                 else
                 {
@@ -117,14 +104,11 @@ namespace WiresAcoustics
                         boundary < picked.Length ?
                         Solids.Of(picked[boundary]) : null;
                     Transfer(material, out gain, out cutoff);
-                    walls++;
                 }
                 float energy = w * gain * gain;
                 low += energy;
                 high += w * SpectralPaths.HighEnergy(gain, cutoff);
                 top += w * SpectralPaths.TopEnergy(gain, cutoff);
-                if (open) directEnergy += energy;
-                else wallEnergy += energy;
             }
 
             // The same low/high energy fit used by normal WA multipath
@@ -135,34 +119,13 @@ namespace WiresAcoustics
             Gain = outputGain;
             Cutoff = outputCutoff;
             Ready = true;
-            s_direct = directEnergy / Mathf.Max(.001f, reference);
-            s_boundary = wallEnergy / Mathf.Max(.001f, reference);
-            s_high = Normalize(high, reference);
-            s_openDirections = openings;
-            s_wallDirections = walls;
-            s_surveys++;
-            s_domain = EmitterDomain.ExteriorSurface;
         }
-
-        internal static string Summary() =>
-            "environment field " + s_domain +
-            ": open rays " + s_openDirections +
-            ", blocked rays " + s_wallDirections +
-            ", direct energy " + s_direct.ToString("F2") +
-            ", transmitted energy " + s_boundary.ToString("F2") +
-            ", high " + s_high.ToString("F2") +
-            ", response " + Gain.ToString("F2") + "/" +
-            Cutoff.ToString("F0") + " Hz" +
-            ", field surveys " + s_surveys +
-            ", EXTRA RAYS 0";
 
         internal static void Reset()
         {
             Ready = false;
             Gain = 1f;
             Cutoff = 22000f;
-            s_openDirections = s_wallDirections = s_surveys = 0;
-            s_direct = s_boundary = s_high = 0f;
         }
     }
 }

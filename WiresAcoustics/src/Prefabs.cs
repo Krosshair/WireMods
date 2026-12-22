@@ -18,16 +18,12 @@ namespace WiresAcoustics
             if (!Plugin.Enabled.Value) return;
             if (s_done) { EmitterPool.Register(__instance); return; }
             s_done = true;
-            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            int n = 0;
             foreach (ZSFX sfx in Resources.FindObjectsOfTypeAll<ZSFX>())
             {
                 if (sfx == null || sfx.gameObject.scene.IsValid()) continue; // prefabs only, not live sounds
                 if (sfx.GetComponent<AudioSource>() == null || sfx.GetComponent<AcousticFilter>() != null) continue;
                 sfx.gameObject.AddComponent<AcousticFilter>().Active = false; // switched on by Budget while it matters
-                n++;
             }
-            int others = 0;
             AudioMan man = AudioMan.instance;
             foreach (AudioSource src in Resources.FindObjectsOfTypeAll<AudioSource>())
             {
@@ -37,11 +33,8 @@ namespace WiresAcoustics
                 AcousticFilter filter = src.gameObject.AddComponent<AcousticFilter>();
                 filter.NativeLoopPhaseOnStart = src.loop && src.playOnAwake;
                 filter.Active = false;
-                others++;
             }
             EmitterPool.Register(__instance);
-            Plugin.Log.LogInfo("[acoustics] filter added to " + n + " sound prefabs and " + others + " other placed sources in " +
-                ((System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("F1") + " ms");
         }
     }
 }

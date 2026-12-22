@@ -32,7 +32,6 @@ namespace WiresAcoustics
         private static float s_next, s_nextCheck;
         private static Vector3 s_lastCastPosition;
         private static bool s_everCast;
-        private static int s_skippedStationary;
         // World edits and terrain changes invalidate a known shoreline
         // location; stationary listeners do not need time-based recasts.
         internal static void Invalidate()
@@ -82,7 +81,6 @@ namespace WiresAcoustics
                     s_lastCastPosition = l.transform.position;
                     s_everCast = true;
                 }
-                else s_skippedStationary++;
             }
             if (s_have && now >= s_nextCheck && src.isPlaying && src.volume > .001f)
             {
@@ -264,14 +262,6 @@ namespace WiresAcoustics
         {
             Shutdown();
             RayJobs.Dispose(ref s_cmds, ref s_hits);
-        }
-
-        internal static string Summary()
-        {
-            string status = s_have ? "sea heard from " + (s_point - s_from).magnitude.ToString("F0") + " m" : "no sea near";
-            if (Plugin.DebugLog.Value) status += " (shore scans skipped " + s_skippedStationary + ")";
-            s_skippedStationary = 0;
-            return status;
         }
     }
 }

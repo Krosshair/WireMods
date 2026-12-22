@@ -16,9 +16,9 @@ namespace WiresAcoustics
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "wire.valheim.acoustics";
-        public const string Version = "0.11.0";
+        public const string Version = "0.11.1";
         internal static ManualLogSource Log;
-        internal static ConfigEntry<bool> Enabled, RoomReverb, Occlusion, Hrtf, RealDistance, DebugLog, DynamicMix, AdaptiveMix, MasterPeak, AudioTrace;
+        internal static ConfigEntry<bool> Enabled, RoomReverb, Occlusion, Hrtf, RealDistance, DynamicMix, AdaptiveMix, MasterPeak;
         internal static ConfigEntry<bool> TravelTime, DopplerOn, Air, Wind, Placement, VoiceChatOn, RandomLoopPhase;
         internal static ConfigEntry<float> ReverbStrength, OcclusionStrength, HrtfStrength;
         internal static ConfigEntry<int> VolumetricRays;
@@ -68,15 +68,12 @@ namespace WiresAcoustics
             SourceSphereRadius = Setting("Tuning", "Unshaped source sphere radius", 0f,
                 "Optional area radius in metres for otherwise unshaped world sounds. 0 (default) means an exact event point with no fabricated volume rays. One-shot/loop status is irrelevant; explicit localized events always stay points, and known emitting areas use their true cached collider bounds.",
                 new AcceptableValueRange<float>(0f, 3f), true);
-            DebugLog = Setting("Debug", "Debug log", false, "Every three seconds, logs room geometry, DSP cost, and the 24 most potentially audible sources with their geometric coverage and source-volume ray count, path, target and actual gain/filter, localization, reverb, water and path age. These measurements do not capture the final mixed sound.", null, true);
             DynamicMix = Setting("Tuning", "Dynamic mix", true, "Uses a voice-driven HDR window and protects extreme mix peaks without reducing ordinary SFX volume. Off restores the game's mixer without disabling the acoustic simulation.", null, true);
             DynamicMix.SettingChanged += (_, __) => NativeAudio.SetMixEnabled(DynamicMix.Value);
             AdaptiveMix = Setting("Tuning", "Adaptive dynamics", true, "Wwise-style SFX window driven by authored radius, cached clip normalization and actual heard envelope, with 2:1 ratio and 80 ms release. Off uses the engine compressor.", null, true);
             AdaptiveMix.SettingChanged += (_, __) => NativeAudio.SetAdaptive(AdaptiveMix.Value);
             MasterPeak = Setting("Tuning", "Master peak protection", true, "Linked peak protection on the master mix: preserves ordinary levels and stereo image, limits extreme sample peaks at the master compressor output without long recovery. No extra playback latency.", null, true);
             MasterPeak.SettingChanged += (_, __) => NativeAudio.SetMasterPeak(MasterPeak.Value);
-            AudioTrace = Setting("Debug", "Audio dropout trace", false, "Development diagnostic: retains a short rolling record of mixer levels and sound starts. Hold F8 briefly after a dropout to save it.", null, true);
-            AudioTrace.SettingChanged += (_, __) => NativeAudio.SetTrace(AudioTrace.Value);
             OpenPanelArea.Load();
             ConfigureVoices();
             using (System.IO.Stream s = typeof(Plugin).Assembly.GetManifestResourceStream("ku100.bin")) Ears.Load(s);

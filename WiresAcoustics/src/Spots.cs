@@ -78,7 +78,6 @@ namespace WiresAcoustics
                     Pin(z.transform, head.position, head, false);
                 }
             }
-            if (CanNote) Note(head.name, made);
         }
 
         // Where the item being equipped goes, for Valheim's general equip sound (and the legs' own,
@@ -170,7 +169,7 @@ namespace WiresAcoustics
                     (list == st.m_craftItemEffects || list == st.m_craftItemDoneEffects || list == st.m_craftItemDoneFailEffects))
                 {
                     given = st.transform;
-                    if (Area.CenterOf(st.transform, out Vector3 mid)) { Move(made, root, mid, null); if (CanNote) Note(st.name + " middle", made); }
+                    if (Area.CenterOf(st.transform, out Vector3 mid)) Move(made, root, mid, null);
                     return;
                 }
                 // a tamed animal's sounds (petted, calmed, tamed, in love, eating): its own voice
@@ -180,7 +179,6 @@ namespace WiresAcoustics
                     BoneOf(ch, HumanBodyBones.Hips) is Transform hips)
                 {
                     Move(made, root, hips.position, hips);
-                    if (CanNote) Note(hips.name, made);
                     return;
                 }
                 BaseAI ai = root.GetComponent<BaseAI>();
@@ -217,7 +215,6 @@ namespace WiresAcoustics
                         {
                             // the whoosh's loudest part of the striking edge, a point on the weapon
                             MoveOne(go, root, loud, weaponVisual);
-                            if (CanNote) Note(go, "weapon swing point -> " + weaponVisual.name);
                             continue;
                         }
                         if (k == Kind.Limb && weaponArea &&
@@ -237,7 +234,6 @@ namespace WiresAcoustics
                                 af.ShapeRoot = weaponVisual;
                                 af.AreaKnown = false;
                             }
-                            if (CanNote) Note(go, "weapon sweep -> " + weaponVisual.name);
                             continue;
                         }
                         // anything else an attack plays (a thrust, a throw, a cast) is the weapon's
@@ -247,7 +243,6 @@ namespace WiresAcoustics
                             WeaponParts.Of(weapon, weaponVisual, out Vector3 weaponPart))
                         {
                             MoveOne(go, root, weaponPart, weaponVisual);
-                            if (CanNote) Note(go, "weapon part -> " + weaponVisual.name);
                             continue;
                         }
                         Transform to = k == Kind.Voice ? head
@@ -256,7 +251,6 @@ namespace WiresAcoustics
                             : hand ?? (h is global::Player ? limb : head); // anything else: the weapon, a player's fist, a creature's head
                         if (to == null) continue;
                         MoveOne(go, root, to.position, to);
-                        if (CanNote) Note(go, k + " -> " + to.name);
                     }
                     return;
                 }
@@ -264,11 +258,10 @@ namespace WiresAcoustics
                 if (Item != null && ItemSpot(h, Item, out Transform slot, out Vector3 spot))
                 {
                     Move(made, root, spot, slot);
-                    if (CanNote) Note("equip " + Item.m_shared.m_itemType, made);
                     return;
                 }
-                if (Bone != null) { Move(made, root, Bone.position, Bone); if (CanNote) Note(Bone.name, made); }
-                else if (HasPoint) { Move(made, root, Point, null); if (CanNote) Note("item spot", made); }
+                if (Bone != null) { Move(made, root, Bone.position, Bone); }
+                else if (HasPoint) { Move(made, root, Point, null); }
                 return;
             }
             // a shot (bow, crossbow, staff, grappling hook): Valheim plays it where the projectile
@@ -286,7 +279,6 @@ namespace WiresAcoustics
                     ZSFX z = go != null ? go.GetComponent<ZSFX>() : null;
                     if (z == null || go.transform.parent != null || KindOf(z) == Kind.Voice) continue;
                     MoveOne(go, null, muzzle, gun);
-                    if (CanNote) Note(go, "shot -> " + gun.name);
                 }
                 return;
             }
@@ -295,7 +287,6 @@ namespace WiresAcoustics
             {
                 given = talker;
                 Move(made, null, mouth, null);
-                if (CanNote) Note(talker.name + " head", made);
                 return;
             }
             Transform piece = PieceAt(basePos);
@@ -306,7 +297,6 @@ namespace WiresAcoustics
             if (PartOf(list, piece, out at, out string part))
             {
                 Move(made, null, at, null);
-                if (CanNote) Note(piece.name + " " + part, made);
                 return;
             }
             bool door = piece.GetComponent<Door>() != null;
@@ -316,22 +306,6 @@ namespace WiresAcoustics
                 : Area.CenterOf(piece, out at);
             if (!known) return;
             Move(made, null, at, null);
-            if (CanNote) Note(piece.name + (door ? " hinge" : piece.GetComponent<Container>() != null ? " lid" : piece.GetComponent<Fireplace>() != null ? " flame" : " middle"), made);
-        }
-
-        private static int s_noted;
-        private static bool CanNote => Plugin.DebugLog.Value && s_noted < 60;
-        private static void Note(string where, GameObject[] made)
-        {
-            foreach (GameObject go in made)
-                if (go != null && go.GetComponent<ZSFX>() != null) { if (CanNote) Note(go, where); return; }
-        }
-
-        private static void Note(GameObject go, string where)
-        {
-            if (!Plugin.DebugLog.Value || s_noted >= 60) return;
-            s_noted++;
-            Plugin.Log.LogInfo("[spots] " + go.name + " -> " + where);
         }
 
         // True if this is the start, trigger or trail sound of the character's current attack.
@@ -448,7 +422,6 @@ namespace WiresAcoustics
             if (l != null && (list == l.m_shared.m_holdStartEffect || list == l.m_shared.m_buildEffect)) return -1;
             return 0;
         }
-
 
         private static Transform CharacterAt(Vector3 p)
         {
@@ -651,7 +624,6 @@ namespace WiresAcoustics
             Vector3 at = c != null ? c.bounds.center : part.transform.position;
             given = piece;
             Move(made, piece, at, null);
-            if (CanNote) Note(piece.name + " " + part.name, made);
             return true;
         }
 
