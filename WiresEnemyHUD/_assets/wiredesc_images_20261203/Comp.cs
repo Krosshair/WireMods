@@ -10,6 +10,8 @@ public class Comp
     public static string ShotDir = @"C:\Program Files (x86)\Steam\userdata\1149924396\760\remote\892970\screenshots";
     public Bitmap B;
     public Graphics G;
+    // Shifts everything drawn after the background, to center the layout.
+    public float DX;
     FontFamily fam;
 
     public static Image Shot(string n)
@@ -62,6 +64,7 @@ public class Comp
     // Draws a screenshot crop scaled into dst, with rounded corners and a soft shadow.
     public void Panel(string shot, Rectangle src, RectangleF dst)
     {
+        dst.X += DX;
         for (int i = 6; i >= 1; i--)
         {
             RectangleF s = new RectangleF(dst.X - i * 2 + 6, dst.Y - i * 2 + 10, dst.Width + i * 4, dst.Height + i * 4);
@@ -83,6 +86,7 @@ public class Comp
 
     public void Picture(string file, RectangleF dst)
     {
+        dst.X += DX;
         using (Image img = Image.FromFile(file))
             G.DrawImage(img, dst);
     }
@@ -93,6 +97,7 @@ public class Comp
         using (Font f = new Font(fam, size, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
         {
             SizeF sz = G.MeasureString(s, f, 4000, StringFormat.GenericTypographic);
+            x += DX;
             float px = align == 0 ? x : align == 1 ? x - sz.Width / 2 : x - sz.Width;
             using (GraphicsPath gp = new GraphicsPath())
             {
@@ -108,6 +113,7 @@ public class Comp
 
     public void Line(float x1, float y1, float x2, float y2)
     {
+        x1 += DX; x2 += DX;
         using (Pen sh = new Pen(Color.FromArgb(120, 0, 0, 0), 6f))
             G.DrawLine(sh, x1, y1, x2, y2);
         using (Pen p = new Pen(Color.FromArgb(235, 255, 255, 255), 3f))

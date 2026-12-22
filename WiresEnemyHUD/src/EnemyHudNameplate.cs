@@ -19,7 +19,7 @@ namespace EnemyHudRework
             // The game calls this every frame for every shown nameplate:
             // one dictionary lookup once it is set up.
             EnemyUiState known;
-            if (_states.TryGetValue(character, out known) && known != null && known.Gui != null)
+            if (_states.TryGetValue(character, out known) && known.Gui != null)
                 return;
 
             object record;
@@ -30,7 +30,7 @@ namespace EnemyHudRework
             EnemyUiState existing;
             if (_states.TryGetValue(character, out existing))
             {
-                if (existing != null && existing.Gui == gui)
+                if (existing.Gui == gui)
                     return;
 
                 DestroyState(existing);
@@ -48,21 +48,14 @@ namespace EnemyHudRework
                     : (character.IsPlayer() ? HudKind.Player : HudKind.Enemy)
             };
 
-            CaptureName(state);
+            state.Name.Capture(state.Gui.transform);
 
-            Transform alerted = gui.transform.Find("Alerted");
-            Transform aware = gui.transform.Find("Aware");
+            state.Bar.Capture(state.Gui.transform);
 
-            state.AlertedIcon = alerted != null ? alerted.gameObject : null;
-
-            state.AwareIcon = aware != null ? aware.gameObject : null;
-
-            CaptureHealth(state);
-
-            state.Level2 = gui.transform.Find("level_2") as RectTransform;
-            state.Level3 = gui.transform.Find("level_3") as RectTransform;
-            if (state.Level2 != null) state.Level2Original = state.Level2.anchoredPosition;
-            if (state.Level3 != null) state.Level3Original = state.Level3.anchoredPosition;
+            state.Stars.Level2 = gui.transform.Find("level_2") as RectTransform;
+            state.Stars.Level3 = gui.transform.Find("level_3") as RectTransform;
+            if (state.Stars.Level2 != null) state.Stars.Level2Original = state.Stars.Level2.anchoredPosition;
+            if (state.Stars.Level3 != null) state.Stars.Level3Original = state.Stars.Level3.anchoredPosition;
 
             // Both star groups start switched on in the game's HUD prefab, and
             // the game only sorts them out while it is showing the HUD on
@@ -73,16 +66,16 @@ namespace EnemyHudRework
 
             if (state.Kind == HudKind.Enemy || state.Kind == HudKind.Player)
             {
-                CreateStaggerBar(state);
+                state.Stagger.Create(state.Gui, state.Bar.HealthRect, state.Bar.HealthOriginalScale);
                 // Made the same way and at the same moment as the stagger
                 // bar: a copy of the fresh health bar, kept hidden until a
                 // bubble shows.
-                state.Bubble = CreateWorldBubble(state);
+                state.Shield.Create(state.Bar.HealthRect, state.Bar.HealthOriginalScale);
             }
 
             CreateHealthValue(state);
             SetupCriticalOutline(state);
-            if (state.Kind == HudKind.Player) CreatePlayerIconRow(state);
+            if (state.Kind == HudKind.Player) state.Stars.CreatePlayerRow(state.Gui, state.Bar.HealthRect, state.Bar.HealthOriginalPosition);
             SetupWeaknessIcons(state);
             SetupEnhancedEffects(state);
             CaptureNativePalette(state);
@@ -96,31 +89,6 @@ namespace EnemyHudRework
             SetupBossDps(state);
 
             _states[character] = state;
-        }
-
-        private static void CaptureName(EnemyUiState state)
-        {
-            Transform t = state.Gui.transform.Find("Name");
-            if (t == null) return;
-            state.NameGraphic = t.GetComponent<Graphic>();
-            state.NameText = t.GetComponent<TMP_Text>();
-            state.NameRect = t as RectTransform;
-            if (state.NameRect != null) state.NameOriginalPosition = state.NameRect.anchoredPosition;
-            if (state.NameText != null) state.OriginalNameText = state.NameText.text;
-            if (state.NameGraphic != null) state.NormalNameColor = state.NameGraphic.color;
-        }
-
-        private static void CaptureHealth(EnemyUiState state)
-        {
-            Transform t = state.Gui.transform.Find("Health");
-            state.HealthRect = t as RectTransform;
-            if (state.HealthRect == null) return;
-            state.HealthOriginalPosition = state.HealthRect.anchoredPosition;
-            state.HealthOriginalScale = state.HealthRect.localScale;
-            state.HealthOriginalHeight = state.HealthRect.rect.height;
-            CaptureHealthFill(t, "health_fast", out state.HealthFastFill, out state.HealthFastOriginalHeight);
-            CaptureHealthFill(t, "health_slow", out state.HealthSlowFill, out state.HealthSlowOriginalHeight);
-            CaptureHealthFill(t, "health_fast_friendly", out state.HealthFriendlyFill, out state.HealthFriendlyOriginalHeight);
         }
 
         private static GameObject GetHudGui(EnemyHud enemyHud, Character character, out object hudData)
@@ -140,33 +108,19 @@ namespace EnemyHudRework
 
         private void DestroyState(EnemyUiState state)
         {
-            if (state == null)
-                return;
-
-            RestorePlayerNameplateOpacity(state);
-            DestroyCriticalOutline(state);
+            state.Fade.Restore(state);
             DestroyWeaknessIcons(state);
             DestroyBossDps(state);
-            DestroyEnhancedEffects(state);
-            DestroyWorldBubble(state);
-            ForgetNativePalette(state);
+            state.Stagger.RemoveRecoveryOverlay();
+            state.Shield.Remove();
 
-            if (state.HealthRect != null)
-            {
-                state.HealthRect.localScale = state.HealthOriginalScale;
-                state.HealthRect.SetSizeWithCurrentAnchors(
-                    RectTransform.Axis.Vertical, state.HealthOriginalHeight);
-                SetFillHeight(state.HealthFastFill, state.HealthFastOriginalHeight, 1f);
-                SetFillHeight(state.HealthSlowFill, state.HealthSlowOriginalHeight, 1f);
-                SetFillHeight(state.HealthFriendlyFill, state.HealthFriendlyOriginalHeight, 1f);
-                state.HealthRect.anchoredPosition = state.HealthOriginalPosition;
-            }
+            state.Bar.Restore();
 
-            if (state.StaggerRoot != null)
-                Destroy(state.StaggerRoot);
+            if (state.Stagger.StaggerRoot != null)
+                Destroy(state.Stagger.StaggerRoot);
 
-            if (state.HealthValueObject != null)
-                Destroy(state.HealthValueObject);
+            if (state.Hp.HealthValueObject != null)
+                Destroy(state.Hp.HealthValueObject);
         }
 
         // Called exactly when the owning character reaches zero HP.
@@ -176,10 +130,10 @@ namespace EnemyHudRework
             if (character == null || character.IsPlayer() || character.GetHealth() > 0f)
                 return;
             EnemyUiState state;
-            if (_states.TryGetValue(character, out state) && state != null)
+            if (_states.TryGetValue(character, out state))
             {
                 if (state.Gui != null) state.Gui.SetActive(false);
-                if (state.HealthValueObject != null) state.HealthValueObject.SetActive(false);
+                if (state.Hp.HealthValueObject != null) state.Hp.HealthValueObject.SetActive(false);
             }
             // Also handles a vanilla HUD created before our SetupHud registered it.
             EnemyHud native = EnemyHud.instance;

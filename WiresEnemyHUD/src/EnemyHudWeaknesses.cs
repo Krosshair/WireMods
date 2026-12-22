@@ -57,59 +57,11 @@ namespace EnemyHudRework
         private ConfigEntry<float> _limitedDelay;
         private int _limitedNow;
         private int _limitedShown;
-        private static readonly HarmonyLib.AccessTools.FieldRef<Humanoid, ItemDrop> UnarmedWeapon =
-            HarmonyLib.AccessTools.FieldRefAccess<Humanoid, ItemDrop>("m_unarmedWeapon");
-
-        // Bare fists: the game's unarmed "weapon", however it reaches us (the
-        // prefab's own item, a copy of it, or a hand with nothing usable in it).
-        internal static bool BareHands(Player local, ItemDrop.ItemData weapon)
-        {
-            if (weapon == null || weapon.m_shared == null) return true;
-            ItemDrop unarmed = local != null ? UnarmedWeapon(local) : null;
-            ItemDrop.ItemData fists = unarmed != null ? unarmed.m_itemData : null;
-            if (fists == null) return false;
-            return ReferenceEquals(weapon, fists) || ReferenceEquals(weapon.m_shared, fists.m_shared) ||
-                (fists.m_shared != null && weapon.m_shared.m_name == fists.m_shared.m_name) ||
-                (weapon.m_dropPrefab != null && weapon.m_dropPrefab == unarmed.gameObject);
-        }
-
-        private static int DealableMask(Player local)
-        {
-            if (local == null) return 0;
-            ItemDrop.ItemData weapon = local.GetCurrentWeapon();
-            // Fists don't count: they'd mark blunt for every fight.
-            if (BareHands(local, weapon)) return 0;
-
-            int mask = MaskOf(weapon.GetDamage());
-            string ammoType = weapon.m_shared.m_ammoType;
-            ItemDrop.ItemData ammo = local.GetAmmoItem();
-            if (!string.IsNullOrEmpty(ammoType) && ammo != null && ammo.m_shared.m_ammoType == ammoType &&
-                local.GetInventory() != null && local.GetInventory().ContainsItem(ammo))
-                mask |= MaskOf(ammo.GetDamage());
-            return mask;
-        }
-
-        private static int MaskOf(HitData.DamageTypes d)
-        {
-            int m = 0;
-            if (d.m_blunt > 0f) m |= 1 << (int)DamageKind.Blunt;
-            if (d.m_slash > 0f) m |= 1 << (int)DamageKind.Slash;
-            if (d.m_pierce > 0f) m |= 1 << (int)DamageKind.Pierce;
-            if (d.m_fire > 0f) m |= 1 << (int)DamageKind.Fire;
-            if (d.m_frost > 0f) m |= 1 << (int)DamageKind.Frost;
-            if (d.m_lightning > 0f) m |= 1 << (int)DamageKind.Lightning;
-            if (d.m_poison > 0f) m |= 1 << (int)DamageKind.Poison;
-            if (d.m_spirit > 0f) m |= 1 << (int)DamageKind.Spirit;
-            if (d.m_pickaxe > 0f) m |= 1 << (int)DamageKind.Pickaxe;
-            if (d.m_chop > 0f) m |= 1 << (int)DamageKind.Chop;
-            return m;
-        }
-
         // Called from equipment events of the local player.
         internal void OnLocalEquipmentChanged()
         {
             if (_limitedMode == null || _limitedMode.Value == WeaponFocus.Off) return;
-            int now = DealableMask(Player.m_localPlayer);
+            int now = WeaponInHand.Mask(Player.m_localPlayer);
             if (now == _limitedNow) return;
             _limitedNow = now;
             if (HighlightOn)
@@ -133,7 +85,7 @@ namespace EnemyHudRework
 
         private void ExpireLimited()
         {
-            int now = DealableMask(Player.m_localPlayer);
+            int now = WeaponInHand.Mask(Player.m_localPlayer);
             _limitedNow = now;
             if (_limitedShown == now) return;
             _limitedShown = now;
@@ -143,7 +95,7 @@ namespace EnemyHudRework
         private void OnLimitedModeChanged()
         {
             CancelInvoke(nameof(ExpireLimited));
-            _limitedNow = _limitedShown = DealableMask(Player.m_localPlayer);
+            _limitedNow = _limitedShown = WeaponInHand.Mask(Player.m_localPlayer);
             MarkAllWeaknessDirty();
         }
 
@@ -154,8 +106,10 @@ namespace EnemyHudRework
 
         private void MarkAllWeaknessDirty()
         {
-            foreach (KeyValuePair<EnemyUiState, WeaknessUi> pair in _weaknessUi)
-                pair.Value.Dirty = true;
+            foreach (EnemyUiState state in _states.Values)
+                if (state.Weakness != null) state.Weakness.Dirty = true;
+            if (_debugBossState != null && _debugBossState.Weakness != null)
+                _debugBossState.Weakness.Dirty = true;
         }
 
         private ConfigEntry<int> _iconsPerRow;
@@ -211,19 +165,10 @@ namespace EnemyHudRework
             GameObject go = ZNetScene.instance.FindInstance(id);
             Character c = go != null ? go.GetComponent<Character>() : null;
             EnemyUiState state;
-            if (c == null || !_states.TryGetValue(c, out state) || state == null) return;
-            WeaknessUi ui = state.Weakness;
+            if (c == null || !_states.TryGetValue(c, out state)) return;
+            DamageIcons ui = state.Weakness;
             if (ui == null || ui.Root == null || !ui.Root.gameObject.activeInHierarchy) return;
-            float now = Time.time;
-            for (int k = 0; k < DamageKinds; k++)
-            {
-                if ((mask & (1 << k)) == 0 || !ui.Show[k]) continue;
-                if (ui.Kind[k] != 0)
-                {
-                    ui.FlashStart[k] = now;
-                    if (!ui.Flashing) { ui.Flashing = true; _flashingIcons.Add(state); }
-                }
-            }
+            if (ui.Hit(mask, Time.time)) _flashingIcons.Add(state);
         }
 
         private void UpdateIconFlashes()
@@ -232,52 +177,13 @@ namespace EnemyHudRework
             float now = Time.time;
             float duration = GetPlayerStaggerFlashDuration();
             bool game = _iconStyle.Value == IconStyle.GameIcons;
+            var tints = new Tints(_tintOf, _resistTint, _immuneTint);
             for (int s = _flashingIcons.Count - 1; s >= 0; s--)
             {
                 EnemyUiState state = _flashingIcons[s];
-                WeaknessUi ui = state != null ? state.Weakness : null;
-                bool any = false;
-                if (ui != null && ui.Root != null)
-                {
-                    for (int k = 0; k < DamageKinds; k++)
-                    {
-                        if (ui.FlashStart[k] < 0f) continue;
-                        float a = duration > 0f ? VanillaFlash((now - ui.FlashStart[k]) / duration) : 0f;
-                        Image slot = ui.Slots[k], fill = ui.Fills[k];
-                        if (a <= 0f || slot == null)
-                        {
-                            ui.FlashStart[k] = -1f;
-                            if (slot != null) slot.rectTransform.localScale = Vector3.one;
-                            ui.Dirty = true; // colors back to normal on the next layout
-                            continue;
-                        }
-                        any = true;
-                        bool weak = ui.Kind[k] > 0;
-                        Color tint = IconTint(k, ui.Kind[k]);
-                        // Weakness: the whole icon flashes white, outline
-                        // included, like the bars' frame flash. Resistance
-                        // and immunity: it goes darker. Same curve as the
-                        // game's flashes.
-                        if (game)
-                        {
-                            Color b = weak ? Color.white : tint;
-                            slot.color = weak ? b : Color.Lerp(b, new Color(0f, 0f, 0f, b.a), a * 0.7f);
-                        }
-                        else
-                        {
-                            Color outline = new Color(0f, 0f, 0f, tint.a);
-                            slot.color = weak ? Color.Lerp(outline, new Color(1f, 1f, 1f, tint.a), a) : outline;
-                            if (fill != null)
-                                fill.color = Color.Lerp(tint, weak ? new Color(1f, 1f, 1f, tint.a) : new Color(0f, 0f, 0f, tint.a), a * (weak ? 0.85f : 0.7f));
-                        }
-                        slot.rectTransform.localScale = Vector3.one * (1f + (weak ? 0.25f : -0.15f) * a);
-                    }
-                }
-                if (!any)
-                {
-                    if (ui != null) ui.Flashing = false;
+                DamageIcons ui = state.Weakness;
+                if (ui == null || !ui.Flash(now, duration, game, tints))
                     _flashingIcons.RemoveAt(s);
-                }
             }
         }
 
@@ -308,9 +214,6 @@ namespace EnemyHudRework
             return rank < 0 && ShowsResist(show);
         }
 
-        private static readonly string[] DamageAsset =
-            { "blunt", "slash", "pierce", "fire", "frost", "lightning", "poison", "spirit", "pickaxe", "chop" };
-
         // Tints, multiplied over the gray shapes (as the game tints stars).
         private static readonly Color[] DamageTint =
         {
@@ -331,121 +234,6 @@ namespace EnemyHudRework
         // Capital height of the boss name font, and icon size relative to it.
         private const float BossCapHeight = 0.7f;
         private const float BossIconToCap = 0.8f;
-
-        // Like the star: a 32 px shape tinted black behind (outline), a
-        // 16 px shape tinted in color on top.
-        private static readonly Sprite[] DamageBack = new Sprite[DamageKinds];
-        private static readonly Sprite[] DamageFill = new Sprite[DamageKinds];
-        private static bool _spritesLoaded;
-
-        // The game's own icons for "Game icons" style, found once they exist
-        // (skills come with your character, status effects and items with
-        // the object database).
-        private static readonly Sprite[] GameIcon = new Sprite[DamageKinds];
-
-        private static Sprite FindGameIcon(int kind)
-        {
-            if (GameIcon[kind] != null) return GameIcon[kind];
-            Sprite found = null;
-            Skills.SkillType skill = Skills.SkillType.None;
-            string effect = null;
-            switch ((DamageKind)kind)
-            {
-                case DamageKind.Blunt: skill = Skills.SkillType.Clubs; break;
-                case DamageKind.Slash: skill = Skills.SkillType.Swords; break;
-                case DamageKind.Pierce: skill = Skills.SkillType.Spears; break;
-                case DamageKind.Pickaxe: skill = Skills.SkillType.Pickaxes; break;
-                case DamageKind.Chop: skill = Skills.SkillType.Axes; break;
-                case DamageKind.Fire: effect = "Burning"; break;
-                case DamageKind.Frost: effect = "Frost"; break;
-                case DamageKind.Lightning: effect = "Lightning"; break;
-                case DamageKind.Poison: effect = "Poison"; break;
-                case DamageKind.Spirit: break; // ectoplasm, below
-            }
-            if (skill != Skills.SkillType.None)
-            {
-                Skills skills = Player.m_localPlayer != null ? Player.m_localPlayer.GetSkills() : null;
-                if (skills != null && skills.m_skills != null)
-                    foreach (Skills.SkillDef def in skills.m_skills)
-                        if (def != null && def.m_skill == skill) { found = def.m_icon; break; }
-            }
-            else if (ObjectDB.instance != null)
-            {
-                StatusEffect se = effect != null ? ObjectDB.instance.GetStatusEffect(effect.GetStableHashCode()) : null;
-                found = se != null ? se.m_icon : null;
-                // Spirit's own status icon is one you never see on yourself,
-                // so it uses ectoplasm.
-                if (kind == (int)DamageKind.Spirit)
-                {
-                    GameObject ecto = ObjectDB.instance.GetItemPrefab("Ectoplasm");
-                    ItemDrop drop = ecto != null ? ecto.GetComponent<ItemDrop>() : null;
-                    if (drop != null && drop.m_itemData.m_shared.m_icons != null && drop.m_itemData.m_shared.m_icons.Length > 0)
-                        found = drop.m_itemData.m_shared.m_icons[0];
-                }
-            }
-            GameIcon[kind] = found;
-            return found;
-        }
-
-        private sealed class WeaknessUi
-        {
-            public RectTransform Root;
-            public Image[] Slots = new Image[DamageKinds];
-            public Image[] Fills = new Image[DamageKinds];
-            public int[] Kind = new int[DamageKinds];
-            public bool[] Show = new bool[DamageKinds];
-            public float[] FlashStart = { -1f, -1f, -1f, -1f, -1f, -1f, -1f, -1f, -1f, -1f };
-            public bool Flashing;
-            public uint RanksRevision = uint.MaxValue; public int Ranks = -1;
-            public bool KindsReady;
-            public bool Dirty = true;
-            public int LastKey = -1;
-        }
-
-        private readonly Dictionary<EnemyUiState, WeaknessUi> _weaknessUi = new Dictionary<EnemyUiState, WeaknessUi>();
-
-        // ImageConversion.LoadImage, looked up once (only used at load).
-        private static readonly System.Reflection.MethodInfo LoadImage =
-            System.Type.GetType("UnityEngine.ImageConversion, UnityEngine.ImageConversionModule")
-                ?.GetMethod("LoadImage", new[] { typeof(Texture2D), typeof(byte[]), typeof(bool) });
-
-        private static void LoadDamageSprites()
-        {
-            if (_spritesLoaded) return;
-            _spritesLoaded = true;
-            for (int i = 0; i < DamageKinds; i++)
-            {
-                DamageBack[i] = LoadSprite(DamageAsset[i]);
-                DamageFill[i] = LoadSprite(DamageAsset[i] + "_16");
-            }
-        }
-
-        private static Sprite LoadSprite(string name)
-        {
-            try
-            {
-                using (Stream s = typeof(EnemyHudReworkPlugin).Assembly.GetManifestResourceStream("EnemyHudRework.Assets." + name + ".png"))
-                {
-                    if (s == null) return null;
-                    byte[] data = new byte[s.Length];
-                    int read = 0;
-                    while (read < data.Length) { int n = s.Read(data, read, data.Length - read); if (n <= 0) break; read += n; }
-                    var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-                    if (LoadImage == null || !(bool)LoadImage.Invoke(null, new object[] { tex, data, true })) return null;
-                    tex.filterMode = FilterMode.Bilinear;
-                    tex.wrapMode = TextureWrapMode.Clamp;
-                    tex.hideFlags = HideFlags.HideAndDontSave;
-                    Sprite sp = Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height), new Vector2(0.5f, 0.5f), 100f);
-                    sp.hideFlags = HideFlags.HideAndDontSave;
-                    return sp;
-                }
-            }
-            catch (System.Exception e)
-            {
-                Debug.LogWarning("[EnemyHUD] Could not load icon " + name + ": " + e.Message);
-                return null;
-            }
-        }
 
         // ---- Modifiers ----
         private static int Classify(HitData.DamageModifier m)
@@ -484,57 +272,14 @@ namespace EnemyHudRework
         // ---- UI ----
         private void SetupWeaknessIcons(EnemyUiState state)
         {
-            if (state == null || state.Gui == null || _weaknessUi.ContainsKey(state) ||
-                (state.Kind != HudKind.Boss ? state.HealthRect == null : state.NameText == null))
+            if (state.Gui == null || state.Weakness != null ||
+                (state.Kind != HudKind.Boss ? state.Bar.HealthRect == null : state.Name.NameText == null))
                 return;
-            var ui = new WeaknessUi();
-            GameObject root = new GameObject("WireWeaknessIcons", typeof(RectTransform));
-            ui.Root = (RectTransform)root.transform;
-            ui.Root.SetParent(state.Gui.transform, false);
-            ui.Root.anchorMin = ui.Root.anchorMax = new Vector2(0.5f, 0.5f);
-            ui.Root.pivot = new Vector2(0.5f, 0.5f);
-            ui.Root.sizeDelta = Vector2.zero;
-            for (int i = 0; i < DamageKinds; i++)
-            {
-                GameObject go = new GameObject("Damage_" + DamageAsset[i], typeof(RectTransform), typeof(Image));
-                RectTransform r = (RectTransform)go.transform;
-                r.SetParent(ui.Root, false);
-                r.anchorMin = r.anchorMax = new Vector2(0.5f, 0.5f);
-                r.pivot = new Vector2(0.5f, 0.5f);
-                Image img = go.GetComponent<Image>();
-                img.raycastTarget = false;
-                img.color = Color.black;
-                GameObject fill = new GameObject("Fill", typeof(RectTransform), typeof(Image));
-                RectTransform fr = (RectTransform)fill.transform;
-                fr.SetParent(r, false);
-                fr.anchorMin = fr.anchorMax = fr.pivot = new Vector2(0.5f, 0.5f);
-                Image fimg = fill.GetComponent<Image>();
-                fimg.raycastTarget = false;
-                go.SetActive(false);
-                ui.Slots[i] = img;
-                ui.Fills[i] = fimg;
-            }
-            root.SetActive(false);
-            _weaknessUi[state] = ui;
-            state.Weakness = ui;
-        }
-
-        private static RectTransform StarRect(EnemyUiState state)
-        {
-            RectTransform row = state.Level2 != null ? state.Level2 : state.IconRow;
-            if (row == null) return null;
-            Image img = row.GetComponent<Image>();
-            if (img == null || img.sprite == null) img = row.GetComponentInChildren<Image>(true);
-            return img != null ? img.rectTransform : null;
-        }
-
-        private static void HideWeaknessIcons(WeaknessUi ui)
-        {
-            if (ui.Root.gameObject.activeSelf) ui.Root.gameObject.SetActive(false);
+            state.Weakness = DamageIcons.Create(state.Gui.transform);
         }
 
         // A creature's modifiers don't change on their own: read once.
-        private static void RefreshWeaknessKinds(WeaknessUi ui, Character character)
+        private static void RefreshWeaknessKinds(DamageIcons ui, Character character)
         {
             if (ui.KindsReady) return;
             ui.KindsReady = true;
@@ -547,10 +292,10 @@ namespace EnemyHudRework
         // enemy turning friendly or hostile.
         private void UpdateWeaknessIcons(EnemyUiState state, bool isEnemy)
         {
-            WeaknessUi ui = state != null ? state.Weakness : null;
+            DamageIcons ui = state.Weakness;
             if (ui == null || ui.Root == null) return;
             int key = state.Kind == HudKind.Boss
-                ? (state.NameText != null && state.NameText.gameObject.activeInHierarchy ? 1 : 0)
+                ? (state.Name.NameText != null && state.Name.NameText.gameObject.activeInHierarchy ? 1 : 0)
                 : (isEnemy ? 1 : 0);
             if (!ui.Dirty && key == ui.LastKey) return;
             ui.LastKey = key;
@@ -559,9 +304,9 @@ namespace EnemyHudRework
             else UpdateEnemyWeaknessIcons(state, ui, isEnemy);
         }
 
-        private void UpdateEnemyWeaknessIcons(EnemyUiState state, WeaknessUi ui, bool isEnemy)
+        private void UpdateEnemyWeaknessIcons(EnemyUiState state, DamageIcons ui, bool isEnemy)
         {
-            RectTransform star = StarRect(state);
+            RectTransform star = state.Stars.StarShape();
             bool player = state.Kind == HudKind.Player;
             IconShow mode = _enemyIconShow.Value;
             // Players show theirs friend or foe; creatures only as enemies.
@@ -570,10 +315,10 @@ namespace EnemyHudRework
                 (!player && state.Character.IsTamed()) || star == null ||
                 (_dynamicMode.Value && !LookedAtRecently(state.Character)))
             {
-                HideWeaknessIcons(ui);
+                ui.Hide();
                 return;
             }
-            LoadDamageSprites();
+            DamageArt.Load();
             RefreshWeaknessKinds(ui, state.Character);
 
             // Exactly the star's construction: outline box, inner fill box
@@ -590,7 +335,7 @@ namespace EnemyHudRework
             float step = size * 16f / 15f;
 
             // The star row, right end of the health bar.
-            RectTransform hr = state.HealthRect;
+            RectTransform hr = state.Bar.HealthRect;
             Vector3 barRight = hr.TransformPoint(new Vector3(hr.rect.xMax, hr.rect.center.y, 0f));
             Vector3 starCenter = star.TransformPoint(star.rect.center);
             ui.Root.position = new Vector3(barRight.x, starCenter.y, ui.Root.position.z);
@@ -617,30 +362,30 @@ namespace EnemyHudRework
                     if (show[i]) n++;
                 }
             }
-            ApplyShown(ui);
+            ui.ApplyShown();
         }
 
         // Bosses have no star row: one line through the name, weaknesses
         // to its left (outward from the name), resistances
         // to its right, standing on the name's baseline. Icon size follows
     // the name's capital letters.
-        private void UpdateBossWeaknessIcons(EnemyUiState state, WeaknessUi ui)
+        private void UpdateBossWeaknessIcons(EnemyUiState state, DamageIcons ui)
         {
-            TMP_Text name = state.NameText;
+            TMP_Text name = state.Name.NameText;
             if ((_bossIconShow.Value == IconShow.Off && _immunityShow.Value == ImmunityShow.Off) || name == null || state.Character == null ||
                 !name.gameObject.activeInHierarchy)
             {
-                HideWeaknessIcons(ui);
+                ui.Hide();
                 return;
             }
             Bounds b = name.textBounds;
             if (b.size.x <= 0.01f)
             {
-                HideWeaknessIcons(ui);
+                ui.Hide();
                 ui.Dirty = true; // text not laid out yet, try next frame
                 return;
             }
-            LoadDamageSprites();
+            DamageArt.Load();
             RefreshWeaknessKinds(ui, state.Character);
             if (!ui.Root.gameObject.activeSelf) ui.Root.gameObject.SetActive(true);
 
@@ -682,77 +427,31 @@ namespace EnemyHudRework
                     }
                 }
             }
-            ApplyShown(ui);
+            ui.ApplyShown();
         }
 
-        // Toggle only on change, so the canvas isn't rebuilt every frame.
-        private static void ApplyShown(WeaknessUi ui)
+        // Settles which picture and colors this icon gets, then puts it there.
+        private bool Place(DamageIcons ui, int kind, float x, float y, float size, float fillRatio, Color color, Color outline, bool silhouette)
         {
-            for (int i = 0; i < DamageKinds; i++)
-            {
-                GameObject go = ui.Slots[i].gameObject;
-                if (go.activeSelf != ui.Show[i]) go.SetActive(ui.Show[i]);
-            }
-        }
-
-        // The outline fades with the icon, so faint icons stay faint.
-        // A silhouette is the outlined shape in one flat color, no inner fill.
-        private bool Place(WeaknessUi ui, int kind, float x, float y, float size, float fillRatio, Color color, Color outline, bool silhouette)
-        {
-            Image img = ui.Slots[kind], f = ui.Fills[kind];
-            Sprite game = _iconStyle.Value == IconStyle.GameIcons ? FindGameIcon(kind) : null;
+            Sprite game = _iconStyle.Value == IconStyle.GameIcons ? DamageArt.FindGameIcon(kind) : null;
+            Color gameColor = Color.white;
             if (game != null)
             {
-                // The game's picture as it is: no outline, own colors for
-                // weaknesses, the resistance color over resistances.
-                if (img.sprite != game) img.sprite = game;
-                if (!img.preserveAspect) img.preserveAspect = true;
-                if (f.enabled) f.enabled = false;
-                Vector2 gsz = new Vector2(size, size), gpos = new Vector2(x, y);
-                RectTransform gr = img.rectTransform;
-                if (gr.sizeDelta != gsz) gr.sizeDelta = gsz;
-                if (gr.anchoredPosition != gpos) gr.anchoredPosition = gpos;
-                Color gc = ui.Kind[kind] > 0 ? Color.white : ui.Kind[kind] == Immune ? _immuneTint : _resistTint;
-                if (Highlighted(kind)) gc = Brighter(gc);
-                if (img.color != gc) img.color = gc;
-                return true;
+                if (ui.Kind[kind] <= 0) gameColor = ui.Kind[kind] == Immune ? _immuneTint : _resistTint;
+                if (Highlighted(kind)) gameColor = Brighter(gameColor);
             }
-            if (img.preserveAspect) img.preserveAspect = false;
-            int shape = _shapeOf[kind];
-            Sprite back = DamageBack[shape], fill = DamageFill[shape];
-            if (back == null || fill == null) return false;
-            if (img.sprite != back) img.sprite = back;
-            if (f.sprite != fill) f.sprite = fill;
-            RectTransform r = img.rectTransform;
-            Vector2 sz = new Vector2(size, size), pos = new Vector2(x, y);
-            if (r.sizeDelta != sz) r.sizeDelta = sz;
-            if (r.anchoredPosition != pos) r.anchoredPosition = pos;
-            Vector2 fsz = sz * fillRatio;
-            if (f.rectTransform.sizeDelta != fsz) f.rectTransform.sizeDelta = fsz;
-            if (silhouette)
-            {
-                if (img.color != color) img.color = color;
-                if (f.enabled) f.enabled = false;
-                return true;
-            }
-            if (!f.enabled) f.enabled = true;
-            outline.a *= color.a;
-            if (img.color != outline) img.color = outline;
-            if (f.color != color) f.color = color;
-            return true;
+            return ui.Place(kind, x, y, size, fillRatio, color, outline, silhouette, game, gameColor, _shapeOf[kind]);
         }
 
         private Color IconTint(int kind, int rank)
         {
-            return rank > 0 ? _tintOf[kind] : rank == Immune ? _immuneTint : _resistTint;
+            return new Tints(_tintOf, _resistTint, _immuneTint).Of(kind, rank);
         }
 
-        private void DestroyWeaknessIcons(EnemyUiState state)
+        private static void DestroyWeaknessIcons(EnemyUiState state)
         {
-            WeaknessUi ui;
-            if (state == null || !_weaknessUi.TryGetValue(state, out ui)) return;
-            if (ui.Root != null) Destroy(ui.Root.gameObject);
-            _weaknessUi.Remove(state);
+            if (state.Weakness == null) return;
+            state.Weakness.Destroy();
             state.Weakness = null;
         }
     }

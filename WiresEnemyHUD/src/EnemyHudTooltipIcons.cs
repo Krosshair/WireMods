@@ -59,17 +59,17 @@ namespace EnemyHudRework
         // The look of one icon, the same as on nameplates.
         internal void StyleTooltipIcon(Image back, Image fill, int kind)
         {
-            Sprite game = _iconStyle.Value == IconStyle.GameIcons ? FindGameIcon(kind) : null;
+            Sprite game = _iconStyle.Value == IconStyle.GameIcons ? DamageArt.FindGameIcon(kind) : null;
             if (game != null)
             {
                 back.sprite = game; back.preserveAspect = true; back.color = Color.white;
                 fill.enabled = false;
                 return;
             }
-            LoadDamageSprites();
+            DamageArt.Load();
             int shape = _shapeOf[kind];
-            back.sprite = DamageBack[shape]; back.preserveAspect = false; back.color = Color.black;
-            fill.sprite = DamageFill[shape]; fill.enabled = fill.sprite != null; fill.color = _tintOf[kind];
+            back.sprite = DamageArt.Back[shape]; back.preserveAspect = false; back.color = Color.black;
+            fill.sprite = DamageArt.Fill[shape]; fill.enabled = fill.sprite != null; fill.color = _tintOf[kind];
         }
 
         [HarmonyPatch(typeof(UITooltip), "UpdateTextElements")]

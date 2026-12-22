@@ -9,7 +9,7 @@ In short:
 * **Know what to hit it with.** Every enemy shows what it's weak to and what it shrugs off, right under its bar.
 * **Know when to go all in.** A stagger bar, and a countdown of how long your hits deal double damage.
 * **Know how much is left.** HP numbers, boss DPS and how much a bubble shield can still take.
-* **Know what's going on.** Burning, poisoned, wet or frozen, and whether it has noticed you.
+* **Know what's going on.** Burning, poisoned, wet or frozen, and what changes its weaknesses.
 * **Stays out of the way.** Small, in Valheim's style, and every part can be changed or turned off.
 
 Works on creatures, bosses, other players and modded creatures. The original Valheim 1.0 health bar mod.
@@ -37,7 +37,7 @@ Every shape and color can be changed, or use the icons of Valheim's skills and s
 
 ## Know how much is left
 
-Look at the boss bar: HP and the damage everyone deals to it per second. Below, the yellow end of the draugr's bar is what your next hit would take, the fuling shaman's bubble sits above its health, and a friend shielded by a Staff of Protection gets a purple one.
+Look at the boss bar: HP and the damage everyone deals to it per second. Below, the yellow end of the draugr's bar is what your next hit would take (yellow with High contrast on), the fuling shaman's bubble sits above its health, and a friend shielded by a Staff of Protection gets a purple one. So do you, next to your own health.
 
 ![HP, bubbles and hit predictions](https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresEnemyHUD/images/health.jpg)
 
@@ -54,7 +54,7 @@ Look at the abomination: it's burning, so a fire icon sits left of its bar. The 
 
 * **Burning, frozen, shocked, poisoned or hit by spirit:** left of the bar. Wet, tarred, harpooned and the like: right of it.
 * **Players:** rested, Forsaken powers, potions and their cooldowns, cold and more.
-* **Did it see me?** The name changes color when an enemy notices you and when it's hunting you.
+* **Did it see me?** Valheim's alert shows as the name's color instead of an icon.
 * **Friend or foe:** friendly creatures have green bars.
 * **On your weapons:** item tooltips show the same icons, so you learn them quickly.
 * **Stars:** enemies with three stars or more show their count.

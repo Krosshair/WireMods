@@ -15,7 +15,7 @@ namespace EnemyHudRework
     {
         public const string PluginGuid = "kajetan.valheim.enemyhudrework";
         public const string PluginName = "Wire's Enemy HUD";
-        public const string PluginVersion = "1.0.1";
+        public const string PluginVersion = "1.0.2";
 
         private const string StaggerZdoKey = "EnemyHudRework_Stagger";
         private const float HealthHeightMultiplier = 2f;
@@ -92,100 +92,43 @@ namespace EnemyHudRework
             public float Shown = -1f; public int Layout = -1;
         }
 
+        // One nameplate, with what each feature keeps about it.
         private sealed class EnemyUiState
         {
-            public WeaknessUi Weakness;
-            public BubbleUi Bubble;
-            public float BubbleLift;
+            public DamageIcons Weakness;
+            public BossDpsMeter Dps; // boss bars only
+            public HealthOutline CritOutline; // ordinary creatures only
+            public NativePalette Palette;
             public ZNetView BubbleView;
-            public uint BubbleRevision = uint.MaxValue; // MaxValue: read again
-            public float BubbleMax, BubbleDamage;
-            public bool BubbleFoe, BubbleSeen, BubbleTimed;
-            public long BubbleUntil;
-            public float BubbleFlashStart = -1f, BubbleFlashShown;
             public HitPredictionUi Prediction;
             public bool PredictShowStagger;
-            public float StaggerFlashAlpha, CritFlashAlpha;
-            public float StaggerFlashShown, CritFlashShown;
-            public float LastStarY = float.NaN;
+            public float CritFlashAlpha;
+            public float CritFlashShown;
             public Character Character;
             public BaseAI Ai;
             public GameObject Gui;
             public object HudRecord; // the game's own record for this nameplate
-            // What was last drawn, so unchanged frames do nothing.
-            public bool HpDrawn; public int HpA, HpB, HpLayout; public float HpLift; public string HpName;
-            public int ScaleLayout = -1; public float ScaleHeight;
-            public string UpperSource, UpperValue;
-            public bool ClampKnown; public Bounds ClampBounds;
+            public readonly ScreenClamp Clamp = new ScreenClamp();
             public HudKind Kind;
             public bool IsDebug;
-            public CanvasGroup PlayerOpacityGroup;
-            public bool PlayerFadeGroupAdded;
-            public float PlayerOriginalAlpha = 1f;
-            public float LastAimedAt = -999f; // players: when your crosshair was last on them
-            public TrailClip[] Trails; public bool TrailsHidden;
-
-            public Graphic NameGraphic;
-            public TMP_Text NameText;
-            public RectTransform NameRect;
-            public Vector2 NameOriginalPosition;
-            public string OriginalNameText;
-            public string RawName; // the game's hover name OriginalNameText was made from
-            public Color NormalNameColor;
-
-            public GameObject HealthValueObject;
-            public TMP_Text HealthValueText;
-            public RectTransform HealthValueRect;
-            public float HealthValueBaseFontSize;
-            public GameObject AlertedIcon;
-            public GameObject AwareIcon;
-            public Graphic[] IconGraphics; public bool IconsHidden;
-
-            public RectTransform HealthRect;
-            public Vector2 HealthOriginalPosition;
-            public Vector3 HealthOriginalScale;
-            public float HealthOriginalHeight;
-            public RectTransform HealthFastFill;
-            public RectTransform HealthSlowFill;
-            public RectTransform HealthFriendlyFill;
-            public float HealthFastOriginalHeight;
-            public float HealthSlowOriginalHeight;
-            public float HealthFriendlyOriginalHeight;
-
-            public GameObject StaggerRoot;
-            public RectTransform StaggerRect;
-            public GuiBar StaggerFast;
-            public GuiBar StaggerBackground;
-
-            public RectTransform Level2;
-            public TMP_Text LevelNumber; public GameObject LevelSecondStar;
-            public int StarLevel = -1; public GameObject[] OtherStars;
-            public StatusUi Status;
+            public StatusIconRow Status;
             public EffectUi Effects;
-            public RectTransform Level3;
-            public Vector2 Level2Original;
-            public Vector2 Level3Original;
-            // Players have no star row: an invisible copy of a creature's
-            // star stands in for it, so their icons line up the same way.
-            public RectTransform IconRow;
-            public Vector2 IconRowOriginal;
-            public Image RecoveryOverlay;
-            public Animator StaggerAnimator;
-            public float StaggerBegan = -1f;
-            public float StaggerEnd;
-            public float StaggerChecked;
-            public float StaggerSpeed = 1f;
-            public Image HealthBkg, StaggerBkg;
-            public Color HealthBkgOriginal, StaggerBkgOriginal;
+            public Image HealthBkg;
+            public Image StaggerBkg;
+            public Color HealthBkgOriginal;
+            public Color StaggerBkgOriginal;
             public int BkgApplied = -1;
-            public GuiBar BossFastBar; public bool BossFastLooked;
+            public GuiBar BossFastBar;
+            public bool BossFastLooked;
             public GuiBar[] OwnBars; // debug: your own nameplate's bars
 
-            public float HideTimer = PlayerLikeHideDelay;
-            public float LastStaggerPercentage;
-            public bool WasStaggering;
-            public float FlashStarted = -999f;
-            public float FlashUntil = -999f;
+            public readonly NameParts Name = new NameParts();
+            public readonly HpNumbers Hp = new HpNumbers();
+            public readonly HealthBar Bar = new HealthBar();
+            public readonly StaggerParts Stagger = new StaggerParts();
+            public readonly StarRow Stars = new StarRow();
+            public readonly ShieldParts Shield = new ShieldParts();
+            public readonly FadeParts Fade = new FadeParts();
         }
 
         private sealed class StaggerSyncState
@@ -262,7 +205,7 @@ namespace EnemyHudRework
                 Character character = pair.Key;
                 EnemyUiState state = pair.Value;
 
-                if (character == null || state == null || state.Gui == null)
+                if (character == null || state.Gui == null)
                 {
                     if (remove == null)
                         remove = new List<Character>();
@@ -283,7 +226,7 @@ namespace EnemyHudRework
 
                 if (state.Kind == HudKind.Player && directlyTargeted != null &&
                     ReferenceEquals(state.Character, directlyTargeted))
-                    state.LastAimedAt = frameTime;
+                    state.Fade.LastAimedAt = frameTime;
 
                 if (state.Kind == HudKind.Enemy)
                 {

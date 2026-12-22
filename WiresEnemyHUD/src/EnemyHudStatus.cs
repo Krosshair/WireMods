@@ -15,14 +15,13 @@ namespace EnemyHudRework
     {
         private ConfigEntry<bool> _statusEffects;
         private static readonly int StatusKey = "wire.enemyhud.status".GetStableHashCode();
-        private static readonly int[] StatusHashes =
+        internal static readonly int[] StatusHashes =
         {
             SEMan.s_statusEffectBurning, SEMan.s_statusEffectFrost, SEMan.s_statusEffectLightning,
             SEMan.s_statusEffectPoison, SEMan.s_statusEffectSpirit
         };
-        private static readonly Sprite[] StatusIcon = new Sprite[5];
         // Our own damage type icons for them.
-        private static readonly int[] StatusKind =
+        internal static readonly int[] StatusKind =
         {
             (int)DamageKind.Fire, (int)DamageKind.Frost, (int)DamageKind.Lightning,
             (int)DamageKind.Poison, (int)DamageKind.Spirit
@@ -33,14 +32,6 @@ namespace EnemyHudRework
             for (int i = 0; i < StatusHashes.Length; i++)
                 if (StatusHashes[i] == nameHash) return 1 << i;
             return 0;
-        }
-
-        private sealed class StatusUi
-        {
-            public RectTransform Root;
-            public readonly Image[] Icons = new Image[5];
-            public readonly Image[] Fills = new Image[5];
-            public uint Revision = uint.MaxValue; public int Mask = -1; public int Layout = -1;
         }
 
         // ---- Owner side ----
@@ -109,9 +100,9 @@ namespace EnemyHudRework
         {
             // Creatures, bosses and other players (whose own game shares
             // their effects, when they have the mod too).
-            if (state.HealthRect == null || state.Character == null)
+            if (state.Bar.HealthRect == null || state.Character == null)
                 return;
-            StatusUi ui = state.Status;
+            StatusIconRow ui = state.Status;
             if (state.BubbleView == null) state.BubbleView = CharacterView(state.Character);
             ZDO zdo = state.BubbleView != null && state.BubbleView.IsValid() ? state.BubbleView.GetZDO() : null;
             if (zdo == null) return;
@@ -129,36 +120,56 @@ namespace EnemyHudRework
             if (ui == null)
             {
                 if (mask == 0) return; // nothing to show, nothing built
-                ui = state.Status = new StatusUi();
-                GameObject go = new GameObject("WireStatusEffects", typeof(RectTransform));
-                ui.Root = (RectTransform)go.transform;
-                ui.Root.SetParent(state.Gui.transform, false);
-                ui.Root.anchorMin = ui.Root.anchorMax = ui.Root.pivot = new Vector2(0.5f, 0.5f);
-                ui.Root.sizeDelta = Vector2.zero;
+                ui = state.Status = new StatusIconRow(state.Gui.transform);
             }
             ui.Revision = revision;
             if (mask == ui.Mask && ui.Layout == _layoutVersion) return;
             ui.Mask = mask; ui.Layout = _layoutVersion;
+            ui.Draw(mask, state.Bar.HealthRect, state.Stars.StarShape(), state.Kind == HudKind.Boss,
+                _iconStyle.Value == IconStyle.GameIcons, _shapeOf, _tintOf);
+        }
+    }
 
+    // One nameplate's status effect icons, left of its health bar.
+    internal sealed class StatusIconRow
+    {
+        private static readonly Sprite[] StatusIcon = new Sprite[5]; // Valheim's own
+
+        internal readonly RectTransform Root;
+        private readonly Image[] _icons = new Image[5];
+        private readonly Image[] _fills = new Image[5];
+        // What was last drawn, so unchanged nameplates do nothing.
+        internal uint Revision = uint.MaxValue;
+        internal int Mask = -1, Layout = -1;
+
+        internal StatusIconRow(Transform nameplate)
+        {
+            GameObject go = new GameObject("WireStatusEffects", typeof(RectTransform));
+            Root = (RectTransform)go.transform;
+            Root.SetParent(nameplate, false);
+            Root.anchorMin = Root.anchorMax = Root.pivot = new Vector2(0.5f, 0.5f);
+            Root.sizeDelta = Vector2.zero;
+        }
+
+        internal void Draw(int mask, RectTransform hr, RectTransform star, bool boss, bool game,
+            int[] shapes, Color[] tints)
+        {
             bool any = mask != 0;
-            if (ui.Root.gameObject.activeSelf != any) ui.Root.gameObject.SetActive(any);
+            if (Root.gameObject.activeSelf != any) Root.gameObject.SetActive(any);
             if (!any) return;
 
             // Left of the bar, from its left end outward, star-sized.
-            RectTransform hr = state.HealthRect;
             Vector3 barLeft = hr.TransformPoint(new Vector3(hr.rect.xMin, hr.rect.center.y, 0f));
-            ui.Root.position = barLeft;
-            RectTransform star = StarRect(state);
+            Root.position = barLeft;
             float size = star != null ? star.rect.height : 15f;
-            if (state.Kind == HudKind.Boss) size = Mathf.Max(size, hr.rect.height * 1.6f);
+            if (boss) size = Mathf.Max(size, hr.rect.height * 1.6f);
             float step = size + 2f;
             int n = 0;
             // Your damage type icons (shape and color from Damage Icons),
             // built like the weakness icons; the game's status icons only
             // with Icon style set to Game icons.
-            bool game = _iconStyle.Value == IconStyle.GameIcons;
-            if (!game) LoadDamageSprites();
-            for (int i = 0; i < StatusHashes.Length; i++)
+            if (!game) EnemyHudReworkPlugin.DamageArt.Load();
+            for (int i = 0; i < EnemyHudReworkPlugin.StatusHashes.Length; i++)
             {
                 bool on = (mask & (1 << i)) != 0;
                 Sprite back = null, fill = null;
@@ -166,31 +177,31 @@ namespace EnemyHudRework
                 {
                     if (StatusIcon[i] == null && ObjectDB.instance != null)
                     {
-                        StatusEffect def = ObjectDB.instance.GetStatusEffect(StatusHashes[i]);
+                        StatusEffect def = ObjectDB.instance.GetStatusEffect(EnemyHudReworkPlugin.StatusHashes[i]);
                         StatusIcon[i] = def != null ? def.m_icon : null;
                     }
                     back = StatusIcon[i];
                 }
-                else if (on && StatusKind[i] >= 0)
+                else if (on && EnemyHudReworkPlugin.StatusKind[i] >= 0)
                 {
-                    int shape = _shapeOf[StatusKind[i]];
-                    back = DamageBack[shape];
-                    fill = DamageFill[shape];
+                    int shape = shapes[EnemyHudReworkPlugin.StatusKind[i]];
+                    back = EnemyHudReworkPlugin.DamageArt.Back[shape];
+                    fill = EnemyHudReworkPlugin.DamageArt.Fill[shape];
                 }
                 on = on && back != null && (game || fill != null);
 
-                Image img = ui.Icons[i];
+                Image img = _icons[i];
                 if (on && img == null)
                 {
                     GameObject g = new GameObject("Status", typeof(RectTransform), typeof(Image));
-                    g.transform.SetParent(ui.Root, false);
-                    img = ui.Icons[i] = g.GetComponent<Image>();
+                    g.transform.SetParent(Root, false);
+                    img = _icons[i] = g.GetComponent<Image>();
                     img.raycastTarget = false;
                     RectTransform ir = img.rectTransform;
                     ir.anchorMin = ir.anchorMax = ir.pivot = new Vector2(0.5f, 0.5f);
                     GameObject fg = new GameObject("Fill", typeof(RectTransform), typeof(Image));
                     fg.transform.SetParent(g.transform, false);
-                    Image f = ui.Fills[i] = fg.GetComponent<Image>();
+                    Image f = _fills[i] = fg.GetComponent<Image>();
                     f.raycastTarget = false;
                     RectTransform fr = f.rectTransform;
                     fr.anchorMin = fr.anchorMax = fr.pivot = new Vector2(0.5f, 0.5f);
@@ -198,7 +209,7 @@ namespace EnemyHudRework
                 if (img == null) continue;
                 if (img.gameObject.activeSelf != on) img.gameObject.SetActive(on);
                 if (!on) continue;
-                Image fi = ui.Fills[i];
+                Image fi = _fills[i];
                 img.sprite = back;
                 img.preserveAspect = game;
                 img.color = game ? Color.white : Color.black;
@@ -206,7 +217,7 @@ namespace EnemyHudRework
                 if (!game)
                 {
                     fi.sprite = fill;
-                    fi.color = _tintOf[StatusKind[i]];
+                    fi.color = tints[EnemyHudReworkPlugin.StatusKind[i]];
                     fi.rectTransform.sizeDelta = new Vector2(size, size) * (12f / 15f);
                 }
                 RectTransform r = img.rectTransform;

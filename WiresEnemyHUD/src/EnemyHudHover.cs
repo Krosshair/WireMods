@@ -23,82 +23,98 @@ namespace EnemyHudRework
 
         private bool AimedAtRecently(EnemyUiState state)
         {
-            return Time.time <= state.LastAimedAt + _hoverDelay.Value;
+            return Time.time <= state.Fade.LastAimedAt + _hoverDelay.Value;
         }
-        private Character _looked;
-        private struct LookedAway { public Character C; public float At; }
-        private readonly List<LookedAway> _lookedAway = new List<LookedAway>();
+        private LookMemory _look;
+        private LookMemory Look => _look ?? (_look = new LookMemory(MarkIconsDirty));
+        private bool RemembersLooks => _dynamicMode.Value || _dynamicHp.Value || _enemyAimFade.Value;
 
         private void UpdateLookTarget(Character lookedAt)
         {
-            // Nothing uses the memory with all three off: just follow the
-            // target (hit predictions read it directly) and keep no list.
-            if (!_dynamicMode.Value && !_dynamicHp.Value && !_enemyAimFade.Value)
-            {
-                if (_lookedAway.Count > 0) _lookedAway.Clear();
-                _looked = lookedAt;
-                return;
-            }
-            float now = Time.time;
-            if (!ReferenceEquals(lookedAt, _looked))
-            {
-                if (_looked != null) KeepInFocusUntil(_looked, now);
-                _looked = lookedAt;
-                MarkIconsDirty(lookedAt);
-            }
-            if (_lookedAway.Count == 0) return;
-            float delay = _hoverDelay.Value;
-            for (int i = _lookedAway.Count - 1; i >= 0; i--)
-            {
-                LookedAway e = _lookedAway[i];
-                bool over = now >= e.At + delay;
-                if (over) MarkIconsDirty(e.C);
-                if (over || e.C == null) _lookedAway.RemoveAt(i);
-            }
-        }
-
-        // Counts a creature as looked at until the given time (then its
-        // delays run from there). Looking away uses "now"; a hit or parry
-        // reveal uses the end of the reveal, so revealed creatures get their
-        // HP numbers, icons and full opacity exactly like looked-at ones.
-        private void KeepInFocusUntil(Character c, float until)
-        {
-            if (c == null) return;
-            for (int i = 0; i < _lookedAway.Count; i++)
-            {
-                if (!ReferenceEquals(_lookedAway[i].C, c)) continue;
-                LookedAway e = _lookedAway[i];
-                e.At = Mathf.Max(e.At, until);
-                _lookedAway[i] = e;
-                MarkIconsDirty(c);
-                return;
-            }
-            _lookedAway.Add(new LookedAway { C = c, At = until });
-            MarkIconsDirty(c);
+            Look.Update(lookedAt, RemembersLooks, _hoverDelay.Value);
         }
 
         internal void NoteReveal(Character c)
         {
-            if (!_dynamicMode.Value && !_dynamicHp.Value && !_enemyAimFade.Value) return;
-            KeepInFocusUntil(c, Time.time + DamageShowSeconds);
+            if (RemembersLooks) Look.KeepUntil(c, Time.time + DamageShowSeconds);
         }
 
         private void MarkIconsDirty(Character c)
         {
             EnemyUiState st;
-            if (c != null && _dynamicMode.Value && _states.TryGetValue(c, out st) && st != null && st.Weakness != null)
+            if (c != null && _dynamicMode.Value && _states.TryGetValue(c, out st) && st.Weakness != null)
                 st.Weakness.Dirty = true;
         }
 
-        // Looked at now, or looked away less than the hover delay ago.
-        private bool LookedAtRecently(Character c)
+        private bool LookedAtRecently(Character c) { return Look.Recently(c, _hoverDelay.Value); }
+
+        // What you're looking at and what you just looked away from.
+        private sealed class LookMemory
         {
-            if (c == null) return false;
-            if (ReferenceEquals(c, _looked)) return true;
-            float now = Time.time;
-            for (int i = 0; i < _lookedAway.Count; i++)
-                if (ReferenceEquals(_lookedAway[i].C, c)) return now < _lookedAway[i].At + _hoverDelay.Value;
-            return false;
+            private readonly System.Action<Character> _changed;
+            private Character _looked;
+            private struct LookedAway { public Character C; public float At; }
+            private readonly List<LookedAway> _lookedAway = new List<LookedAway>();
+
+            internal LookMemory(System.Action<Character> changed) { _changed = changed; }
+
+            internal void Update(Character lookedAt, bool remember, float delay)
+            {
+                // Nothing uses the memory with all three off: just follow the
+                // target (hit predictions read it directly) and keep no list.
+                if (!remember)
+                {
+                    if (_lookedAway.Count > 0) _lookedAway.Clear();
+                    _looked = lookedAt;
+                    return;
+                }
+                float now = Time.time;
+                if (!ReferenceEquals(lookedAt, _looked))
+                {
+                    if (_looked != null) KeepUntil(_looked, now);
+                    _looked = lookedAt;
+                    _changed(lookedAt);
+                }
+                if (_lookedAway.Count == 0) return;
+                for (int i = _lookedAway.Count - 1; i >= 0; i--)
+                {
+                    LookedAway e = _lookedAway[i];
+                    bool over = now >= e.At + delay;
+                    if (over) _changed(e.C);
+                    if (over || e.C == null) _lookedAway.RemoveAt(i);
+                }
+            }
+
+            // Counts a creature as looked at until the given time (then its
+            // delays run from there). Looking away uses "now"; a hit or parry
+            // reveal uses the end of the reveal, so revealed creatures get their
+            // HP numbers, icons and full opacity exactly like looked-at ones.
+            internal void KeepUntil(Character c, float until)
+            {
+                if (c == null) return;
+                for (int i = 0; i < _lookedAway.Count; i++)
+                {
+                    if (!ReferenceEquals(_lookedAway[i].C, c)) continue;
+                    LookedAway e = _lookedAway[i];
+                    e.At = Mathf.Max(e.At, until);
+                    _lookedAway[i] = e;
+                    _changed(c);
+                    return;
+                }
+                _lookedAway.Add(new LookedAway { C = c, At = until });
+                _changed(c);
+            }
+
+            // Looked at now, or looked away less than the hover delay ago.
+            internal bool Recently(Character c, float delay)
+            {
+                if (c == null) return false;
+                if (ReferenceEquals(c, _looked)) return true;
+                float now = Time.time;
+                for (int i = 0; i < _lookedAway.Count; i++)
+                    if (ReferenceEquals(_lookedAway[i].C, c)) return now < _lookedAway[i].At + delay;
+                return false;
+            }
         }
     }
 }

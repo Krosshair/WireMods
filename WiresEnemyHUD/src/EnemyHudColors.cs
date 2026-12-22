@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using System.ComponentModel;
 using BepInEx.Configuration;
 using UnityEngine;
@@ -95,29 +94,25 @@ namespace EnemyHudRework
             public Color HealthFrameOriginal, StaggerFrameOriginal;
         }
 
-        private readonly Dictionary<EnemyUiState, NativePalette>
-            _nativePalettes = new Dictionary<EnemyUiState, NativePalette>();
-
-        private static Image Child(RectTransform parent, string name)
+        internal static Image Child(RectTransform parent, string name)
         {
             Transform t = parent != null ? parent.Find(name) : null;
             return t != null ? t.GetComponent<Image>() : null;
         }
 
-        private static void Capture(Image image, out Color original)
+        internal static void Capture(Image image, out Color original)
         {
             original = image != null ? image.color : default(Color);
         }
 
-        private void CaptureNativePalette(EnemyUiState state)
+        private static void CaptureNativePalette(EnemyUiState state)
         {
-            if (state == null) return;
             var p = new NativePalette();
-            p.HealthFrame = Child(state.HealthRect, "darken");
-            p.StaggerFrame = Child(state.StaggerRect, "darken");
+            p.HealthFrame = Child(state.Bar.HealthRect, "darken");
+            p.StaggerFrame = Child(state.Stagger.StaggerRect, "darken");
             Capture(p.HealthFrame, out p.HealthFrameOriginal);
             Capture(p.StaggerFrame, out p.StaggerFrameOriginal);
-            _nativePalettes[state] = p;
+            state.Palette = p;
         }
 
         // The game's flash is not a ring around a bar: the bar's dark frame
@@ -127,10 +122,9 @@ namespace EnemyHudRework
         // flash runs or just ended.
         private void ApplyFrameFlash(EnemyUiState state)
         {
-            NativePalette p;
-            if (!_nativePalettes.TryGetValue(state, out p)) return;
+            NativePalette p = state.Palette;
             BlendFrame(p.HealthFrame, p.HealthFrameOriginal, state.CritFlashAlpha, ref state.CritFlashShown);
-            BlendFrame(p.StaggerFrame, p.StaggerFrameOriginal, state.StaggerFlashAlpha, ref state.StaggerFlashShown);
+            BlendFrame(p.StaggerFrame, p.StaggerFrameOriginal, state.Stagger.StaggerFlashAlpha, ref state.Stagger.StaggerFlashShown);
         }
 
         private static void BlendFrame(Image frame, Color rest, float alpha, ref float shown)
@@ -139,11 +133,6 @@ namespace EnemyHudRework
             Color target = alpha > 0f ? Color.Lerp(rest, Color.white, alpha) : rest;
             if (frame.color != target) frame.color = target;
             shown = alpha;
-        }
-
-        private void ForgetNativePalette(EnemyUiState state)
-        {
-            if (state != null) _nativePalettes.Remove(state);
         }
 
         private Color BarBackground(Color original)

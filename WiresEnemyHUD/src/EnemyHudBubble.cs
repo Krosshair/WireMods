@@ -23,6 +23,9 @@ namespace EnemyHudRework
         private bool BubbleWorldOn => _bubbleWorld.Value;
         private bool BubbleHudOn => _bubbleHud.Value;
 
+        private HudBubbleBar _hudBar;
+        internal HudBubbleBar HudBar => _hudBar ?? (_hudBar = new HudBubbleBar(this, () => BubbleHudOn));
+
         private static readonly int BubbleMaxKey = "wire.enemyhud.bubble.max".GetStableHashCode();
         private static readonly int BubbleDamageKey = "wire.enemyhud.bubble.dmg".GetStableHashCode();
         // When the bubble runs out by time, in the world's shared clock
@@ -46,7 +49,7 @@ namespace EnemyHudRework
         private static readonly Color BubbleColorFoe = new Color(0.3759732f, 0.659875f, 0.8970588f, 1f);
         // How long a broken bubble's empty bar stays, like the stagger bar's
         // one second after it empties.
-        private const float BubblePopLinger = 1f;
+        internal const float BubblePopLinger = 1f;
 
         private sealed class BubbleUi
         {
@@ -73,8 +76,8 @@ namespace EnemyHudRework
                 _bubbleWorld.Value = both == "Both" || both == "Nameplates";
                 _bubbleHud.Value = both == "Both" || both == "Hud";
             }
-            _bubbleWorld.SettingChanged += (s, e) => { foreach (var st in _states.Values) if (st != null) st.BubbleSeen = false; };
-            _bubbleHud.SettingChanged += (s, e) => RefreshHudBubble();
+            _bubbleWorld.SettingChanged += (s, e) => { foreach (var st in _states.Values) st.Shield.BubbleSeen = false; };
+            _bubbleHud.SettingChanged += (s, e) => HudBar.Refresh();
         }
 
         // ---- Owner side: publish on events ----
@@ -116,13 +119,7 @@ namespace EnemyHudRework
                 Logger.LogInfo("Bubble " + (popped ? "popped " : total > 0f ? "on " : "off ") + c.m_name + (view != null && view.IsOwner() ? "" : " (not owner)"));
             InvalidatePredictions();
             if (ReferenceEquals(c, Player.m_localPlayer))
-            {
-                _hudBubbleTotal = total;
-                _hudBubbleDamage = damage;
-                if (popped) StartHudBubblePop();
-                else StopHudBubblePop();
-                RefreshHudBubble();
-            }
+                HudBar.Set(total, damage, popped);
         }
 
         // A creature's network data is saved with the world, but its status
@@ -194,10 +191,7 @@ namespace EnemyHudRework
         {
             SE_Shield shield = FindShield(p);
             if (shield != null) { OnShieldChanged(shield, false); return; }
-            StopHudBubblePop();
-            _hudBubbleTotal = 0f;
-            _hudBubbleDamage = 0f;
-            RefreshHudBubble();
+            HudBar.Clear();
         }
 
         // Whether a character is inside a bubble right now, as far as its
@@ -214,7 +208,7 @@ namespace EnemyHudRework
 
         private Vector2 NameBase(EnemyUiState state)
         {
-            return state.NameOriginalPosition + Vector2.up * state.BubbleLift;
+            return state.Name.NameOriginalPosition + Vector2.up * state.Shield.BubbleLift;
         }
 
         // Per HUD this reads one number from the creature's network data
@@ -222,118 +216,19 @@ namespace EnemyHudRework
         // the bar is only touched when the bubble actually changed.
         private void UpdateWorldBubble(EnemyUiState state, bool isEnemy)
         {
-            if (state == null || state.Kind == HudKind.Boss || state.Character == null || state.HealthRect == null) return;
+            if (state.Kind == HudKind.Boss || state.Character == null || state.Bar.HealthRect == null) return;
             // Nothing while the nameplate is hidden: its bars only start
             // once it shows, and they would measure themselves wrong.
             if (state.Gui == null || !state.Gui.activeInHierarchy) return;
             if (!BubbleWorldOn)
             {
-                // Turned off: hide what shows, then nothing at all.
-                if (state.Bubble != null && state.Bubble.Root.activeSelf)
-                {
-                    EndWorldBubbleFlash(state);
-                    state.Bubble.Root.SetActive(false);
-                }
-                state.BubbleLift = 0f;
-                state.BubbleSeen = false;
+                state.Shield.TurnOff();
                 return;
             }
             if (state.BubbleView == null) state.BubbleView = state.Character.GetComponent<ZNetView>();
             ZDO zdo = state.BubbleView != null && state.BubbleView.IsValid() ? state.BubbleView.GetZDO() : null;
             if (zdo == null) return;
-            // The network data's change counter is one number: the bubble
-            // values are only read again when it moved, when friend or foe
-            // changed, or or once a timed bubble's end time has passed.
-            if (state.BubbleFlashStart >= 0f) UpdateWorldBubbleFlash(state);
-            uint revision = SharedRevision(zdo);
-            if (state.BubbleSeen && revision == state.BubbleRevision && isEnemy == state.BubbleFoe &&
-                !(state.BubbleTimed && WorldMillis() > state.BubbleUntil)) return;
-            state.BubbleRevision = revision;
-            float max = BubbleWorldOn ? GetShared(zdo, BubbleMaxKey) : 0f;
-            long until = max > 0f ? GetShared(zdo, BubbleUntilKey, 0L) : 0L;
-            if (until > 0L && WorldMillis() > until) max = 0f; // ran out of time
-            state.BubbleTimed = until > 0L && max > 0f;
-            state.BubbleUntil = until;
-            float damage = max > 0f ? GetShared(zdo, BubbleDamageKey) : 0f;
-            if (state.BubbleSeen && max == state.BubbleMax && damage == state.BubbleDamage &&
-                isEnemy == state.BubbleFoe) return;
-            // Popped: it had something left and now has nothing.
-            bool popped = state.BubbleSeen && max > 0f && damage > max &&
-                state.BubbleMax > 0f && state.BubbleDamage <= state.BubbleMax;
-            state.BubbleSeen = true;
-            state.BubbleFoe = isEnemy;
-            state.BubbleMax = max;
-            state.BubbleDamage = damage;
-
-            if (max <= 0f)
-            {
-                EndWorldBubbleFlash(state);
-                if (state.Bubble != null && state.Bubble.Root.activeSelf) state.Bubble.Root.SetActive(false);
-                state.BubbleLift = 0f;
-                return;
-            }
-            float value = Mathf.Clamp01((max - damage) / max);
-            if (state.Bubble == null) return;
-
-            BubbleUi b = state.Bubble;
-            SetBarColor(b.Fast, isEnemy ? BubbleColorFoe : BubbleColor);
-            Vector2 pos = state.HealthOriginalPosition + Vector2.up * _staggerVerticalOffset.Value;
-            if (b.Rect.anchoredPosition != pos) b.Rect.anchoredPosition = pos;
-            if (!b.Root.activeSelf) b.Root.SetActive(true);
-            b.Fast.SetValue(value);
-            if (b.Slow != null) b.Slow.SetValue(value);
-            state.BubbleLift = _staggerVerticalOffset.Value;
-            if (popped)
-            {
-                state.BubbleFlashStart = Time.time;
-                UpdateWorldBubbleFlash(state);
-            }
-        }
-
-        // The pop flash, the same as the stagger bar's: the bar's dark frame
-        // lights up. Only runs while the flash lasts.
-        private void UpdateWorldBubbleFlash(EnemyUiState state)
-        {
-            BubbleUi b = state.Bubble;
-            float duration = GetPlayerStaggerFlashDuration();
-            float t = duration > 0f ? (Time.time - state.BubbleFlashStart) / duration : 1f;
-            float alpha = VanillaFlash(t);
-            if (b != null) BlendFrame(b.Frame, b.FrameOriginal, alpha, ref state.BubbleFlashShown);
-            if (alpha <= 0f) state.BubbleFlashStart = -1f;
-        }
-
-        private void EndWorldBubbleFlash(EnemyUiState state)
-        {
-            if (state.BubbleFlashStart < 0f) return;
-            state.BubbleFlashStart = -1f;
-            if (state.Bubble != null) BlendFrame(state.Bubble.Frame, state.Bubble.FrameOriginal, 0f, ref state.BubbleFlashShown);
-        }
-
-        // A copy of the health bar, like the stagger bar, back at the
-        // health bar's original size and with only its two fills.
-        private BubbleUi CreateWorldBubble(EnemyUiState state)
-        {
-            if (state == null || state.HealthRect == null) return null;
-            GameObject root = Instantiate(state.HealthRect.gameObject, state.HealthRect.parent, false);
-            root.name = "WireBubble";
-            foreach (TMP_Text t in root.GetComponentsInChildren<TMP_Text>(true)) DestroyImmediate(t.gameObject);
-
-            var b = new BubbleUi { Root = root, Rect = (RectTransform)root.transform };
-            b.Rect.localScale = state.HealthOriginalScale;
-            Transform fast = root.transform.Find("health_fast");
-            Transform slow = root.transform.Find("health_slow");
-            Transform friendly = root.transform.Find("health_fast_friendly");
-            if (friendly != null) friendly.gameObject.SetActive(false);
-            b.Fast = fast != null ? fast.GetComponent<GuiBar>() : null;
-            b.Slow = slow != null ? slow.GetComponent<GuiBar>() : null;
-            if (b.Fast == null) { Destroy(root); return null; }
-            if (!b.Fast.gameObject.activeSelf) b.Fast.gameObject.SetActive(true);
-            b.Fast.SetColor(BubbleColor);
-            if (b.Slow != null) b.Slow.SetColor(BubbleTrail);
-            b.Frame = Child(b.Rect, "darken");
-            Capture(b.Frame, out b.FrameOriginal);
-            root.SetActive(false);
-            return b;
+            state.Shield.Read(zdo, isEnemy, state.Bar.HealthOriginalPosition, _staggerVerticalOffset.Value);
         }
 
         private static void SetBarColor(GuiBar bar, Color color)
@@ -342,267 +237,138 @@ namespace EnemyHudRework
             if (img != null) img.color = color;
         }
 
-        private static void DestroyWorldBubble(EnemyUiState state)
+        // One nameplate's bubble bar.
+        private sealed class ShieldParts
         {
-            if (state?.Bubble?.Root != null) Destroy(state.Bubble.Root);
-            if (state != null) { state.Bubble = null; state.BubbleLift = 0f; state.BubbleFlashStart = -1f; }
-        }
+            public BubbleUi Bubble;
+            public float BubbleLift;
+            public uint BubbleRevision = uint.MaxValue; // MaxValue: read again
+            public float BubbleMax;
+            public float BubbleDamage;
+            public bool BubbleFoe;
+            public bool BubbleSeen;
+            public bool BubbleTimed;
+            public long BubbleUntil;
+            public float BubbleFlashStart = -1f;
+            public float BubbleFlashShown;
 
-        // ---- Your HUD ----
-
-        private RectTransform _hudBubble;
-        private CanvasGroup _hudBubbleGroup;
-        private GuiBar _hudBubbleFast, _hudBubbleSlow;
-        private RectTransform _gpRoot;
-        private Vector2 _gpBase;
-        private float _gpShift;
-        private float _hudBubbleTotal, _hudBubbleDamage;
-        private float _hudBubbleAlpha;
-        private Coroutine _hudBubbleFade, _hudBubblePop;
-        private Image _hudBubbleFrame;
-        private Color _hudBubbleFrameOriginal;
-        private const float HudBubbleGap = 8f;
-        private const float HudBubbleFadeTime = 0.25f;
-
-        // Built when the HUD is created, before Smooth UI looks at the health
-        // panel, so Smooth UI's health fading includes it on its own.
-        // It is a copy of your eitr bar (its own shading, purple fill and
-        // gray trail, made for this thickness), turned and stretched to run
-        // alongside your health bar: same length, same direction, so the
-        // same share of each bar means the same share of what is left.
-        internal void BuildHudBubble(Hud hud)
-        {
-            if (hud == null || hud.m_healthBarRoot == null || hud.m_healthPanel == null ||
-                hud.m_eitrBarFast == null) return;
-            RectTransform health = hud.m_healthBarRoot;
-            Transform eitr = hud.m_eitrBarFast.transform.parent;
-            if (eitr == null) return;
-
-            GameObject root = Instantiate(eitr.gameObject, health.parent, false);
-            root.name = "HealthBubble";
-            foreach (TMP_Text t in root.GetComponentsInChildren<TMP_Text>(true)) DestroyImmediate(t.gameObject);
-
-            RectTransform rect = (RectTransform)root.transform;
-            float length = health.rect.width;
-            float healthThick = health.rect.height;
-            float thick = ((RectTransform)eitr).rect.height;
-            if (thick <= 0f) thick = healthThick * 0.5f;
-            rect.anchorMin = health.anchorMin;
-            rect.anchorMax = health.anchorMax;
-            rect.pivot = health.pivot;
-            rect.localRotation = health.localRotation;
-            rect.localScale = health.localScale;
-            rect.sizeDelta = new Vector2(length, thick);
-            // Right of the health bar: across its thickness, whatever way the
-            // bar is turned.
-            Vector2 across = -(Vector2)(health.localRotation * Vector3.up);
-            float shift = healthThick * 0.5f + HudBubbleGap + thick * 0.5f;
-            rect.anchoredPosition = health.anchoredPosition + across * shift;
-
-            _bubbleNotches.Clear();
-            foreach (GuiBar bar in root.GetComponentsInChildren<GuiBar>(true))
+            internal void Create(RectTransform healthRect, Vector3 healthScale)
             {
-                if (bar.name.ToLowerInvariant().Contains("slow")) _hudBubbleSlow = bar;
-                else _hudBubbleFast = bar;
-                PrepareBubbleFill(bar);
+                Bubble = Build(healthRect, healthScale);
             }
-            _hudBubbleLength = -1f;
-            _hudBubble = rect;
-            OnHealthBarSize(length);
 
-            _hudBubbleFrame = Child(rect, "darken");
-            Capture(_hudBubbleFrame, out _hudBubbleFrameOriginal);
-
-            _hudBubbleGroup = root.AddComponent<CanvasGroup>();
-            _hudBubbleGroup.alpha = 0f;
-            _hudBubbleGroup.interactable = false;
-            _hudBubbleGroup.blocksRaycasts = false;
-            _hudBubble = rect;
-            _hudBubbleAlpha = 0f;
-            root.SetActive(false);
-
-            _gpRoot = hud.m_gpRoot;
-            _gpBase = _gpRoot != null ? _gpRoot.anchoredPosition : Vector2.zero;
-            _gpShift = HudBubbleGap + thick;
-            _hudBubbleTotal = 0f;
-            _hudBubbleDamage = 0f;
-        }
-
-        // The game sizes your health bar from your max health; the bubble
-        // bar follows it exactly. Only does anything when the size changes.
-        private float _hudBubbleLength = -1f;
-
-        internal void OnHealthBarSize(float size)
-        {
-            if (_hudBubble == null || size <= 0f || size == _hudBubbleLength) return;
-            _hudBubbleLength = size;
-            _hudBubble.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, size);
-            FitBubbleFill(_hudBubbleFast);
-            FitBubbleFill(_hudBubbleSlow);
-        }
-
-        // The fills follow the bar's length right away: the same share of a
-        // longer bar is a longer fill. Set on the fill itself too, so it is
-        // right even before the bar has updated itself.
-        // The fill's texture is a small tile with a dark one-pixel column on
-        // each side, repeated along the bar: on your health bar that makes a
-        // notch every 25 health. On the bubble that would mark health, not
-        // bubble, so the fill uses the same texture without those columns
-        // (seamless), and the notch column is placed by itself at each
-        // quarter of the bubble: three notches, none at the very ends.
-        private static readonly float[] BubbleQuarters = { 0.25f, 0.5f, 0.75f };
-        private readonly System.Collections.Generic.List<RectTransform> _bubbleNotches =
-            new System.Collections.Generic.List<RectTransform>();
-
-        private void PrepareBubbleFill(GuiBar bar)
-        {
-            Image img = bar != null && bar.m_bar != null ? bar.m_bar.GetComponent<Image>() : null;
-            if (img == null || img.sprite == null || img.sprite.texture == null) return;
-            Sprite s = img.sprite;
-            Rect r = s.textureRect;
-            if (r.width < 4f) return;
-            Sprite plain = Sprite.Create(s.texture, new Rect(r.x + 1f, r.y, r.width - 2f, r.height),
-                new Vector2(0.5f, 0.5f), s.pixelsPerUnit, 0, SpriteMeshType.FullRect);
-            plain.hideFlags = HideFlags.HideAndDontSave;
-            img.sprite = plain;
-            // The notch is that dark column, read from the middle of its
-            // pixel only: a one pixel wide picture would be smoothed into
-            // its bright neighbours and come out faint.
-            Texture tex = s.texture;
-            Rect notchUv = new Rect((r.x + 0.5f) / tex.width, r.y / tex.height,
-                0.0001f, r.height / tex.height);
-
-            // Notches only show on the filled part: the fill clips them.
-            // A stencil mask, because the rectangle kind (RectMask2D) clips
-            // away everything on a turned bar, and this one is turned.
-            if (bar.m_bar.GetComponent<Mask>() == null) bar.m_bar.gameObject.AddComponent<Mask>().showMaskGraphic = true;
-            // One pixel of the texture, measured on the bar itself (its
-            // thickness is the texture's height), the same as on your health
-            // bar.
-            float texel = bar.m_bar.rect.height > 0f ? bar.m_bar.rect.height / r.height : 1f;
-            for (int i = 0; i < BubbleQuarters.Length; i++)
+            // Turned off: hide what shows.
+            internal void TurnOff()
             {
-                GameObject go = new GameObject("HealthBubbleNotch", typeof(RectTransform), typeof(RawImage));
-                RectTransform nr = (RectTransform)go.transform;
-                nr.SetParent(bar.m_bar, false);
-                nr.anchorMin = new Vector2(0f, 0f);
-                nr.anchorMax = new Vector2(0f, 1f);
-                nr.pivot = new Vector2(0.5f, 0.5f);
-                nr.sizeDelta = new Vector2(texel * 2f, 0f); // the two columns where tiles meet
-                RawImage ni = go.GetComponent<RawImage>();
-                ni.texture = tex;
-                ni.uvRect = notchUv;
-                ni.material = img.material;
-                ni.color = img.color;
-                ni.raycastTarget = false;
-                _bubbleNotches.Add(nr);
-            }
-        }
-
-        private void FitBubbleFill(GuiBar bar)
-        {
-            if (bar == null || bar.m_bar == null || _hudBubbleLength <= 0f) return;
-            bar.SetWidth(_hudBubbleLength);
-            bar.m_bar.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, _hudBubbleLength * bar.GetSmoothValue());
-            for (int i = 0; i < _bubbleNotches.Count; i++)
-            {
-                RectTransform nr = _bubbleNotches[i];
-                if (nr == null || nr.parent != bar.m_bar) continue;
-                Vector2 pos = new Vector2(_hudBubbleLength * BubbleQuarters[i % BubbleQuarters.Length], 0f);
-                if (nr.anchoredPosition != pos) nr.anchoredPosition = pos;
-            }
-        }
-
-        private void RefreshHudBubble()
-        {
-            if (_hudBubble == null) return;
-            bool show = BubbleHudOn && _hudBubbleTotal > 0f;
-            if (show)
-            {
-                float value = Mathf.Clamp01((_hudBubbleTotal - _hudBubbleDamage) / _hudBubbleTotal);
-                if (!_hudBubble.gameObject.activeSelf) _hudBubble.gameObject.SetActive(true);
-                // A bar that only just started measures itself; make sure it
-                // uses the full length.
-                FitBubbleFill(_hudBubbleFast);
-                FitBubbleFill(_hudBubbleSlow);
-                if (_hudBubbleFast != null) _hudBubbleFast.SetValue(value);
-                if (_hudBubbleSlow != null) _hudBubbleSlow.SetValue(value);
-            }
-            float target = show ? 1f : 0f;
-            // The forsaken power just moves, no sliding: over when the bar
-            // appears, back once it has faded out.
-            if (show) SetGpShifted(true);
-            if (_hudBubbleAlpha == target) return;
-            if (_hudBubbleFade != null) StopCoroutine(_hudBubbleFade);
-            _hudBubbleFade = StartCoroutine(FadeHudBubble(target));
-        }
-
-        // Runs only while fading in or out.
-        private IEnumerator FadeHudBubble(float target)
-        {
-            while (_hudBubble != null && _hudBubbleAlpha != target)
-            {
-                _hudBubbleAlpha = Mathf.MoveTowards(_hudBubbleAlpha, target, Time.unscaledDeltaTime / HudBubbleFadeTime);
-                ApplyHudBubbleAlpha();
-                yield return null;
-            }
-            if (_hudBubble != null && target <= 0f)
-            {
-                _hudBubble.gameObject.SetActive(false);
-                SetGpShifted(false);
-            }
-            _hudBubbleFade = null;
-        }
-
-        // Your bubble broke: the empty bar flashes like your stagger bar,
-        // stays a second, then goes.
-        private void StartHudBubblePop()
-        {
-            StopHudBubblePop();
-            if (_hudBubble != null && BubbleHudOn) _hudBubblePop = StartCoroutine(HudBubblePop());
-            else { _hudBubbleTotal = 0f; _hudBubbleDamage = 0f; }
-        }
-
-        private void StopHudBubblePop()
-        {
-            if (_hudBubblePop != null) StopCoroutine(_hudBubblePop);
-            _hudBubblePop = null;
-            if (_hudBubbleFrame != null && _hudBubbleFrame.color != _hudBubbleFrameOriginal) _hudBubbleFrame.color = _hudBubbleFrameOriginal;
-        }
-
-        // Runs only for that one second.
-        private IEnumerator HudBubblePop()
-        {
-            float start = Time.time;
-            float duration = GetPlayerStaggerFlashDuration();
-            while (Time.time - start < BubblePopLinger)
-            {
-                float t = duration > 0f ? (Time.time - start) / duration : 1f;
-                if (_hudBubbleFrame != null)
+                if (Bubble != null && Bubble.Root.activeSelf)
                 {
-                    Color c = Color.Lerp(_hudBubbleFrameOriginal, Color.white, VanillaFlash(t));
-                    if (_hudBubbleFrame.color != c) _hudBubbleFrame.color = c;
+                    EndFlash();
+                    Bubble.Root.SetActive(false);
                 }
-                yield return null;
+                BubbleLift = 0f;
+                BubbleSeen = false;
             }
-            if (_hudBubbleFrame != null) _hudBubbleFrame.color = _hudBubbleFrameOriginal;
-            _hudBubblePop = null;
-            _hudBubbleTotal = 0f;
-            _hudBubbleDamage = 0f;
-            RefreshHudBubble();
-        }
 
-        private void ApplyHudBubbleAlpha()
-        {
-            float eased = _hudBubbleAlpha * _hudBubbleAlpha * (3f - 2f * _hudBubbleAlpha);
-            if (_hudBubbleGroup != null) _hudBubbleGroup.alpha = eased;
-        }
+            internal void Remove()
+            {
+                if (Bubble?.Root != null) UnityEngine.Object.Destroy(Bubble.Root);
+                Bubble = null;
+                BubbleLift = 0f;
+                BubbleFlashStart = -1f;
+            }
 
-        private void SetGpShifted(bool shifted)
-        {
-            if (_gpRoot == null) return;
-            Vector2 pos = _gpBase + (shifted ? Vector2.right * _gpShift : Vector2.zero);
-            if (_gpRoot.anchoredPosition != pos) _gpRoot.anchoredPosition = pos;
+            internal void Read(ZDO zdo, bool isEnemy, Vector2 healthPosition, float lift)
+            {
+                // The network data's change counter is one number: the bubble
+                // values are only read again when it moved, when friend or foe
+                // changed, or or once a timed bubble's end time has passed.
+                if (BubbleFlashStart >= 0f) UpdateFlash();
+                uint revision = SharedRevision(zdo);
+                if (BubbleSeen && revision == BubbleRevision && isEnemy == BubbleFoe &&
+                    !(BubbleTimed && WorldMillis() > BubbleUntil)) return;
+                BubbleRevision = revision;
+                float max = GetShared(zdo, BubbleMaxKey);
+                long until = max > 0f ? GetShared(zdo, BubbleUntilKey, 0L) : 0L;
+                if (until > 0L && WorldMillis() > until) max = 0f; // ran out of time
+                BubbleTimed = until > 0L && max > 0f;
+                BubbleUntil = until;
+                float damage = max > 0f ? GetShared(zdo, BubbleDamageKey) : 0f;
+                if (BubbleSeen && max == BubbleMax && damage == BubbleDamage &&
+                    isEnemy == BubbleFoe) return;
+                // Popped: it had something left and now has nothing.
+                bool popped = BubbleSeen && max > 0f && damage > max &&
+                    BubbleMax > 0f && BubbleDamage <= BubbleMax;
+                BubbleSeen = true;
+                BubbleFoe = isEnemy;
+                BubbleMax = max;
+                BubbleDamage = damage;
+
+                if (max <= 0f)
+                {
+                    EndFlash();
+                    if (Bubble != null && Bubble.Root.activeSelf) Bubble.Root.SetActive(false);
+                    BubbleLift = 0f;
+                    return;
+                }
+                float value = Mathf.Clamp01((max - damage) / max);
+                if (Bubble == null) return;
+
+                BubbleUi b = Bubble;
+                SetBarColor(b.Fast, isEnemy ? BubbleColorFoe : BubbleColor);
+                Vector2 pos = healthPosition + Vector2.up * lift;
+                if (b.Rect.anchoredPosition != pos) b.Rect.anchoredPosition = pos;
+                if (!b.Root.activeSelf) b.Root.SetActive(true);
+                b.Fast.SetValue(value);
+                if (b.Slow != null) b.Slow.SetValue(value);
+                BubbleLift = lift;
+                if (popped)
+                {
+                    BubbleFlashStart = Time.time;
+                    UpdateFlash();
+                }
+            }
+
+            private void UpdateFlash()
+            {
+                BubbleUi b = Bubble;
+                float duration = GetPlayerStaggerFlashDuration();
+                float t = duration > 0f ? (Time.time - BubbleFlashStart) / duration : 1f;
+                float alpha = VanillaFlash(t);
+                if (b != null) BlendFrame(b.Frame, b.FrameOriginal, alpha, ref BubbleFlashShown);
+                if (alpha <= 0f) BubbleFlashStart = -1f;
+            }
+
+            private void EndFlash()
+            {
+                if (BubbleFlashStart < 0f) return;
+                BubbleFlashStart = -1f;
+                if (Bubble != null) BlendFrame(Bubble.Frame, Bubble.FrameOriginal, 0f, ref BubbleFlashShown);
+            }
+
+            private static BubbleUi Build(RectTransform healthRect, Vector3 healthScale)
+            {
+                if (healthRect == null) return null;
+                GameObject root = UnityEngine.Object.Instantiate(healthRect.gameObject, healthRect.parent, false);
+                root.name = "WireBubble";
+                foreach (TMP_Text t in root.GetComponentsInChildren<TMP_Text>(true)) UnityEngine.Object.DestroyImmediate(t.gameObject);
+
+                var b = new BubbleUi { Root = root, Rect = (RectTransform)root.transform };
+                b.Rect.localScale = healthScale;
+                Transform fast = root.transform.Find("health_fast");
+                Transform slow = root.transform.Find("health_slow");
+                Transform friendly = root.transform.Find("health_fast_friendly");
+                if (friendly != null) friendly.gameObject.SetActive(false);
+                b.Fast = fast != null ? fast.GetComponent<GuiBar>() : null;
+                b.Slow = slow != null ? slow.GetComponent<GuiBar>() : null;
+                if (b.Fast == null) { UnityEngine.Object.Destroy(root); return null; }
+                if (!b.Fast.gameObject.activeSelf) b.Fast.gameObject.SetActive(true);
+                b.Fast.SetColor(BubbleColor);
+                if (b.Slow != null) b.Slow.SetColor(BubbleTrail);
+                b.Frame = Child(b.Rect, "darken");
+                EnemyHudReworkPlugin.Capture(b.Frame, out b.FrameOriginal);
+                root.SetActive(false);
+                return b;
+            }
         }
     }
 
@@ -616,14 +382,14 @@ namespace EnemyHudRework
             [HarmonyPriority(Priority.First)]
             private static void Postfix(Hud __instance)
             {
-                if (P != null) P.BuildHudBubble(__instance);
+                if (P != null) P.HudBar.Build(__instance);
             }
         }
 
         [HarmonyPatch(typeof(Hud), "SetHealthBarSize")]
         private static class HealthSize
         {
-            private static void Postfix(Hud __instance) { if (P != null && __instance.m_healthBarRoot != null) P.OnHealthBarSize(__instance.m_healthBarRoot.rect.width); }
+            private static void Postfix(Hud __instance) { if (P != null && __instance.m_healthBarRoot != null) P.HudBar.SetLength(__instance.m_healthBarRoot.rect.width); }
         }
 
         [HarmonyPatch(typeof(ZDO), nameof(ZDO.SetOwnerInternal))]

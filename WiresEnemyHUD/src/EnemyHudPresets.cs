@@ -38,13 +38,13 @@ namespace EnemyHudRework
                     default:
                         _nameColorMode.Value = NameColorMode.Pastel;
                         _uppercaseNames.Value = false;
-                        _enemyHealthDisplayMode.Value = "Current HP";
+                        _enemyHealthDisplayMode.Value = HpMode.Current;
                         _doubleEnemyHealthBar.Value = true;
-                        _bossHealthDisplayMode.Value = "Current HP/Max HP";
+                        _bossHealthDisplayMode.Value = HpMode.CurrentAndMax;
                         _bossHealthTextPosition.Value = BossHealthTextPosition.Tracked;
                         _bossDpsMode.Value = "On + DPS";
                         _bossNameColorMode.Value = BossNameColorMode.White;
-                        _playerHealthDisplayMode.Value = "Current HP/Max HP";
+                        _playerHealthDisplayMode.Value = HpMode.CurrentAndMax;
                         _doublePlayerHealthBar.Value = true;
                         _staggerBarEnabled.Value = true;
                         _transparentBackground.Value = true;
@@ -97,13 +97,13 @@ namespace EnemyHudRework
         {
             _nameColorMode.Value = NameColorMode.Icons;
             _uppercaseNames.Value = false;
-            _enemyHealthDisplayMode.Value = "None";
+            _enemyHealthDisplayMode.Value = HpMode.None;
             _doubleEnemyHealthBar.Value = false;
-            _bossHealthDisplayMode.Value = "None";
+            _bossHealthDisplayMode.Value = HpMode.None;
             _bossHealthTextPosition.Value = BossHealthTextPosition.Centered;
             _bossDpsMode.Value = "Off";
             _bossNameColorMode.Value = BossNameColorMode.Vanilla;
-            _playerHealthDisplayMode.Value = "None";
+            _playerHealthDisplayMode.Value = HpMode.None;
             _doublePlayerHealthBar.Value = false;
             _transparentBackground.Value = false;
             _staggerVerticalOffset.Value = 8f;

@@ -1,3 +1,7 @@
+## 1.0.2
+- The code is cleaned up: data that was kept twice is kept once, code that was there several times is there once, checks that did nothing are gone and each feature is a part of its own. Nothing looks or works differently, and your settings stay as they are.
+- README and store description updated: when the hit prediction is yellow, your own bubble bar, weakness changes and the name colors.
+
 ## 1.0.1
 - Smaller download: the DLL is 166 KB instead of 283 KB. The icons lost hidden metadata, they look exactly the same.
 - README and store description rewritten, with new, cleaner pictures.

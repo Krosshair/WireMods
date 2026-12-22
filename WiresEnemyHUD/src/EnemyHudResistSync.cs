@@ -57,7 +57,7 @@ namespace EnemyHudRework
                 if (GetSharedInt(zdo, RanksKey) == packed) continue;
                 SetSharedInt(zdo, RanksKey, packed);
                 EnemyUiState state;
-                if (_states.TryGetValue(c, out state) && state != null && state.Weakness != null)
+                if (_states.TryGetValue(c, out state) && state.Weakness != null)
                 {
                     state.Weakness.KindsReady = false;
                     state.Weakness.Dirty = true;
@@ -69,7 +69,7 @@ namespace EnemyHudRework
         // changed. One read, only when the creature's network data changed.
         private void UpdateSharedRanks(EnemyUiState state)
         {
-            WeaknessUi ui = state.Weakness;
+            DamageIcons ui = state.Weakness;
             if (ui == null || state.Character == null) return;
             if (state.BubbleView == null) state.BubbleView = CharacterView(state.Character);
             ZDO zdo = state.BubbleView != null && state.BubbleView.IsValid() ? state.BubbleView.GetZDO() : null;
@@ -86,7 +86,7 @@ namespace EnemyHudRework
 
         // The creature's strengths: shared by whoever runs it when known,
         // else read here (base resistances and armor).
-        private static void ReadKinds(WeaknessUi ui, Character character)
+        private static void ReadKinds(DamageIcons ui, Character character)
         {
             ZNetView view = CharacterView(character);
             ZDO zdo = view != null && view.IsValid() ? view.GetZDO() : null;

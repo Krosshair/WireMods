@@ -62,11 +62,11 @@ namespace EnemyHudRework
         private static void KeepShownByGame(EnemyUiState state, float seconds)
         {
             EnemyHud hud = EnemyHud.instance;
-            if (hud == null || state == null || state.HudRecord == null ||
-                HoverTimer == null || HoverTimerField == null)
+            if (hud == null || state.HudRecord == null ||
+                HoverTimer.Read == null || HoverTimerField == null)
                 return;
             float wanted = hud.m_hoverShowDuration - seconds;
-            if (HoverTimer(state.HudRecord) > wanted)
+            if (HoverTimer.Read(state.HudRecord) > wanted)
                 HoverTimerField.SetValue(state.HudRecord, wanted);
         }
 
@@ -75,7 +75,7 @@ namespace EnemyHudRework
         {
             EnemyUiState state;
             if (c == null || sample == null || !_states.TryGetValue(c, out state) ||
-                state == null || state.Gui == null || state.Kind != HudKind.Enemy)
+                state.Gui == null || state.Kind != HudKind.Enemy)
                 return; // no nameplate yet: done when the reveal creates it
 
             KeepShownByGame(state, DamageShowSeconds);
@@ -92,7 +92,7 @@ namespace EnemyHudRework
                 state.Gui.SetActive(true); // the game snaps the bars here
             }
 
-            Transform slowTransform = state.HealthRect != null ? state.HealthRect.Find("health_slow") : null;
+            Transform slowTransform = state.Bar.HealthRect != null ? state.Bar.HealthRect.Find("health_slow") : null;
             GuiBar slow = slowTransform != null ? slowTransform.GetComponent<GuiBar>() : null;
             if (slow == null || !slow.m_smoothDrain || slow.m_bar == null)
                 return;
@@ -119,7 +119,7 @@ namespace EnemyHudRework
         {
             EnemyUiState state;
             if (c != null && _states.TryGetValue(c, out state) &&
-                state != null && state.Kind == HudKind.Enemy)
+                state.Kind == HudKind.Enemy)
                 KeepShownByGame(state, DamageShowSeconds);
         }
     }

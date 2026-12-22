@@ -35,33 +35,6 @@ namespace EnemyHudRework
         private static readonly Color StaggerLoud = new Color(0.3759732f, 0.659875f, 0.8970588f, 1f);
 
         private int _predictionVersion = 1;
-        // 0 not attacking, 1 primary, 2 secondary.
-        private int _attackKind;
-        private bool _baseValid;
-        private HitData.DamageTypes _baseDamage;
-        private float _baseStaggerMultiplier = 1f;
-        private float _baseBackstab = 1f;
-        private readonly HitData _scratchHit = new HitData();
-
-        private sealed class HitPredictionUi
-        {
-            public Image HealthOverlay;
-            public RectTransform HealthBar;
-            public Image StaggerGhost;
-            public Image BubbleOverlay;
-            public RectTransform BubbleBar;
-            public bool BubbleShown;
-            public float BubbleMax, BubbleTaken;
-            public RectTransform StaggerBar;
-            public int Version = -1;
-            public float Stagger = -2f, Health = -1f, MaxHealth = -1f;
-            public bool Alerted, Bubbled;
-            public uint Revision;
-            public ZNetView View;
-            public bool Staggering, Enemy, HealthShown, StaggerShown;
-            public float Fade;
-        }
-
         private ConfigEntry<bool> _predictionHighContrast;
         private ConfigEntry<string> _predictionRoll;
         private const string RollTypical = "Typical hit";
@@ -88,132 +61,35 @@ namespace EnemyHudRework
             _predictionHighContrast.SettingChanged += (s, e) => InvalidatePredictions();
         }
 
+        private readonly AttackEstimate _estimate = new AttackEstimate();
+
         internal void InvalidatePredictions()
         {
-            _baseValid = false;
+            _estimate.Forget();
             _predictionVersion++;
         }
 
-        // The last hit of a combo deals the attack's chain bonus (usually
-        // double). Known when the attack starts, from the attack itself.
-        private float _chainBonus = 1f;
-        private static readonly HarmonyLib.AccessTools.FieldRef<Humanoid, Attack> CurrentAttack =
-            HarmonyLib.AccessTools.FieldRefAccess<Humanoid, Attack>("m_currentAttack");
-        private static readonly HarmonyLib.AccessTools.FieldRef<Attack, int> ChainLevel =
-            HarmonyLib.AccessTools.FieldRefAccess<Attack, int>("m_currentAttackCainLevel");
-
         internal void OnLocalAttackStarted(Humanoid who, bool secondary)
         {
-            _attackKind = secondary ? 2 : 1;
-            _chainBonus = 1f;
-            Attack a = who != null ? CurrentAttack(who) : null;
-            if (a != null && a.m_attackChainLevels > 1 && ChainLevel(a) == a.m_attackChainLevels - 1 && a.m_lastChainDamageMultiplier > 1f)
-                _chainBonus = a.m_lastChainDamageMultiplier;
+            _estimate.AttackStarted(who, secondary);
             InvalidatePredictions();
         }
 
         internal void OnLocalAttackStopped()
         {
-            if (_attackKind == 0) return;
-            _attackKind = 0;
-            _chainBonus = 1f;
-            InvalidatePredictions();
+            if (_estimate.AttackStopped()) InvalidatePredictions();
         }
 
-
-        // Your side of the hit, recomputed only after an event.
         private bool EnsureBaseHit(Player local)
         {
-            if (_baseValid) return _baseDamage.GetTotalDamage() > 0f;
-            _baseValid = true;
-            _baseDamage = new HitData.DamageTypes();
-            _baseStaggerMultiplier = 1f;
-            _baseBackstab = 1f;
-            if (local == null || local.IsDead()) return false;
-
-            ItemDrop.ItemData weapon = local.GetCurrentWeapon();
-            if (weapon == null || weapon.m_shared == null) return false;
-            // Bare hands: no prediction.
-            if (BareHands(local, weapon)) return false;
-            // The attack you are doing right now, otherwise the default one.
-            bool secondary = _attackKind != 0
-                ? _attackKind == 2
-                : _predictionAttack.Value == PredictSecondary;
-            Attack attack = secondary && weapon.HaveSecondaryAttack()
-                ? weapon.m_shared.m_secondaryAttack
-                : weapon.m_shared.m_attack;
-            if (attack == null) return false;
-
-            HitData hit = _scratchHit;
-            hit.m_damage = weapon.GetDamage();
-            if (!string.IsNullOrEmpty(weapon.m_shared.m_ammoType))
-            {
-                ItemDrop.ItemData ammo = local.GetAmmoItem();
-                Inventory inv = local.GetInventory();
-                if (ammo == null || inv == null || !inv.ContainsItem(ammo) || ammo.m_shared.m_ammoType != weapon.m_shared.m_ammoType)
-                    ammo = inv != null ? inv.GetAmmoItem(weapon.m_shared.m_ammoType) : null;
-                // Needs ammo and has none: it can't attack at all.
-                if (ammo == null) return false;
-                hit.m_damage.Add(ammo.GetDamage());
-            }
-
-            // The skill roll: the game picks a factor evenly anywhere between
-            // two bounds, so every value is equally likely and the middle is
-            // the typical hit. Optionally the lowest, which never promises
-            // more than the hit can deliver.
-            float skill = local.GetSkillFactor(weapon.m_shared.m_skillType);
-            float center = Mathf.Lerp(0.4f, 1f, skill);
-            float low = Mathf.Clamp01(center - 0.15f), high = Mathf.Clamp01(center + 0.15f);
-            float roll = _predictionRoll.Value == RollMinimum ? low : (low + high) * 0.5f;
-            // Bows: a full draw.
-            hit.m_damage.Modify(attack.m_damageMultiplier);
-            hit.m_damage.Modify(roll);
-            hit.m_damage.Modify(1f + Mathf.Max(0, local.GetLevel() - 1) * 0.5f);
-            if (attack.m_damageMultiplierPerMissingHP > 0f)
-                hit.m_damage.Modify(1f + (local.GetMaxHealth() - local.GetHealth()) * attack.m_damageMultiplierPerMissingHP);
-            if (attack.m_damageMultiplierByTotalHealthMissing > 0f)
-                hit.m_damage.Modify(1f + (1f - local.GetHealthPercentage()) * attack.m_damageMultiplierByTotalHealthMissing);
-            if (_attackKind != 0 && _chainBonus > 1f) hit.m_damage.Modify(_chainBonus);
-            hit.m_staggerMultiplier = attack.m_staggerMultiplier;
-            hit.m_skill = weapon.m_shared.m_skillType;
-            HitData h = hit;
-            local.GetSEMan().ModifyAttack(weapon.m_shared.m_skillType, ref h);
-            _baseDamage = h.m_damage;
-            _baseStaggerMultiplier = h.m_staggerMultiplier;
-            _baseBackstab = weapon.m_shared.m_backstabBonus;
-            return _baseDamage.GetTotalDamage() > 0f;
+            return _estimate.Ensure(local, _predictionAttack.Value == PredictSecondary,
+                _predictionRoll.Value == RollMinimum);
         }
 
-        // Sneak attack: an unalerted creature takes the weapon's backstab bonus.
-        private bool WouldBackstab(Character target)
+        // The stagger bar shows while its prediction is visible.
+        private static void ApplyPredictionFade(EnemyUiState state, HitPredictionUi ui)
         {
-            if (_baseBackstab <= 1f) return false;
-            BaseAI ai = target.GetBaseAI();
-            return ai != null && !ai.IsAlerted();
-        }
-
-        // The target's side, for one creature, in the game's order: sneak
-        // attack bonus, double damage while staggered (the game's critical
-        // hit), then resistances and weaknesses, armor and difficulty.
-        private bool PredictHit(Character target, bool staggering, out float damage, out float stagger)
-        {
-            damage = 0f; stagger = 0f;
-            HitData hit = _scratchHit;
-            hit.m_damage = _baseDamage;
-            hit.m_staggerMultiplier = _baseStaggerMultiplier;
-            if (WouldBackstab(target)) hit.ApplyModifier(_baseBackstab);
-            if (staggering && !target.IsPlayer()) hit.ApplyModifier(2f);
-            hit.ApplyResistance(target.GetDamageModifiers(), out _);
-            if (Game.m_worldLevel > 0 && Game.instance != null)
-                hit.ApplyArmor(Game.m_worldLevel * Game.instance.m_worldLevelEnemyBaseAC);
-            if (Game.instance != null)
-                hit.ApplyModifier(Game.instance.GetDifficultyDamageScaleEnemy(target.transform.position));
-            hit.ApplyModifier(Game.m_playerDamageRate);
-            damage = hit.m_damage.GetTotalDamage();
-            float threshold = target.GetMaxHealth() * target.m_staggerDamageFactor;
-            if (target.m_staggerDamageFactor > 0f && threshold > 0f)
-                stagger = hit.m_damage.GetTotalStaggerDamage() * hit.m_staggerMultiplier / threshold;
-            return damage > 0f;
+            state.PredictShowStagger = ui.ApplyFade();
         }
 
         // Called from the per-frame HUD update, but it only compares a few
@@ -223,7 +99,7 @@ namespace EnemyHudRework
 
         private void UpdateHitPrediction(EnemyUiState state, bool isEnemy, Player local, Character looked)
         {
-            if (state == null || state.Character == null || state.Kind == HudKind.Player || state.HealthRect == null) return;
+            if (state.Character == null || state.Kind == HudKind.Player || state.Bar.HealthRect == null) return;
             HitPredictionUi ui = state.Prediction;
             Character c = state.Character;
             // Only hostile creatures: friendly and tamed ones (green bar) and
@@ -253,9 +129,9 @@ namespace EnemyHudRework
             // change counter is a single number: only when it moved are they
             // read again, and only when one of them really changed is the
             // hit worked out again.
-            bool barRan = state.StaggerRoot != null && _staggerBarEnabled.Value;
-            float stagger = barRan ? state.LastStaggerPercentage : -1f;
-            bool staggering = barRan && state.WasStaggering;
+            bool barRan = state.Stagger.StaggerRoot != null && _staggerBarEnabled.Value;
+            float stagger = barRan ? state.Stagger.LastStaggerPercentage : -1f;
+            bool staggering = barRan && state.Stagger.WasStaggering;
             if (ui.View == null) ui.View = c.GetComponent<ZNetView>();
             ZDO pzdo = ui.View != null && ui.View.IsValid() ? ui.View.GetZDO() : null;
             uint revision = pzdo != null ? SharedRevision(pzdo) : 0u;
@@ -286,128 +162,47 @@ namespace EnemyHudRework
 
             float damage = 0f, staggerAdd = 0f;
             bool have = _hitPredictions.Value && isEnemy && !bubbled && max > 0f && health > 0f &&
-                EnsureBaseHit(local) && PredictHit(c, staggering, out damage, out staggerAdd);
+                EnsureBaseHit(local) && _estimate.Predict(c, staggering, out damage, out staggerAdd);
 
             // Health: from where it would end up to where it is now.
             float now = Mathf.Clamp01(health / Mathf.Max(0.0001f, max));
             float after = Mathf.Clamp01((health - damage) / Mathf.Max(0.0001f, max));
-            Transform fast = state.HealthRect.Find("health_fast");
+            Transform fast = state.Bar.HealthRect.Find("health_fast");
             ui.HealthShown = have && fast != null && now > after;
             if (ui.HealthShown)
             {
-                Color color = PredictionColor(state, fast.GetComponent<GuiBar>(), new Color(1f, 0.333f, 0.333f, 1f), out Image look);
-                PlacePrediction(ref ui.HealthOverlay, ref ui.HealthBar, fast, after, now, true, color, look);
+                Color color = HitPredictionUi.ColorFor(state.Bar.HealthRect, fast.GetComponent<GuiBar>(), new Color(1f, 0.333f, 0.333f, 1f),
+                    _predictionHighContrast.Value, out Image look);
+                HitPredictionUi.Place(ref ui.HealthOverlay, ref ui.HealthBar, fast, after, now, true, color, look);
             }
 
             // Stagger: from the current fill to where it would go.
-            ui.StaggerShown = have && stagger >= 0f && !staggering && staggerAdd > 0f && state.StaggerFast != null;
+            ui.StaggerShown = have && stagger >= 0f && !staggering && staggerAdd > 0f && state.Stagger.StaggerFast != null;
             if (ui.StaggerShown)
-                PlacePrediction(ref ui.StaggerGhost, ref ui.StaggerBar, state.StaggerFast.transform,
+                HitPredictionUi.Place(ref ui.StaggerGhost, ref ui.StaggerBar, state.Stagger.StaggerFast.transform,
                     stagger, Mathf.Clamp01(stagger + staggerAdd), false,
                     _predictionHighContrast.Value ? StaggerLoud : StaggerQuiet, null);
             // Bubble: the game lets a bubble take the whole hit as it comes,
             // before the creature's own resistances, armor or bonuses.
             ui.BubbleShown = false;
-            BubbleUi bub = state.Bubble;
+            BubbleUi bub = state.Shield.Bubble;
             if (_hitPredictions.Value && isEnemy && bubbled && bubbleMax > 0f && bub != null && bub.Root.activeSelf &&
                 bub.Fast != null && EnsureBaseHit(local))
             {
-                float hit = _baseDamage.GetTotalDamage();
+                float hit = _estimate.Damage;
                 float bNow = Mathf.Clamp01((bubbleMax - bubbleTaken) / bubbleMax);
                 float bAfter = Mathf.Clamp01(bNow - hit / bubbleMax);
                 if (bNow > bAfter)
                 {
-                    Color color = PredictionColor(state, bub.Fast, BubbleColorFoe, out Image look);
-                    PlacePrediction(ref ui.BubbleOverlay, ref ui.BubbleBar, bub.Fast.transform, bAfter, bNow, true, color, look);
+                    Color color = HitPredictionUi.ColorFor(state.Bar.HealthRect, bub.Fast, BubbleColorFoe,
+                        _predictionHighContrast.Value, out Image look);
+                    HitPredictionUi.Place(ref ui.BubbleOverlay, ref ui.BubbleBar, bub.Fast.transform, bAfter, bNow, true, color, look);
                     ui.BubbleShown = true;
                 }
             }
             ApplyPredictionFade(state, ui);
         }
 
-        // High contrast: the damage trail (the health bar's slow fill), picture
-        // included. Otherwise the bar's fill at half brightness.
-        private Color PredictionColor(EnemyUiState state, GuiBar bar, Color fallback, out Image look)
-        {
-            look = null;
-            if (_predictionHighContrast.Value)
-            {
-                GuiBar slow = state.HealthRect.Find("health_slow")?.GetComponent<GuiBar>();
-                look = slow != null && slow.m_bar != null ? slow.m_bar.GetComponent<Image>() : null;
-                return look != null ? look.color : new Color(1f, 0.8482759f, 0f, 1f);
-            }
-            Image fill = bar != null && bar.m_bar != null ? bar.m_bar.GetComponent<Image>() : null;
-            Color b = fill != null ? fill.color : fallback;
-            return new Color(b.r * 0.5f, b.g * 0.5f, b.b * 0.5f, 1f);
-        }
-
-        private static void ApplyPredictionFade(EnemyUiState state, HitPredictionUi ui)
-        {
-            SetPredictionAlpha(ui.HealthOverlay, ui.HealthShown ? ui.Fade : 0f);
-            SetPredictionAlpha(ui.StaggerGhost, ui.StaggerShown ? ui.Fade : 0f);
-            SetPredictionAlpha(ui.BubbleOverlay, ui.BubbleShown ? ui.Fade : 0f);
-            // The stagger bar shows while its prediction is visible.
-            state.PredictShowStagger = ui.StaggerShown && ui.Fade > 0f;
-        }
-
-        private static void SetPredictionAlpha(Image img, float alpha)
-        {
-            if (img == null) return;
-            if (alpha <= 0f) { Hide(img); return; }
-            Color c = img.color;
-            if (c.a != alpha) { c.a = alpha; img.color = c; }
-            if (!img.gameObject.activeSelf) img.gameObject.SetActive(true);
-        }
-
-        private static void Hide(Image img)
-        {
-            if (img != null && img.gameObject.activeSelf) img.gameObject.SetActive(false);
-        }
-
-        // A prediction segment between two fractions of the bar.
-        // onTop: drawn over the fill (health); otherwise behind it (stagger).
-        private static void PlacePrediction(ref Image img, ref RectTransform bar, Transform track,
-            float from, float to, bool onTop, Color color, Image look)
-        {
-            if (bar == null)
-            {
-                GuiBar gb = track.GetComponent<GuiBar>();
-                bar = gb != null ? gb.m_bar : null;
-                if (bar == null && track.childCount > 0) bar = track.GetChild(0) as RectTransform;
-                if (bar == null) return;
-            }
-            Image barImage = look != null ? look : bar.GetComponent<Image>();
-            if (img == null)
-            {
-                GameObject go = new GameObject(onTop ? "WireHitPrediction" : "WireStaggerPrediction",
-                    typeof(RectTransform), typeof(Image));
-                RectTransform r = (RectTransform)go.transform;
-                r.SetParent(track, false);
-                if (onTop) r.SetAsLastSibling(); else r.SetSiblingIndex(bar.GetSiblingIndex());
-                r.pivot = new Vector2(0f, 0.5f);
-                img = go.GetComponent<Image>();
-                img.raycastTarget = false;
-            }
-            // Same sprite, slicing and material as the bar it copies.
-            if (barImage != null)
-            {
-                if (img.sprite != barImage.sprite) img.sprite = barImage.sprite;
-                if (img.type != barImage.type) img.type = barImage.type;
-                if (img.material != barImage.material) img.material = barImage.material;
-                img.pixelsPerUnitMultiplier = barImage.pixelsPerUnitMultiplier;
-            }
-            RectTransform rt = img.rectTransform;
-            Vector2 aMin = new Vector2(from, 0.5f), aMax = new Vector2(to, 0.5f);
-            if (rt.anchorMin != aMin) rt.anchorMin = aMin;
-            if (rt.anchorMax != aMax) rt.anchorMax = aMax;
-            Vector2 size = new Vector2(0f, bar.sizeDelta.y);
-            if (rt.sizeDelta != size) rt.sizeDelta = size;
-            if (rt.anchoredPosition != Vector2.zero) rt.anchoredPosition = Vector2.zero;
-            // Over the health fill, behind the stagger fill. The fade sets
-            // the opacity afterwards.
-            Color c = new Color(color.r, color.g, color.b, img.color.a);
-            if (img.color != c) img.color = c;
-        }
     }
 
     // Events of the local player that change what one hit would do.

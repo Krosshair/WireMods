@@ -25,7 +25,7 @@ namespace EnemyHudRework
                 SetupHud(enemyHud, localPlayer, false);
 
                 EnemyUiState ownState;
-                if (_states.TryGetValue(localPlayer, out ownState) && ownState != null && ownState.Gui != null)
+                if (_states.TryGetValue(localPlayer, out ownState) && ownState.Gui != null)
                 {
                     // EnemyHud.UpdateHuds positions player HUDs using the game's
                     // normal multiplayer head-point logic. We only keep it visible.
@@ -40,7 +40,7 @@ namespace EnemyHudRework
             {
                 EnemyUiState ownState;
                 if (_states.TryGetValue(localPlayer, out ownState) &&
-                    ownState != null && ownState.Kind == HudKind.Player)
+                    ownState.Kind == HudKind.Player)
                 {
                     enemyHud.RemoveCharacterHud(localPlayer);
                     DestroyState(ownState);
@@ -104,10 +104,10 @@ namespace EnemyHudRework
 
             string playerName = localPlayer.GetPlayerName();
             bool renamed = !ReferenceEquals(playerName, _debugBossNameSource);
-            if (_debugBossState.NameText != null && renamed)
+            if (_debugBossState.Name.NameText != null && renamed)
             {
                 _debugBossNameSource = playerName;
-                _debugBossState.NameText.text = DebugBossName(playerName);
+                _debugBossState.Name.NameText.text = DebugBossName(playerName);
             }
 
             ApplyBossNameColor(_debugBossState);
@@ -154,9 +154,9 @@ namespace EnemyHudRework
                 Kind = HudKind.Boss,
                 IsDebug = true
             };
-            CaptureName(state);
-            if (state.NameText != null) state.NameText.text = DebugBossName(localPlayer.GetPlayerName());
-            CaptureHealth(state);
+            state.Name.Capture(state.Gui.transform);
+            if (state.Name.NameText != null) state.Name.NameText.text = DebugBossName(localPlayer.GetPlayerName());
+            state.Bar.Capture(state.Gui.transform);
 
             CreateHealthValue(state);
             CaptureNativePalette(state);
@@ -174,9 +174,8 @@ namespace EnemyHudRework
             {
                 DestroyWeaknessIcons(_debugBossState);
                 DestroyBossDps(_debugBossState);
-                ForgetNativePalette(_debugBossState);
-                if (_debugBossState.HealthValueObject != null)
-                    Destroy(_debugBossState.HealthValueObject);
+                if (_debugBossState.Hp.HealthValueObject != null)
+                    Destroy(_debugBossState.Hp.HealthValueObject);
                 _debugBossState = null;
             }
 

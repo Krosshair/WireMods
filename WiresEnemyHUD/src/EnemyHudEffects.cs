@@ -23,16 +23,7 @@ namespace EnemyHudRework
             "wire.enemyhud.se0".GetStableHashCode(), "wire.enemyhud.se1".GetStableHashCode(),
             "wire.enemyhud.se2".GetStableHashCode(), "wire.enemyhud.se3".GetStableHashCode()
         };
-        private static readonly Dictionary<int, Sprite> EffectIcons = new Dictionary<int, Sprite>();
         private readonly int[] _otherWork = new int[MaxOtherEffects];
-
-        internal sealed class EffectUi
-        {
-            public RectTransform Root;
-            public readonly Image[] Icons = new Image[MaxOtherEffects];
-            public readonly int[] Hashes = new int[MaxOtherEffects];
-            public uint Revision = uint.MaxValue; public int Layout = -1;
-        }
 
         private static bool AffectsTarget(StatusEffect se)
         {
@@ -104,8 +95,7 @@ namespace EnemyHudRework
             EffectUi ui = state.Effects;
             if (!_otherEffects.Value || (state.Kind == HudKind.Player && !_playerEffects.Value))
             {
-                if (ui != null && ui.Root != null && ui.Root.gameObject.activeSelf) ui.Root.gameObject.SetActive(false);
-                if (ui != null) { ui.Revision = uint.MaxValue; ui.Layout = -1; }
+                if (ui != null) ui.TurnOff();
                 return;
             }
             // Only when the shared data or the layout changed, also while
@@ -113,74 +103,9 @@ namespace EnemyHudRework
             if (ui == null) ui = state.Effects = new EffectUi();
             if (ui.Revision == revision && ui.Layout == _layoutVersion) return;
             ui.Revision = revision;
-            // The creature's network data changes all the time in a fight
-            // (health, every damage tick of an effect): lay the icons out
-            // again only when the effects themselves or the layout changed.
-            bool same = ui.Layout == _layoutVersion;
-            bool any = false;
-            for (int i = 0; i < MaxOtherEffects; i++)
-            {
-                int h = GetSharedInt(zdo, OtherKeys[i]);
-                if (h != 0) any = true;
-                if (ui.Hashes[i] != h) { ui.Hashes[i] = h; same = false; }
-            }
-            if (same && (ui.Root != null || !any)) return;
-            ui.Layout = _layoutVersion;
-            if (ui.Root == null)
-            {
-                if (!any) return; // nothing to show, nothing built
-                GameObject go = new GameObject("WireOtherEffects", typeof(RectTransform));
-                ui.Root = (RectTransform)go.transform;
-                ui.Root.SetParent(state.Gui.transform, false);
-                ui.Root.anchorMin = ui.Root.anchorMax = ui.Root.pivot = new Vector2(0.5f, 0.5f);
-                ui.Root.sizeDelta = Vector2.zero;
-            }
-            if (ui.Root.gameObject.activeSelf != any) ui.Root.gameObject.SetActive(any);
-            if (!any) return;
-
-            // Right of the bar, from its right end outward, the same size
-            // and spacing as the effects on the left.
-            RectTransform hr = state.HealthRect;
-            ui.Root.position = hr.TransformPoint(new Vector3(hr.rect.xMax, hr.rect.center.y, 0f));
-            RectTransform star = StarRect(state);
-            float size = star != null ? star.rect.height : 15f;
-            if (state.Kind == HudKind.Boss) size = Mathf.Max(size, hr.rect.height * 1.6f);
-            float step = size + 2f;
-            int n = 0;
-            for (int i = 0; i < MaxOtherEffects; i++)
-            {
-                int h = GetSharedInt(zdo, OtherKeys[i]);
-                Sprite icon = h != 0 ? EffectIcon(h) : null;
-                Image img = ui.Icons[i];
-                if (icon != null && img == null)
-                {
-                    GameObject g = new GameObject("Effect", typeof(RectTransform), typeof(Image));
-                    g.transform.SetParent(ui.Root, false);
-                    img = ui.Icons[i] = g.GetComponent<Image>();
-                    img.raycastTarget = false;
-                    img.preserveAspect = true;
-                    RectTransform r = img.rectTransform;
-                    r.anchorMin = r.anchorMax = r.pivot = new Vector2(0.5f, 0.5f);
-                }
-                if (img == null) continue;
-                bool on = icon != null;
-                if (img.gameObject.activeSelf != on) img.gameObject.SetActive(on);
-                if (!on) continue;
-                img.sprite = icon;
-                img.rectTransform.sizeDelta = new Vector2(size, size);
-                img.rectTransform.anchoredPosition = new Vector2(3f + size * 0.5f + n * step, 0f);
-                n++;
-            }
+            if (ui.Read(zdo, _layoutVersion, state.Gui.transform))
+                ui.Draw(zdo, state.Bar.HealthRect, state.Stars.StarShape(), state.Kind == HudKind.Boss);
         }
 
-        private static Sprite EffectIcon(int hash)
-        {
-            Sprite s;
-            if (EffectIcons.TryGetValue(hash, out s)) return s;
-            StatusEffect def = ObjectDB.instance != null ? ObjectDB.instance.GetStatusEffect(hash) : null;
-            s = def != null ? def.m_icon : null;
-            if (def != null) EffectIcons[hash] = s; // unknown ones are tried again later
-            return s;
-        }
     }
 }

@@ -27,8 +27,15 @@ namespace EnemyHudRework
             O5 = "05 - Boss Bar", O6 = "06 - Player Nameplates", O7 = "07 - Appearance", O8 = "08 - Damage Icons",
             O9 = "09 - Multiplayer", O10 = "10 - Debug", O11 = "11 - Hit Predictions", O12 = "12 - Bubble Bar";
 
-        private static readonly string[] HealthTextModes =
-            { "Current HP", "Current HP/Max HP", "Percentage", "None" };
+        // Saved in the config file as these words.
+        private static class HpMode
+        {
+            internal const string Current = "Current HP";
+            internal const string CurrentAndMax = "Current HP/Max HP";
+            internal const string Percentage = "Percentage";
+            internal const string None = "None";
+            internal static readonly string[] All = { Current, CurrentAndMax, Percentage, None };
+        }
 
         private int _order;
         // Halfway between vanilla and the bottom of the bar's dark frame.
@@ -139,13 +146,13 @@ namespace EnemyHudRework
             _transparentBackground = Bind(SecEnemy, "Transparent background", true,
                 "Make the gray background behind every bar the mod touches (health, stagger, bubble) see-through, like your own HUD bars.",
                 null, null, "Bars", "Transparent bar background");
-            _enemyHealthDisplayMode = Bind(SecEnemy, "Creature HP numbers", "Current HP",
+            _enemyHealthDisplayMode = Bind(SecEnemy, "Creature HP numbers", HpMode.Current,
                 "HP numbers on creature bars: current HP, current/max HP, percentage, or None.",
-                new AcceptableValueList<string>(HealthTextModes), null,
+                new AcceptableValueList<string>(HpMode.All), null,
                 "Enemy Health Bar", "Health display");
-            _playerHealthDisplayMode = Bind(SecEnemy, "Player HP numbers", "Current HP/Max HP",
+            _playerHealthDisplayMode = Bind(SecEnemy, "Player HP numbers", HpMode.CurrentAndMax,
                 "HP numbers on other players' bars: current HP, current/max HP, percentage, or None.",
-                new AcceptableValueList<string>(HealthTextModes), null,
+                new AcceptableValueList<string>(HpMode.All), null,
                 "Player Health Bar", "Health display");
             _doubleEnemyHealthBar = Bind(SecEnemy, "Double size creature bars", true,
                 "Doubles the thickness of creature health bars while keeping their width.",
@@ -162,7 +169,7 @@ namespace EnemyHudRework
             _starCount.SettingChanged += (s, e) =>
             {
                 foreach (EnemyUiState st in _states.Values)
-                    if (st != null && st.Character != null) ApplyLevelStars(st, st.Character);
+                    if (st.Character != null) ApplyLevelStars(st, st.Character);
             };
             _criticalHitFlash = Bind(SecEnemy, "Critical hit flash", true,
                 "A creature bar's frame flashes white, like the game's own flashes, when a backstab or a hit on a staggered creature lands. Never on the killing blow.",
@@ -189,13 +196,13 @@ namespace EnemyHudRework
 
             // ---- 03 Boss bar ----
             _order = 1000;
-            _bossHealthDisplayMode = Bind(SecHud, "HP numbers", "Current HP/Max HP",
+            _bossHealthDisplayMode = Bind(SecHud, "HP numbers", HpMode.CurrentAndMax,
                 "HP numbers on boss bars: current HP, current/max HP, percentage, or None.",
-                new AcceptableValueList<string>(HealthTextModes), null,
+                new AcceptableValueList<string>(HpMode.All), null,
                 "Boss Health Bar", "Health display");
             _bossHealthTextPosition = Bind(SecHud, "HP numbers position", BossHealthTextPosition.Tracked,
                 "Tracked follows the right edge of the boss health fill, never past the bar's left end. Centered keeps the HP numbers and DPS in the middle of the bar.",
-                null, () => _bossHealthDisplayMode != null && _bossHealthDisplayMode.Value == "None" &&
+                null, () => _bossHealthDisplayMode != null && _bossHealthDisplayMode.Value == HpMode.None &&
                     _bossDpsMode != null && _bossDpsMode.Value == "Off",
                 "Boss Health Bar", "Health counter position");
             _bossDpsMode = Bind(SecHud, "DPS", "On + DPS",
