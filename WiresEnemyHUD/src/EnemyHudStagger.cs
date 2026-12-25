@@ -25,7 +25,8 @@ namespace EnemyHudRework
             if (!_staggerBarEnabled.Value || state.Stagger.StaggerRoot == null || !eligible ||
                 state.Character.m_staggerDamageFactor <= 0f)
             {
-                SetStaggerLayoutActive(state, false);
+                // The parry cue can still put the bar up.
+                SetStaggerLayoutActive(state, ParryCueShowing(state));
                 return;
             }
 
@@ -35,7 +36,7 @@ namespace EnemyHudRework
             bool recovering = state.Kind == HudKind.Enemy && _staggerRecoveryEnabled != null &&
                 _staggerRecoveryEnabled.Value && isStaggering;
 
-            SetStaggerLayoutActive(state, wanted || recovering || state.PredictShowStagger);
+            SetStaggerLayoutActive(state, wanted || recovering || state.PredictShowStagger || ParryCueShowing(state));
             state.Stagger.Animate(state.Character, staggerPercentage, isStaggering, recovering);
         }
 
@@ -265,14 +266,14 @@ namespace EnemyHudRework
                 WasStaggering = isStaggering;
             }
 
-            private void StartFlash()
+            internal void StartFlash()
             {
                 float duration = GetPlayerStaggerFlashDuration();
                 FlashStarted = Time.time;
                 FlashUntil = Time.time + duration;
             }
 
-            private void UpdateFlash()
+            internal void UpdateFlash()
             {
                 float duration = FlashUntil - FlashStarted;
                 if (duration <= 0f || Time.time >= FlashUntil)

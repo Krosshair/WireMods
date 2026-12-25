@@ -1,3 +1,6 @@
+## 1.1.0
+- New, off by default: Parry prediction, under Hit predictions. Just before a hit your parry would hold, the attacker's stagger bar fills, gray, or blue with High contrast. It takes your shield or weapon, blocking skill, stagger and stamina into account. Bosses and archers' arrows get no cue.
+
 ## 1.0.2
 - The code is cleaned up: data that was kept twice is kept once, code that was there several times is there once, checks that did nothing are gone and each feature is a part of its own. Nothing looks or works differently, and your settings stay as they are.
 - README and store description updated: when the hit prediction is yellow, your own bubble bar, weakness changes and the name colors.

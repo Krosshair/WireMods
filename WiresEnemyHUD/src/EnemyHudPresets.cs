@@ -89,6 +89,7 @@ namespace EnemyHudRework
             _bubbleWorld.Value = mine;
             _bubbleHud.Value = mine;
             _hitPredictions.Value = false;
+            _parryPrediction.Value = false;
             _staggerRecoveryEnabled.Value = mine;
             _iconStyle.Value = IconStyle.Shapes;
         }

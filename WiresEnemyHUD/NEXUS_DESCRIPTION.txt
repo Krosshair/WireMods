@@ -52,6 +52,7 @@ Look at the boss bar: HP and the damage everyone deals to it per second. Below, 
 [*][b]Boss DPS,[/b] from all the damage the boss takes.
 [*][b]Bubble bars:[/b] how much a Staff of Protection or fuling shaman bubble can still take. Yours gets a bar next to your health.
 [*][b]Hit predictions[/b] (off by default): how much your next hit would take, before you swing. They count resistances, sneak attacks, combo finishers and staggers.
+[*][b]Parry prediction[/b] (off by default): just before a hit your parry would hold, the enemy's stagger bar fills.
 [/list]
 
 [size=5][b]Know what's going on[/b][/size]

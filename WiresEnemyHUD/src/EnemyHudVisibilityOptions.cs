@@ -58,7 +58,11 @@ namespace EnemyHudRework
             if (!_showOnDamage.Value) Reveals.Forget();
         }
 
-        internal void OnLocalParry(Character attacker) { Reveals.Parry(attacker); }
+        internal void OnLocalParry(Character attacker)
+        {
+            Reveals.Parry(attacker);
+            ParryCueParried(attacker);
+        }
 
         private static bool HasNativeHoverVisibility(EnemyUiState state)
         {
@@ -107,7 +111,8 @@ namespace EnemyHudRework
             if (state.Gui == null || state.Kind != HudKind.Enemy || state.Character == null)
                 return;
 
-            bool damageReveal = Reveals.ForceShow(state.Character);
+            // A hit, a parry, or a cue you should see wherever you look.
+            bool damageReveal = Reveals.ForceShow(state.Character) || ParryCueShowing(state);
             // Nothing to do unless a reveal is on or bars are kept on screen.
             if (!damageReveal && !_keepNameplatesOnScreen.Value)
                 return;
@@ -262,7 +267,7 @@ namespace EnemyHudRework
             private static void Prefix(Humanoid __instance, out bool __state)
             {
                 __state = false;
-                if (Instance == null || !Instance._showOnDamage.Value ||
+                if (Instance == null || (!Instance._showOnDamage.Value && !Instance._parryPrediction.Value) ||
                     !ReferenceEquals(__instance, Player.m_localPlayer)) return;
                 ItemDrop.ItemData blocker = CurrentBlocker(__instance);
                 float timer = BlockTimer(__instance);

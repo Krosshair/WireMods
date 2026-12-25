@@ -46,8 +46,11 @@ namespace EnemyHudRework
             _hitPredictions = Bind(section, "Hit predictions", false,
                 "On the enemy you are looking at, show the part of its health bar that one hit with your weapon would take off, and how far it would push its stagger bar. Uses the typical hit by default (see Damage roll). Bare hands show nothing.",
                 null, null, O2, "Hit predictions");
+            _parryPrediction = Bind(section, "Parry prediction", false,
+                "Just before a hit your parry would hold, fill the attacker's stagger bar in the color of the stagger prediction, wherever you are looking. Takes your shield or weapon, blocking skill, stagger and stamina into account. Other hits show nothing.",
+                null, null);
             _predictionHighContrast = Bind(section, "High contrast", false,
-                "Show the health prediction in the yellow of the bar's damage trail and the stagger prediction in the game's UI blue, instead of the quieter defaults (the health bar's own red at half brightness, and the gray trail of your own stamina bar).",
+                "Show the health prediction in the yellow of the bar's damage trail and the stagger and parry predictions in the game's UI blue, instead of the quieter defaults (the health bar's own red at half brightness, and the gray trail of your own stamina bar).",
                 null, null);
             _predictionAttack = Bind(section, "Attack", PredictPrimary,
                 "Which attack the predictions show when you are not attacking. While you do an attack, it always shows that one.",

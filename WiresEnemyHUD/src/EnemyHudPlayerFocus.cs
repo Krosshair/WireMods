@@ -91,6 +91,7 @@ namespace EnemyHudRework
             bool focused = player
                 ? AimedAtRecently(state)
                 : LookedAtRecently(state.Character) || Reveals.ForceShow(state.Character) ||
+                  ParryCueShowing(state) ||
                   HasNativeHoverVisibility(state);
             state.Fade.Dim(state, focused);
         }

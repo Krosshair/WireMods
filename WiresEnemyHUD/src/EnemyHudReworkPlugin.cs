@@ -15,7 +15,7 @@ namespace EnemyHudRework
     {
         public const string PluginGuid = "kajetan.valheim.enemyhudrework";
         public const string PluginName = "Wire's Enemy HUD";
-        public const string PluginVersion = "1.0.2";
+        public const string PluginVersion = "1.1.0";
 
         private const string StaggerZdoKey = "EnemyHudRework_Stagger";
         private const float HealthHeightMultiplier = 2f;
@@ -101,6 +101,7 @@ namespace EnemyHudRework
             public NativePalette Palette;
             public ZNetView BubbleView;
             public HitPredictionUi Prediction;
+            public ParryCue Parry;
             public bool PredictShowStagger;
             public float CritFlashAlpha;
             public float CritFlashShown;
@@ -235,6 +236,8 @@ namespace EnemyHudRework
                 }
                 else if (state.Kind == HudKind.Boss)
                     ApplyBossNameColor(state);
+
+                UpdateParryCue(state);
 
                 if (state.Kind == HudKind.Enemy || state.Kind == HudKind.Player)
                 {
