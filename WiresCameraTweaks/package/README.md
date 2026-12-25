@@ -25,7 +25,9 @@ Needs Valheim's Depth of Field graphics setting on. Two qualities:
 With Lens Blur:
 
 * **Focus like a real lens:** how blurry something is depends on how much closer or further it is than what you look at, so far views stay crisp and close-ups get depth.
-* **Focus from an area,** not a single point, so a branch crossing the centre of the screen doesn't make it jump. Your character is never the focus and never blurs.
+* **Centre autofocus,** like on a camera: focus goes to what's in the middle of the screen. A grass blade or a gap between branches doesn't make it jump, and your character is never the focus and never blurs.
+* **Small blur stays small:** something just out of focus goes slightly soft, not hazy.
+* **Bright bokeh:** the blur comes before bloom, so fires and lamps stay bright when they turn into discs.
 * **Near blur** for grass or a branch between the camera and your character.
 
 ### Wide Lens (optional)
@@ -47,7 +49,7 @@ With Lens Blur:
 ### 3 - Depth of Field
 
 * **Quality:** Vanilla or LensBlur.
-* **Aperture:** lens opening in millimetres for Lens Blur. 30 is about a 50 mm f/1.8 photo lens. Higher blurs more.
+* **Aperture (mm):** lens opening for Lens Blur. 13.5 (default) is an f/1.4 camera lens at Valheim's view, 8 a wide open pupil in the dark. Higher blurs more.
 * **Blur In Time / Clear Time:** how fast focus follows what you look at.
 * **Near Blur:** blur things between the camera and your character.
 
@@ -61,7 +63,7 @@ Shake and zoom strengths are under **1 - Shake** and **2 - Smooth Zoom**.
 
 ## Performance
 
-Lens Blur runs on the graphics card and is barely measurable on an RTX 4090. On the processor it costs less than Valheim's focus check, which it replaces.
+Lens Blur runs on the graphics card and takes about 0.2 to 0.3 ms per frame on an RTX 4090 at 3440x1440. On the processor it costs less than Valheim's focus check, which it replaces.
 
 ## Compatibility
 

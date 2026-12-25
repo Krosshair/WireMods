@@ -30,11 +30,21 @@ namespace WiresShakeItUp
         internal static ConfigEntry<float> DofClearTime;
         internal static ConfigEntry<bool> DofNearBlur;
         internal static ConfigEntry<float> DofAperture;
+
         internal static ConfigEntry<bool> WideLensEnabled;
         internal static ConfigEntry<float> WideLensFov;
         internal static ConfigEntry<float> WideLensBarrel;
 
         internal static void Bind(ConfigFile file)
+        {
+            // Written once at the end instead of after every entry.
+            file.SaveOnConfigSet = false;
+            BindAll(file);
+            file.SaveOnConfigSet = true;
+            file.Save();
+        }
+
+        private static void BindAll(ConfigFile file)
         {
             // Keep the original Shake It Up values when moving into Camera Tweaks.
             ConfigEntry<bool> oldEnabled = file.Bind(
@@ -190,9 +200,16 @@ namespace WiresShakeItUp
             DofNearBlur = file.Bind(
                 "3 - Depth of Field", "Near Blur", true,
                 "Blur things between the camera and your character, like grass or a branch right at the lens.");
-            DofAperture = Float(file, "3 - Depth of Field", "Aperture",
-                30f, 1f, 150f,
-                "Lens opening in millimetres. 30 is about a 50 mm f/1.8 photo lens. Higher blurs more.");
+            // Up to 0.2.2 this was "Aperture" with 30 as the default. A value someone picked is kept.
+            ConfigEntry<float> oldAperture = file.Bind(
+                "3 - Depth of Field", "Aperture", 30f, "Legacy migration value.");
+            float pickedAperture = oldAperture.Value;
+            file.Remove(oldAperture.Definition);
+            DofAperture = Float(file, "3 - Depth of Field", "Aperture (mm)",
+                13.5f, 1f, 150f,
+                "Lens opening in millimetres. 13.5 is an f/1.4 camera lens at Valheim's 65 degree view, 8 a wide open pupil in the dark. Higher blurs more.");
+            if (pickedAperture != 30f) DofAperture.Value = pickedAperture;
+
             WideLensEnabled = file.Bind("4 - Wide Lens", "Enabled", false,
                 "Wider field of view with barrel distortion.");
             WideLensFov = Float(file, "4 - Wide Lens", "Extra FOV", 10f, 0f, 30f,
@@ -200,6 +217,10 @@ namespace WiresShakeItUp
             WideLensBarrel = Float(file, "4 - Wide Lens", "Barrel Distortion", 1f, 0f, 2f,
                 "Lens curvature. 1 magnifies the centre about 6% while the edges stay put.");
             WideLensEnabled.SettingChanged += delegate { LensEffect.Instance?.Refresh(); };
+            WideLensFov.SettingChanged += delegate { WideLens.Apply(); };
+            WideLensBarrel.SettingChanged += delegate { WideLens.Apply(); };
+            DofAperture.SettingChanged += delegate { LensEffect.Instance?.LensChanged(); };
+            DofNearBlur.SettingChanged += delegate { LensEffect.Instance?.LensChanged(); };
 
             DofEnabled.SettingChanged += delegate { LensEffect.Instance?.Refresh(); };
             DofQuality.SettingChanged += delegate { LensEffect.Instance?.Refresh(); };
@@ -246,10 +267,10 @@ namespace WiresShakeItUp
             string section,
             string key)
         {
-            file.Remove(
-                new ConfigDefinition(
-                    section,
-                    key));
+            // BepInEx only lets go of a line in the file once it has been bound.
+            var gone = new ConfigDefinition(section, key);
+            file.Bind(gone, "");
+            file.Remove(gone);
         }
 
         private static void Hook<T>(

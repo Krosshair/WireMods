@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+* Fixed: haze over things only a little out of focus. They now get a small, clean blur.
+* Changed: focus goes to what is in the middle of the screen, like a camera's centre autofocus point, instead of an average of a wide area. What you look at is in focus, and what's behind it blurs as much as it should.
+* Changed: depth of field is drawn before bloom, tonemapping and film grain. Blurred lights keep their brightness as round discs, and the grain is no longer blurred.
+* Changed: if your own character is all there is in the middle of the screen, focus stays where it was.
+* Changed: Aperture is now 13.5 mm by default (was 30), which is an f/1.4 camera lens at Valheim's view. If yours was still at 30 it moves over; any other value is kept. The setting is now called "Aperture (mm)".
+* Fixed: settings left over from old versions stayed in the config file.
+
 ## 0.2.2
 
 * Changed: depth of field is lighter on the GPU, most where little is blurred. The picture is the same.

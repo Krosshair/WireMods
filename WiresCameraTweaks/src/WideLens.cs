@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Reflection.Emit;
 using HarmonyLib;
 using UnityEngine;
 
@@ -5,28 +7,55 @@ namespace WiresShakeItUp
 {
     // Opt-in wide lens: a wider field of view with barrel distortion, which
     // magnifies the centre a little and keeps the edges where they were.
+    // Worked out when a setting changes, not while playing.
     internal static class WideLens
     {
-        internal static bool On => ModConfig.WideLensEnabled.Value && LensEffect.Ready;
+        // Degrees on top of Valheim's field of view, 0 while Wide Lens is off.
+        internal static float ExtraFov;
+
+        internal static bool Apply()
+        {
+            bool on = ModConfig.WideLensEnabled.Value && LensEffect.Ready;
+            ExtraFov = on ? ModConfig.WideLensFov.Value : 0f;
+            if (on) LensEffect.SetBarrel(ModConfig.WideLensBarrel.Value);
+            return on;
+        }
     }
 
+    // Bends the finished picture. Only enabled while Wide Lens is on.
+    internal sealed class WideLensEffect : MonoBehaviour
+    {
+        private void OnRenderImage(RenderTexture src, RenderTexture dst)
+        {
+            LensEffect.Bend(src, dst);
+        }
+    }
+
+    // Valheim writes its field of view to both cameras every frame. This adds the extra degrees to
+    // the number it writes, so the cameras are still set once.
     [HarmonyPatch(typeof(GameCamera), "UpdateCamera")]
     internal static class WideLensFovPatch
     {
-        private static readonly AccessTools.FieldRef<GameCamera, Camera> CameraRef =
-            AccessTools.FieldRefAccess<GameCamera, Camera>("m_camera");
-        private static readonly AccessTools.FieldRef<GameCamera, bool> FreeFlyRef =
-            AccessTools.FieldRefAccess<GameCamera, bool>("m_freeFly");
-
-        [HarmonyPostfix]
-        private static void Postfix(GameCamera __instance)
+        [HarmonyTranspiler]
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
         {
-            if (!WideLens.On || FreeFlyRef(__instance)) return;
-            // UpdateCamera sets both cameras to m_fov every frame; widen on top of that.
-            float fov = __instance.m_fov + ModConfig.WideLensFov.Value;
-            Camera camera = CameraRef(__instance);
-            if (camera != null) camera.fieldOfView = fov;
-            if (__instance.m_skyCamera != null) __instance.m_skyCamera.fieldOfView = fov;
+            var fov = AccessTools.Field(typeof(GameCamera), "m_fov");
+            var set = AccessTools.PropertySetter(typeof(Camera), nameof(Camera.fieldOfView));
+            var code = new List<CodeInstruction>(instructions);
+            int found = 0;
+            for (int i = code.Count - 1; i > 0; i--)
+            {
+                if (!code[i].Calls(set) || !code[i - 1].LoadsField(fov)) continue;
+                code.InsertRange(i, new[]
+                {
+                    new CodeInstruction(OpCodes.Ldsfld, AccessTools.Field(typeof(WideLens), nameof(WideLens.ExtraFov))),
+                    new CodeInstruction(OpCodes.Add)
+                });
+                found++;
+            }
+            if (found != 2)
+                Plugin.Log.LogWarning("Valheim's camera has changed, Wide Lens may not widen the view.");
+            return code;
         }
     }
 }
