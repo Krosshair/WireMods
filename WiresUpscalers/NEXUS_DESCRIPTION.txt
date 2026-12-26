@@ -60,7 +60,7 @@ Client side only.
 
 NVIDIA, RTX and DLSS are trademarks of NVIDIA Corporation. AMD, FidelityFX and FSR are trademarks of Advanced Micro Devices, Inc. Intel and XeSS are trademarks of Intel Corporation. This mod is not affiliated with or endorsed by any of them.
 
-Includes NVIDIA DLSS, AMD FSR and Intel XeSS, unmodified (packed losslessly, unpacked byte for byte), and uses NVIDIA NVAPI for Reflex and Google's brotli decoder to unpack, under their licences (included in the download).
+Includes NVIDIA DLSS, AMD FSR and Intel XeSS, unmodified (packed losslessly, unpacked byte for byte), and uses NVIDIA NVAPI for Reflex and Google's brotli decoder to unpack, under their licenses (included in the download).
 
 Disclaimer: development is AI assisted. Not fully human or AI.
 

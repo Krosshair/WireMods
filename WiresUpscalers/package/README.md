@@ -54,9 +54,9 @@ Client side only.
 
 NVIDIA, RTX and DLSS are trademarks of NVIDIA Corporation. AMD, FidelityFX and FSR are trademarks of Advanced Micro Devices, Inc. Intel and XeSS are trademarks of Intel Corporation. This mod is not affiliated with or endorsed by any of them.
 
-Uses NVIDIA NVAPI for Reflex (MIT licence, `NVIDIA-NVAPI-LICENSE.txt`) and Google's brotli decoder to unpack (MIT licence, `BROTLI-LICENSE.txt`).
+Uses NVIDIA NVAPI for Reflex (MIT license, `NVIDIA-NVAPI-LICENSE.txt`) and Google's brotli decoder to unpack (MIT license, `BROTLI-LICENSE.txt`).
 
-Includes NVIDIA DLSS (`nvngx_dlss.dll`), AMD FSR (`amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll`) and Intel XeSS (`libxess.dll`, `libxess_dx11.dll`), unmodified (packed losslessly, unpacked byte for byte), under their licences: `NVIDIA-DLSS-LICENSE.txt`, `AMD-FSR-LICENSE.txt`, `Intel-XeSS-LICENSE.txt` and `Intel-XeSS-third-party-programs.txt`.
+Includes NVIDIA DLSS (`nvngx_dlss.dll`), AMD FSR (`amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll`) and Intel XeSS (`libxess.dll`, `libxess_dx11.dll`), unmodified (packed losslessly, unpacked byte for byte), under their licenses: `NVIDIA-DLSS-LICENSE.txt`, `AMD-FSR-LICENSE.txt`, `Intel-XeSS-LICENSE.txt` and `Intel-XeSS-third-party-programs.txt`.
 
 Disclaimer: development is AI assisted. Not fully human or AI.
 

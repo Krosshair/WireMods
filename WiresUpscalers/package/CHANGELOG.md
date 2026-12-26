@@ -1,3 +1,7 @@
+## 0.3.1
+- Fixed: applying any graphics setting (Motion Blur, for example) brought Valheim's anti-aliasing back on top of the upscaler, which blurred the picture.
+- Fixed: Valheim's anti-aliasing setting, when changed with an upscaler on, is now kept when you turn the upscaler off.
+
 ## 0.3.0
 - Added: NVIDIA® Reflex in Settings → Graphics, next to the FPS limit and vsync: Off, On or On + Boost. Lower input latency on NVIDIA GPUs, on DirectX 11 with RenoDX and ReShade. Off by default.
 - Improved: the download is less than half the size (about 54 MB instead of 125 MB). The upscaler DLLs come packed and unpack inside the mod folder on the first start after installing or updating.

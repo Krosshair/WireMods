@@ -142,6 +142,20 @@ namespace WiresUpscalers
             }
         }
 
+        // Applying any graphics setting sets all of them again, the game's own anti-aliasing included.
+        // It stays off while an upscaler runs; what the game asked for is kept for when that stops.
+        [HarmonyPatch(typeof(CameraEffects), "SetAntiAliasing")]
+        private static class GameAntiAliasing
+        {
+            private static void Postfix(CameraEffects __instance, bool enabled)
+            {
+                UpscaleRenderer r = __instance.GetComponent<UpscaleRenderer>();
+                if (r == null || !r._aaOff) return;
+                r._oldAa = enabled;
+                r._post.profile.antialiasing.enabled = false;
+            }
+        }
+
         private void OnRenderImage(RenderTexture source, RenderTexture destination)
         {
             if (_early)
