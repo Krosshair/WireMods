@@ -41,6 +41,7 @@ namespace WiresShakeItUp
         private RenderTexture _focusA;
         private RenderTexture _focusB;
         private float _lastTime = -1f;
+        private bool _onPlayer;
         private Vector2 _jitter;
         private WideLensEffect _wide;
         private MotionBlurEffect _motion;
@@ -51,14 +52,18 @@ namespace WiresShakeItUp
 
         private static readonly int FocusId = Shader.PropertyToID("_WireFocus");
         private static readonly int BlurId = Shader.PropertyToID("_WireBlur");
+        private static readonly int BackId = Shader.PropertyToID("_WireBack");
+        private readonly RenderBuffer[] _layers = new RenderBuffer[2];
+        private static readonly int SmallTilesId = Shader.PropertyToID("_WireSmallTiles");
         private static readonly int TilesId = Shader.PropertyToID("_WireTiles");
         private static readonly int TileOutId = Shader.PropertyToID("_WireTileOut");
-        private static readonly int TileSizeId = Shader.PropertyToID("_WireTileSize");
+        private static readonly int TileScaleId = Shader.PropertyToID("_WireTileScale");
         private static readonly int JitterId = Shader.PropertyToID("_WireJitter");
         private static readonly int ExcludeId = Shader.PropertyToID("_WireExclude");
+        private static readonly int PlayerId = Shader.PropertyToID("_WirePlayer");
+        private static readonly int OnPlayerId = Shader.PropertyToID("_WireOnPlayer");
         private static readonly int KInId = Shader.PropertyToID("_WireKIn");
         private static readonly int KOutId = Shader.PropertyToID("_WireKOut");
-        private static readonly int NearLimitId = Shader.PropertyToID("_WireNearLimit");
         private static readonly int NearOnId = Shader.PropertyToID("_WireNearOn");
         private static readonly int FarCapId = Shader.PropertyToID("_WireFarCap");
         private static readonly int CocScaleId = Shader.PropertyToID("_WireCocScale");
@@ -215,17 +220,18 @@ namespace WiresShakeItUp
             m.SetFloat(KInId, reset ? 1f : Blend(dt, ModConfig.DofBlurInTime.Value));
             m.SetFloat(KOutId, reset ? 1f : Blend(dt, ModConfig.DofClearTime.Value));
 
-            // Keep the player out of the focus and out of the near blur.
-            float exclude = 0f;
-            float nearLimit = 0f;
+            float exclude = 0f, playerDepth = 1f;
+            bool onPlayer = false;
             float farCap = 1e6f;
             Player player = Player.m_localPlayer;
             if (player != null)
             {
-                float dist = Vector3.Distance(transform.position, player.GetCenterPoint());
-                exclude = dist + PlayerRadius;
-                if (dist - PlayerRadius > 0.05f)
-                    nearLimit = 1f / (dist - PlayerRadius);
+                // With the camera in their head (first person) there is no player to focus on.
+                if (Vector3.Distance(transform.position, player.GetHeadPoint()) >= PlayerRadius)
+                {
+                    exclude = Vector3.Distance(transform.position, player.GetCenterPoint()) + PlayerRadius;
+                    onPlayer = IsSubject(player, out playerDepth);
+                }
                 // Steering a ship keeps focus out at Valheim's ship minimum.
                 if (player.GetControlledShip() != null)
                     farCap = 1f / Mathf.Max(_effects.m_dofMinDistanceShip, 1f);
@@ -251,15 +257,19 @@ namespace WiresShakeItUp
                 _lensWidth = width;
                 _lensHeight = height;
                 float tanHalfFov = Mathf.Tan(fov * 0.5f * Mathf.Deg2Rad);
-                m.SetFloat(CocScaleId, ModConfig.DofAperture.Value * 0.001f / (2f * tanHalfFov) * (height * 0.5f));
+                // Aperture x diopters off focus is the width of the blur one metre away, where the picture is
+                // 2 tan(fov / 2) metres high. Half of it for the radius, and half again for half-res pixels.
+                m.SetFloat(CocScaleId, ModConfig.DofAperture.Value * 0.001f / (2f * tanHalfFov) * (height * 0.25f));
                 m.SetFloat(MaxRadiusId, Mathf.Min(MaxBlurPixels, height * 0.05f) * 0.5f);
-                m.SetVector(FocusAreaId, new Vector4(FocusRadius * height / width, FocusRadius, 0f, 0f));
                 m.SetFloat(NearOnId, ModConfig.DofNearBlur.Value ? 1f : 0f);
-                m.SetVector(TileSizeId, new Vector4(bw, bh, 0, 0));
+                m.SetVector(FocusAreaId, new Vector4(FocusRadius * height / width, FocusRadius, 0f, 0f));
+                m.SetVector(TileScaleId, new Vector4(w / (16f * bw), h / (16f * bh), w / (4f * aw), h / (4f * ah)));
             }
             m.SetVector(JitterId, steady ? _jitter : Vector2.zero);
+            _onPlayer = onPlayer;
             m.SetFloat(ExcludeId, exclude);
-            m.SetFloat(NearLimitId, nearLimit);
+            m.SetFloat(PlayerId, 1f / playerDepth);
+            m.SetFloat(OnPlayerId, onPlayer ? 1f : 0f);
             m.SetFloat(FarCapId, farCap);
 
             RenderTexture oldFocus = Focus(ref _focusA);
@@ -288,14 +298,26 @@ namespace WiresShakeItUp
             Graphics.Blit(prepared, tilesA, m, 6);
             m.SetVector(TileOutId, new Vector4(bw, bh, 0, 0));
             Graphics.Blit(tilesA, tilesB, m, 6);
-            m.SetTexture(TilesId, tilesB);
+            RenderTexture tiles = RenderTexture.GetTemporary(bw, bh, 0, RenderTextureFormat.ARGBHalf);
+            RenderTexture smallTiles = RenderTexture.GetTemporary(aw, ah, 0, RenderTextureFormat.ARGBHalf);
+            tiles.filterMode = FilterMode.Point;
+            smallTiles.filterMode = FilterMode.Point;
+            Graphics.Blit(tilesB, tiles, m, 14);
+            Graphics.Blit(tilesA, smallTiles, m, 14);
             RenderTexture.ReleaseTemporary(tilesA);
-
-            Graphics.Blit(prepared, gathered, m, 2);
             RenderTexture.ReleaseTemporary(tilesB);
-            Graphics.Blit(gathered, blur, m, 3);
+            m.SetTexture(TilesId, tiles);
+            m.SetTexture(SmallTilesId, smallTiles);
+
+            RenderTexture gatheredBack = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBHalf);
+            RenderTexture back = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBHalf);
+            Layers(prepared, gathered, gatheredBack, 2);
+            m.SetTexture(BackId, gatheredBack);
+            Layers(gathered, blur, back, 3);
+            m.SetTexture(BackId, back);
             RenderTexture.ReleaseTemporary(prepared);
             RenderTexture.ReleaseTemporary(gathered);
+            RenderTexture.ReleaseTemporary(gatheredBack);
             m.SetTexture(BlurId, blur);
 
             // From Valheim's own pool: its post processing gives it back when it's done.
@@ -303,8 +325,35 @@ namespace WiresShakeItUp
                 src.sRGB ? RenderTextureReadWrite.sRGB : RenderTextureReadWrite.Linear);
             Graphics.Blit(src, result, m, 4);
             RenderTexture.ReleaseTemporary(blur);
+            RenderTexture.ReleaseTemporary(back);
+            RenderTexture.ReleaseTemporary(tiles);
+            RenderTexture.ReleaseTemporary(smallTiles);
             RenderTexture.ReleaseTemporary(coc);
             return result;
+        }
+
+        // One pass into both layers: what is in front, and what is behind it.
+        private void Layers(Texture src, RenderTexture front, RenderTexture back, int pass)
+        {
+            _layers[0] = front.colorBuffer;
+            _layers[1] = back.colorBuffer;
+            Graphics.SetRenderTarget(_layers, front.depthBuffer);
+            Graphics.Blit(src, _material, pass);
+        }
+
+        // Like a camera that looks for faces in the middle of the picture. Valheim keeps the view 0.4 m off
+        // the player's eyes, so zoomed in close you look past them and what is there gets the focus.
+        // Valheim turns their head after your view up to 90 degrees to either side: then they look at
+        // something with you. Past that you look at them. Once picked they may move out a little further, so
+        // the bobbing of a step doesn't flip the focus.
+        private bool IsSubject(Player player, out float depth)
+        {
+            Vector3 head = _camera.WorldToViewportPoint(player.GetHeadPoint());
+            depth = Mathf.Max(head.z, _camera.nearClipPlane);
+            var off = new Vector2((head.x - 0.5f) * _camera.aspect, head.y - 0.5f); // picture heights
+            if (player.IsDead() || head.z <= 0f || off.magnitude > (_onPlayer ? 0.18f : 1f / 6f)) // the middle third
+                return false;
+            return Vector3.Dot(player.transform.forward, transform.forward) < 0f;
         }
 
         // Fraction to move this frame so a change is 95% done after `settle` seconds.

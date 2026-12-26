@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.2
+
+* Changed: depth of field blurs in both directions from what you look at, like a camera. Things nearer than that blur too, your own character included. Near Blur turns that side off.
+* Added: when you look at your character from the front, with their head near the middle of the screen, the focus moves to them. Look past them, or somewhere their head can turn to as well, and it goes back to what's in the middle of the screen.
+* Changed: the outlines of blurred things in front are soft like in a real lens, and the blur grows evenly the closer something is.
+* Changed: with a first person mod, the focus is on what you look at, close things too, and your hands and weapon blur like anything else that near.
+* Changed: Aperture is now the real opening of the lens, so the same number blurs half as wide as before. For the old strength, double it (27 instead of 13.5).
+
 ## 0.4.1
 
 * Fixed: repeated outlines next to the edges of things, like a tower against the sky, when turning the camera quickly with motion blur on.
@@ -17,7 +25,7 @@
 * Changed: focus goes to what is in the middle of the screen, like a camera's centre autofocus point, instead of an average of a wide area. What you look at is in focus, and what's behind it blurs as much as it should.
 * Changed: depth of field is drawn before bloom, tonemapping and film grain. Blurred lights keep their brightness as round discs, and the grain is no longer blurred.
 * Changed: if your own character is all there is in the middle of the screen, focus stays where it was.
-* Changed: Aperture is now 13.5 mm by default (was 30), which is an f/1.4 camera lens at Valheim's view. If yours was still at 30 it moves over; any other value is kept. The setting is now called "Aperture (mm)".
+* Changed: Aperture is now 13.5 mm by default (was 30). If yours was still at 30 it moves over; any other value is kept. The setting is now called "Aperture (mm)".
 * Fixed: settings left over from old versions stayed in the config file.
 
 ## 0.2.2

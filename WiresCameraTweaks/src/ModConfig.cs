@@ -122,12 +122,12 @@ namespace WiresShakeItUp
                 "Seconds for the blur to clear when you look further away.");
             DofNearBlur = file.Bind(
                 "3 - Depth of Field", "Near Blur", true,
-                "Blur things between the camera and your character, like grass or a branch right at the lens.");
+                "Blur things nearer than what you look at, your character included.");
             // Up to 0.2.2 this was "Aperture" with 30 as the default. A value someone picked is kept.
             float pickedAperture = Old(file, "3 - Depth of Field", "Aperture", 30f);
             DofAperture = Float(file, "3 - Depth of Field", "Aperture (mm)",
                 13.5f, 1f, 150f,
-                "Lens opening in millimetres. 13.5 is an f/1.4 camera lens at Valheim's 65 degree view, 8 a wide open pupil in the dark. Higher blurs more.");
+                "Lens opening in millimetres. 13.5 is an f/1.4 lens at Valheim's 65 degree view. Higher blurs more.");
             if (pickedAperture != 30f) DofAperture.Value = pickedAperture;
 
             WideLensEnabled = file.Bind("4 - Wide Lens", "Enabled", false,
