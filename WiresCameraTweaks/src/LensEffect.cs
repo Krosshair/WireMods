@@ -44,6 +44,7 @@ namespace WiresShakeItUp
         private float _lastTime = -1f;
         private Vector2 _jitter;
         private WideLensEffect _wide;
+        private MotionBlurEffect _motion;
         // What the lens values on the material were worked out for.
         private int _lensWidth;
         private int _lensHeight;
@@ -73,6 +74,7 @@ namespace WiresShakeItUp
             AccessTools.FieldRefAccess<PostProcessingBehaviour, TaaComponent>("m_Taa");
 
         internal static bool Ready => LoadMaterial() != null;
+        internal static Material Material => _material;
 
         private static Material LoadMaterial()
         {
@@ -193,12 +195,15 @@ namespace WiresShakeItUp
         }
 
         // Called from Valheim's post processing right before its bloom, with the picture so far.
-        // Returns the picture with depth of field, or the same one when it isn't ours to blur.
+        // Returns the picture with depth of field and motion blur, or the same one when there's nothing to do.
         internal static RenderTexture BeforeBloom(PostProcessingBehaviour post, RenderTexture picture)
         {
             LensEffect lens = Instance;
-            if (lens == null || lens._post != post || !lens._dofOn || !lens.enabled) return picture;
-            return lens.Draw(picture);
+            if (lens == null || lens._post != post) return picture;
+            if (lens._dofOn && lens.enabled) picture = lens.Draw(picture);
+            if (lens._motion == null) lens._motion = lens.GetComponent<MotionBlurEffect>();
+            if (lens._motion != null && lens._motion.enabled) lens._motion.Draw(picture);
+            return picture;
         }
 
         private RenderTexture Draw(RenderTexture src)

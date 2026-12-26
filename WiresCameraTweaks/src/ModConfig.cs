@@ -35,6 +35,10 @@ namespace WiresShakeItUp
         internal static ConfigEntry<float> WideLensFov;
         internal static ConfigEntry<float> WideLensBarrel;
 
+        internal static ConfigEntry<bool> MotionBlurEnabled;
+        internal static ConfigEntry<float> MotionBlurStrength;
+        internal static ConfigEntry<float> MotionBlurCamera;
+
         internal static void Bind(ConfigFile file)
         {
             // Written once at the end instead of after every entry.
@@ -216,6 +220,13 @@ namespace WiresShakeItUp
                 "Degrees added to Valheim's field of view.");
             WideLensBarrel = Float(file, "4 - Wide Lens", "Barrel Distortion", 1f, 0f, 2f,
                 "Lens curvature. 1 magnifies the centre about 6% while the edges stay put.");
+            MotionBlurEnabled = file.Bind("5 - Motion Blur", "Enabled", true,
+                "Better motion blur in place of Valheim's. Needs Valheim's Motion Blur graphics setting on.");
+            MotionBlurStrength = Float(file, "5 - Motion Blur", "Strength", 1f, 0f, 2f,
+                "Length of the blur. 1 is as long as Valheim's.");
+            MotionBlurCamera = Float(file, "5 - Motion Blur", "Camera Blur", 0.25f, 0f, 1f,
+                "How much of it comes from moving and turning the camera. 0 blurs only things that move, 1 everything.");
+            MotionBlurEnabled.SettingChanged += delegate { LensEffect.Instance?.GetComponent<MotionBlurEffect>()?.Refresh(); };
             WideLensEnabled.SettingChanged += delegate { LensEffect.Instance?.Refresh(); };
             WideLensFov.SettingChanged += delegate { WideLens.Apply(); };
             WideLensBarrel.SettingChanged += delegate { WideLens.Apply(); };

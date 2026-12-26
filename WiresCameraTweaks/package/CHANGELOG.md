@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+* Added motion blur that replaces Valheim's while Motion Blur is on in the graphics settings. Moving things now blur softly past their edges instead of keeping a hard, jagged outline.
+* Turning and moving the camera blurs much less than in Valheim. Things that move, like swings, creatures and arrows, blur as much as before.
+* Added "5 - Motion Blur" config: Enabled, Strength, Camera Blur.
+
 ## 0.3.0
 
 * Fixed: haze over things only a little out of focus. They now get a small, clean blur.

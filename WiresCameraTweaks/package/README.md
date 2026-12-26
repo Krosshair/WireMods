@@ -1,73 +1,44 @@
 # Wire's Camera Tweaks
 
-**A camera that feels like a lens. Depth of field that blurs like a real one, shake that hits without wobbling, and zoom that glides.**
-
-In short:
-
-* **Depth of field like a camera.** Look at something close and what's behind it softens into round bokeh. Look into the distance and nothing blurs.
-* **It never gets in your way.** Focus follows what you look at and ignores your own character.
-* **Shake with weight.** Short hits kick, big events settle into a low rumble instead of a wobble.
-* **Smooth zoom.** The mouse wheel glides, and the camera eases back out after a wall pushed it in.
-
-Focus on the table: what's right at the lens melts into the foreground, the room behind it softens, and the bright spots turn into bokeh.
+Better depth of field and motion blur, less annoying camera shake and smooth zoom. Client side.
 
 ![Wire's Camera Tweaks](https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresCameraTweaks/images/lensblur.jpg)
 
-## Features
+*The blur is exaggerated in this screenshot. The default is weaker.*
 
-### Depth of field
+## Depth of field
 
-Needs Valheim's Depth of Field graphics setting on. Two qualities:
+Valheim's depth of field can't focus on anything closer than 15 metres, so it does very little indoors. This replaces it with one that works like a camera: it focuses on whatever is in the middle of your screen, and things blur more the further they are from that. If you look into the distance, the distance is sharp.
 
-* **Vanilla:** Valheim's blur with smoother focus. Focus moves the same at any frame rate instead of snapping at high FPS and dragging at low.
-* **Lens Blur (default):** the way games like Call of Duty do bokeh. Blurred foreground spreads softly over what's behind it, the background never bleeds over something sharp, and bright highlights become round discs.
+It works on enemies too. Your own character is ignored and never blurred. Grass and branches right in front of the camera blur as well, which you can turn off with Near Blur.
 
-With Lens Blur:
+You need Depth of Field turned on in Valheim's graphics settings. If it's too strong or too weak, change Aperture in the config (default 13.5, higher blurs more). If you'd rather have Valheim's blur, set Quality to Vanilla.
 
-* **Focus like a real lens:** how blurry something is depends on how much closer or further it is than what you look at, so far views stay crisp and close-ups get depth.
-* **Centre autofocus,** like on a camera: focus goes to what's in the middle of the screen. A grass blade or a gap between branches doesn't make it jump, and your character is never the focus and never blurs.
-* **Small blur stays small:** something just out of focus goes slightly soft, not hazy.
-* **Bright bokeh:** the blur comes before bloom, so fires and lamps stay bright when they turn into discs.
-* **Near blur** for grass or a branch between the camera and your character.
+It costs about 0.2 to 0.3 ms per frame on my RTX 4090 at 3440x1440, and more on slower cards.
 
-### Wide Lens (optional)
+## Motion blur
 
-* **Wider view with barrel distortion:** more of the world fits on screen, while the centre is magnified a little and the edges stay where they were. Off by default.
+With Valheim's motion blur, moving things keep a hard, jagged outline. Here swings, creatures and arrows blur softly past their edges, the way they would on camera.
 
-### Camera shake
+Turning the camera only blurs the picture a little. If you want more or none, change Camera Blur in the config (default 0.25, 0 is off, 1 is as much as Valheim). Your own character stays sharp while you turn.
 
-* **Weaker overall.** Short impacts keep a punchy kick, bigger events turn into a lower, sustained rumble with subtle secondary motion.
-* **Directional impacts:** hits push the camera the way they came from.
+You need Motion Blur turned on in Valheim's graphics settings.
 
-### Smooth zoom
+## Camera shake
 
-* **Mouse wheel and controller zoom glide** to where you asked.
-* **After a wall pushes the camera in,** it eases back out instead of snapping.
+Weaker than Valheim's. Small hits give a short kick away from where they landed, and big ones shake slower and lower. You can change the strength or turn it off.
 
-## Settings
+## Zoom
 
-### 3 - Depth of Field
+Zooming with the mouse wheel or controller is smooth instead of stepped. When a wall pushes the camera in, it moves back out smoothly too.
 
-* **Quality:** Vanilla or LensBlur.
-* **Aperture (mm):** lens opening for Lens Blur. 13.5 (default) is an f/1.4 camera lens at Valheim's view, 8 a wide open pupil in the dark. Higher blurs more.
-* **Blur In Time / Clear Time:** how fast focus follows what you look at.
-* **Near Blur:** blur things between the camera and your character.
+## Wide Lens
 
-### 4 - Wide Lens
+Off by default. Adds 10 degrees of FOV and some barrel distortion, so you see more without everything in the middle getting tiny. Both can be adjusted.
 
-* **Enabled:** turns on the wider view and the distortion together.
-* **Extra FOV:** degrees added to Valheim's field of view (default 10).
-* **Barrel Distortion:** how strong the curvature is. 1 magnifies the centre about 6%.
+## Other mods
 
-Shake and zoom strengths are under **1 - Shake** and **2 - Smooth Zoom**.
-
-## Performance
-
-Lens Blur runs on the graphics card and takes about 0.2 to 0.3 ms per frame on an RTX 4090 at 3440x1440. On the processor it costs less than Valheim's focus check, which it replaces.
-
-## Compatibility
-
-Works with RenoDX: its HDR highlights make the bokeh brighter.
+Works with RenoDX. The blurred lights get brighter with HDR.
 
 Disclaimer: development is AI assisted. Not fully human or AI.
 
