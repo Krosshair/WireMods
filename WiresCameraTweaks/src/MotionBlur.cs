@@ -54,7 +54,6 @@ namespace WiresShakeItUp
             enabled = on;
         }
 
-
         // Blurs the picture in place: tiles where nothing moves are never touched.
         internal void Draw(RenderTexture picture)
         {

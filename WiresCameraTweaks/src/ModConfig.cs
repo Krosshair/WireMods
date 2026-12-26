@@ -50,129 +50,48 @@ namespace WiresShakeItUp
 
         private static void BindAll(ConfigFile file)
         {
-            // Keep the original Shake It Up values when moving into Camera Tweaks.
-            ConfigEntry<bool> oldEnabled = file.Bind(
-                "General", "Enabled", true, "Legacy migration value.");
-            ConfigEntry<float> oldOverall = file.Bind(
-                "General", "Overall Strength", 0.5f, "Legacy migration value.");
-            ConfigEntry<float> oldRumble = file.Bind(
-                "Rumble", "Rumble Strength", 0.85f, "Legacy migration value.");
-            ConfigEntry<float> oldLong = file.Bind(
-                "Rumble", "Long Shake Softening", 0.8f, "Legacy migration value.");
-            ConfigEntry<float> oldMax = file.Bind(
-                "Rumble", "Max Rumble Degrees", 1.25f, "Legacy migration value.");
-            ConfigEntry<float> oldFreq = file.Bind(
-                "Rumble", "Frequency Multiplier", 0.9f, "Legacy migration value.");
-            ConfigEntry<float> oldSecondary = file.Bind(
-                "Rumble", "Secondary Motion", 0.18f, "Legacy migration value.");
-            ConfigEntry<float> oldPosition = file.Bind(
-                "Rumble", "Position Shake", 0.018f, "Legacy migration value.");
-            ConfigEntry<float> oldImpact = file.Bind(
-                "Impact", "Impact Strength", 1f, "Legacy migration value.");
-            ConfigEntry<float> oldImpactDuration = file.Bind(
-                "Impact", "Impact Duration", 0.18f, "Legacy migration value.");
-            ConfigEntry<float> oldImpactThreshold = file.Bind(
-                "Impact", "Impact Threshold", 0.12f, "Legacy migration value.");
-            ConfigEntry<bool> oldDirectional = file.Bind(
-                "Impact", "Directional Impact", true, "Legacy migration value.");
-            ConfigEntry<float> oldRoll = file.Bind(
-                "Impact", "Roll Strength", 0f, "Legacy migration value.");
+            // Settings from Camera Overhaul experiments that are gone.
+            Remove(file, "2 - Collision", "Enabled", "Recovery Response", "Release Delay");
+            Remove(file, "3 - Occlusion", "Enabled", "Fade Occluders", "Occluder Alpha", "Dither Occluders",
+                "Dither Visibility", "Fade Response", "Ignore Small Obstacles", "Small Obstacle Max Volume",
+                "Thin Obstacle Max Thickness");
+            Remove(file, "3 - Player Follow", "Enabled", "Maximum Lag Distance", "Response",
+                "Maximum Horizontal Lag", "Vertical Response", "Maximum Vertical Lag",
+                "Horizontal Catch-up Response", "Horizontal Deadzone", "Maximum Horizontal Lead",
+                "Vertical Catch-up Response", "Vertical Deadzone", "Maximum Vertical Lead");
+            Remove(file, "4 - Zoom", "Enabled", "Response");
+            Remove(file, "5 - Motion", "Enabled", "Strafe Roll", "Turn Roll", "Response", "Roll Response",
+                "Camera Lag Distance", "Camera Lag Response");
 
-            bool migratedEnabled = oldEnabled.Value;
-            float migratedOverall = oldOverall.Value;
-            float migratedRumble = oldRumble.Value;
-            float migratedLong = oldLong.Value;
-            float migratedMax = oldMax.Value;
-            float migratedFreq = oldFreq.Value;
-            float migratedSecondary = oldSecondary.Value;
-            float migratedPosition = oldPosition.Value;
-            float migratedImpact = oldImpact.Value;
-            float migratedImpactDuration = oldImpactDuration.Value;
-            float migratedImpactThreshold = oldImpactThreshold.Value;
-            bool migratedDirectional = oldDirectional.Value;
-            float migratedRoll = oldRoll.Value;
-
-            file.Remove(oldEnabled.Definition);
-            file.Remove(oldOverall.Definition);
-            file.Remove(oldRumble.Definition);
-            file.Remove(oldLong.Definition);
-            file.Remove(oldMax.Definition);
-            file.Remove(oldFreq.Definition);
-            file.Remove(oldSecondary.Definition);
-            file.Remove(oldPosition.Definition);
-            file.Remove(oldImpact.Definition);
-            file.Remove(oldImpactDuration.Definition);
-            file.Remove(oldImpactThreshold.Definition);
-            file.Remove(oldDirectional.Definition);
-            file.Remove(oldRoll.Definition);
-
-            // Remove every abandoned Camera Overhaul experiment.
-            Remove(file, "2 - Collision", "Enabled");
-            Remove(file, "2 - Collision", "Recovery Response");
-            Remove(file, "2 - Collision", "Release Delay");
-
-            Remove(file, "3 - Occlusion", "Enabled");
-            Remove(file, "3 - Occlusion", "Fade Occluders");
-            Remove(file, "3 - Occlusion", "Occluder Alpha");
-            Remove(file, "3 - Occlusion", "Dither Occluders");
-            Remove(file, "3 - Occlusion", "Dither Visibility");
-            Remove(file, "3 - Occlusion", "Fade Response");
-            Remove(file, "3 - Occlusion", "Ignore Small Obstacles");
-            Remove(file, "3 - Occlusion", "Small Obstacle Max Volume");
-            Remove(file, "3 - Occlusion", "Thin Obstacle Max Thickness");
-
-            Remove(file, "3 - Player Follow", "Enabled");
-            Remove(file, "3 - Player Follow", "Maximum Lag Distance");
-            Remove(file, "3 - Player Follow", "Response");
-            Remove(file, "3 - Player Follow", "Maximum Horizontal Lag");
-            Remove(file, "3 - Player Follow", "Vertical Response");
-            Remove(file, "3 - Player Follow", "Maximum Vertical Lag");
-            Remove(file, "3 - Player Follow", "Horizontal Catch-up Response");
-            Remove(file, "3 - Player Follow", "Horizontal Deadzone");
-            Remove(file, "3 - Player Follow", "Maximum Horizontal Lead");
-            Remove(file, "3 - Player Follow", "Vertical Catch-up Response");
-            Remove(file, "3 - Player Follow", "Vertical Deadzone");
-            Remove(file, "3 - Player Follow", "Maximum Vertical Lead");
-
-            Remove(file, "4 - Zoom", "Enabled");
-            Remove(file, "4 - Zoom", "Response");
-
-            Remove(file, "5 - Motion", "Enabled");
-            Remove(file, "5 - Motion", "Strafe Roll");
-            Remove(file, "5 - Motion", "Turn Roll");
-            Remove(file, "5 - Motion", "Response");
-            Remove(file, "5 - Motion", "Roll Response");
-            Remove(file, "5 - Motion", "Camera Lag Distance");
-            Remove(file, "5 - Motion", "Camera Lag Response");
-
+            // The first settings keep the values someone had in Shake It Up.
             ShakeEnabled = file.Bind(
-                "1 - Shake", "Enabled", migratedEnabled,
+                "1 - Shake", "Enabled", Old(file, "General", "Enabled", true),
                 "Enable the Wire's Shake It Up camera-shake rework.");
             OverallStrength = Float(file, "1 - Shake", "Overall Strength",
-                migratedOverall, 0f, 2f, "Master multiplier for camera shake.");
+                Old(file, "General", "Overall Strength", 0.5f), 0f, 2f, "Master multiplier for camera shake.");
             RumbleStrength = Float(file, "1 - Shake", "Rumble Strength",
-                migratedRumble, 0f, 2f, "Strength of sustained shake after the initial impact.");
+                Old(file, "Rumble", "Rumble Strength", 0.85f), 0f, 2f, "Strength of sustained shake after the initial impact.");
             LongShakeSoftening = Float(file, "1 - Shake", "Long Shake Softening",
-                migratedLong, 0f, 1f, "Prevents long vanilla shakes from becoming absurdly strong.");
+                Old(file, "Rumble", "Long Shake Softening", 0.8f), 0f, 1f, "Prevents long vanilla shakes from becoming absurdly strong.");
             MaxRumbleDegrees = Float(file, "1 - Shake", "Max Rumble Degrees",
-                migratedMax, 0.1f, 4f, "Approximate cap for sustained rotational shake.");
+                Old(file, "Rumble", "Max Rumble Degrees", 1.25f), 0.1f, 4f, "Approximate cap for sustained rotational shake.");
             FrequencyMultiplier = Float(file, "1 - Shake", "Frequency Multiplier",
-                migratedFreq, 0.25f, 2f, "Speed of sustained shake.");
+                Old(file, "Rumble", "Frequency Multiplier", 0.9f), 0.25f, 2f, "Speed of sustained shake.");
             SecondaryMotion = Float(file, "1 - Shake", "Secondary Motion",
-                migratedSecondary, 0f, 1f, "Subtle second motion layer for less mechanical shake.");
+                Old(file, "Rumble", "Secondary Motion", 0.18f), 0f, 1f, "Subtle second motion layer for less mechanical shake.");
             PositionShake = Float(file, "1 - Shake", "Position Shake",
-                migratedPosition, 0f, 0.08f, "Small positional shake in metres.");
+                Old(file, "Rumble", "Position Shake", 0.018f), 0f, 0.08f, "Small positional shake in metres.");
             ImpactStrength = Float(file, "1 - Shake", "Impact Strength",
-                migratedImpact, 0f, 2f, "Strength of the short initial impact punch.");
+                Old(file, "Impact", "Impact Strength", 1f), 0f, 2f, "Strength of the short initial impact punch.");
             ImpactDuration = Float(file, "1 - Shake", "Impact Duration",
-                migratedImpactDuration, 0.05f, 0.5f, "Length of the initial impact kick.");
+                Old(file, "Impact", "Impact Duration", 0.18f), 0.05f, 0.5f, "Length of the initial impact kick.");
             ImpactThreshold = Float(file, "1 - Shake", "Impact Threshold",
-                migratedImpactThreshold, 0f, 1f, "Tiny shakes below this strength do not receive an extra impact.");
+                Old(file, "Impact", "Impact Threshold", 0.12f), 0f, 1f, "Tiny shakes below this strength do not receive an extra impact.");
             DirectionalImpact = file.Bind(
-                "1 - Shake", "Directional Impact", migratedDirectional,
+                "1 - Shake", "Directional Impact", Old(file, "Impact", "Directional Impact", true),
                 "Bias the initial kick away from the shake source.");
             RollStrength = Float(file, "1 - Shake", "Roll Strength",
-                migratedRoll, 0f, 1f, "Roll added to impacts. Zero avoids nausea.");
+                Old(file, "Impact", "Roll Strength", 0f), 0f, 1f, "Roll added to impacts. Zero avoids nausea.");
 
             SmoothZoomEnabled = file.Bind(
                 "2 - Smooth Zoom", "Enabled", true,
@@ -205,10 +124,7 @@ namespace WiresShakeItUp
                 "3 - Depth of Field", "Near Blur", true,
                 "Blur things between the camera and your character, like grass or a branch right at the lens.");
             // Up to 0.2.2 this was "Aperture" with 30 as the default. A value someone picked is kept.
-            ConfigEntry<float> oldAperture = file.Bind(
-                "3 - Depth of Field", "Aperture", 30f, "Legacy migration value.");
-            float pickedAperture = oldAperture.Value;
-            file.Remove(oldAperture.Definition);
+            float pickedAperture = Old(file, "3 - Depth of Field", "Aperture", 30f);
             DofAperture = Float(file, "3 - Depth of Field", "Aperture (mm)",
                 13.5f, 1f, 150f,
                 "Lens opening in millimetres. 13.5 is an f/1.4 camera lens at Valheim's 65 degree view, 8 a wide open pupil in the dark. Higher blurs more.");
@@ -273,15 +189,19 @@ namespace WiresShakeItUp
                         max)));
         }
 
-        private static void Remove(
-            ConfigFile file,
-            string section,
-            string key)
+        // The value of a setting that has moved, taken out of the file.
+        private static T Old<T>(ConfigFile file, string section, string key, T value)
         {
-            // BepInEx only lets go of a line in the file once it has been bound.
-            var gone = new ConfigDefinition(section, key);
-            file.Bind(gone, "");
-            file.Remove(gone);
+            ConfigEntry<T> old = file.Bind(section, key, value, "");
+            T kept = old.Value;
+            file.Remove(old.Definition);
+            return kept;
+        }
+
+        // BepInEx only lets go of a line in the file once it has been bound.
+        private static void Remove(ConfigFile file, string section, params string[] keys)
+        {
+            foreach (string key in keys) Old(file, section, key, "");
         }
 
         private static void Hook<T>(
@@ -289,7 +209,7 @@ namespace WiresShakeItUp
         {
             entry.SettingChanged += delegate
             {
-                ShakeEngine.ResetTransient();
+                ShakeEngine.Reset();
                 ZoomEngine.Reset();
                 CollisionAutoZoomEngine.Reset();
             };

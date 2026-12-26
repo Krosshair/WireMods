@@ -9,7 +9,7 @@ namespace WiresShakeItUp
         [HarmonyPostfix]
         private static void Postfix()
         {
-            ShakeEngine.ResetTransient();
+            ShakeEngine.Reset();
         }
     }
 

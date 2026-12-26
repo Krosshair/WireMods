@@ -3,7 +3,6 @@
 Better depth of field and motion blur, less annoying camera shake and smooth zoom. Client side.
 
 [img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresCameraTweaks/images/lensblur.jpg[/img]
-[i]The blur is exaggerated in this screenshot. The default is weaker.[/i]
 
 [size=5][b]Depth of field[/b][/size]
 

@@ -9,12 +9,11 @@ using DepthOfField = UnityStandardAssets.ImageEffects.DepthOfField;
 
 namespace WiresShakeItUp
 {
-    // Lens effect on the main camera: depth of field measured like a real
-    // lens (diopters). Replaces Valheim's DoF while
-    // the in-game Depth of Field setting is on. Drawn inside Valheim's post processing, after its
-    // anti-aliasing (or the upscaler) and before bloom, tonemapping and grain, so blurred lights
-    // keep their brightness and the grain stays sharp. If the shader bundle can't
-    // load, Valheim's DoF stays with the smoothed focus from DepthOfFieldPatch.
+    // Lens effect on the main camera: depth of field measured like a real lens (diopters). Replaces
+    // Valheim's DoF while the in-game Depth of Field setting is on. Drawn inside Valheim's post
+    // processing, after its anti-aliasing (or the upscaler) and before bloom, tonemapping and grain, so
+    // blurred lights keep their brightness and the grain stays sharp. If the shader bundle can't load,
+    // Valheim's DoF stays with the smoothed focus from DepthOfFieldPatch.
     internal sealed class LensEffect : MonoBehaviour
     {
         private const string BundleResource = "wirecameratweaks.bundle";

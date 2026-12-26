@@ -4,8 +4,6 @@ Better depth of field and motion blur, less annoying camera shake and smooth zoo
 
 ![Wire's Camera Tweaks](https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresCameraTweaks/images/lensblur.jpg)
 
-*The blur is exaggerated in this screenshot. The default is weaker.*
-
 ## Depth of field
 
 Valheim's depth of field can't focus on anything closer than 15 metres, so it does very little indoors. This replaces it with one that works like a camera: it focuses on whatever is in the middle of your screen, and things blur more the further they are from that. If you look into the distance, the distance is sharp.

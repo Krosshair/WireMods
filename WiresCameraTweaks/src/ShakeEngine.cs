@@ -329,7 +329,7 @@ namespace WiresShakeItUp
                    ModConfig.ShakeEnabled.Value;
         }
 
-        internal static void ResetTransient()
+        internal static void Reset()
         {
             _phase = 0f;
             _kickRemaining = 0f;
@@ -341,11 +341,6 @@ namespace WiresShakeItUp
             _lastImpactTime = -999f;
             _lastSource = Vector3.zero;
             _hasLastSource = false;
-        }
-
-        internal static void Reset()
-        {
-            ResetTransient();
         }
     }
 }

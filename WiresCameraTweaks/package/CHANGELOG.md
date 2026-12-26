@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+* Fixed: repeated outlines next to the edges of things, like a tower against the sky, when turning the camera quickly with motion blur on.
+* Changed: the camera shake settings are listed in a sensible order, starting with Enabled.
+
 ## 0.4.0
 
 * Added motion blur that replaces Valheim's while Motion Blur is on in the graphics settings. Moving things now blur softly past their edges instead of keeping a hard, jagged outline.
