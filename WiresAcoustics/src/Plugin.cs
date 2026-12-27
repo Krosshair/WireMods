@@ -16,7 +16,7 @@ namespace WiresAcoustics
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "wire.valheim.acoustics";
-        public const string Version = "0.11.1";
+        public const string Version = "0.12.0";
         internal static ManualLogSource Log;
         internal static ConfigEntry<bool> Enabled, RoomReverb, Occlusion, Hrtf, RealDistance, DynamicMix, AdaptiveMix, MasterPeak;
         internal static ConfigEntry<bool> TravelTime, DopplerOn, Air, Wind, Placement, VoiceChatOn, RandomLoopPhase;
@@ -55,7 +55,7 @@ namespace WiresAcoustics
             Air = Setting("General", "Air", true, "The further a sound travels, the more of its highs the air takes away (by the weather).");
             Wind = Setting("General", "Wind", true, "Wind carries positional world sounds downwind and weakens them upwind over distance. The contribution fades with the listener's measured shelter behind walls, buildings and terrain; fully sheltered sounds use ordinary distance and wall attenuation.");
             Placement = Setting("General", "Sound placement", true,
-                "Sounds come from where they're made: a weapon's hand, a door's hinge, a chest's lid, the part of a station you used, a bird up in the open air, a falling creature's body, your own unplaced sounds at you. Off: where the game plays them.");
+                "Sounds come from where they're made: a weapon's hand, a door's hinge, a chest's lid, the part of a station you used, a bird up in the open air, a falling creature's body, your own unplaced sounds at you, footsteps as each foot lands. Off: where the game plays them.");
             VoiceChatOn = Setting("General", "Voice chat", true, "Proximity voice chat (if installed) is placed, muffled by walls and dulled by distance like any sound.");
             RandomLoopPhase = Setting("General", "Random loop start", true,
                 "Independent continuous world sounds (fires, sconces, machines) start at random positions within their loops instead of all playing in sync. Music, ambience and UI are unaffected.");
@@ -102,6 +102,7 @@ namespace WiresAcoustics
         {
             AcousticFilter.ReleaseAll();
             PlayerSounds.RestoreAll();
+            Steps.RemoveAll();
             Ambience.RestorePlaced();
             Room.Shutdown();
             Batch.Shutdown(); Starts.Shutdown();

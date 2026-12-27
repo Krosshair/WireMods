@@ -101,6 +101,13 @@ namespace WiresAcoustics
             // corners) go to the worker threads (Batch) and it glides open if one is better. A playing
             // loop is checked there entirely and glides to its value.
             if (f != null) Area.Measure(f, sound);
+            // before it starts: a sound inside the ground is put on top of it (TerrainAudio.Lift)
+            if (!result.Ready && !src.isPlaying && Plugin.Placement.Value && TerrainAudio.Lift(ref to))
+            {
+                sound.position = to;
+                d = to - from;
+                dist = d.magnitude;
+            }
             Block block = Block.Clear;
             // your own sounds (footsteps, swings, your gear): nothing stands between your head and
             // your own body, so no check (three rays each, at every step)

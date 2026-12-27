@@ -203,7 +203,7 @@ namespace WiresAcoustics
             owner.Detached = true;
         }
 
-        private static void DestroyRoot(Object obj)
+        internal static void DestroyRoot(Object obj)
         {
             if (ByPrefab.Count != 0 && obj is GameObject go)
             {

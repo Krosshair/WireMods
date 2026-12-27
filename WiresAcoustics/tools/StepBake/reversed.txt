@@ -1,0 +1,12 @@
+Jog New
+Jog backward
+PickAxe Jog
+Atgeir Jog
+Battleaxe Jog
+CrossbowJog
+Walk New Staff
+Greatsword Jog
+Magic Item Jog
+Feaster Jog
+Scythe Jog
+Encumbered walk

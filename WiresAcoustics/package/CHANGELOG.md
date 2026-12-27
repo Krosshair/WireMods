@@ -1,3 +1,11 @@
+## 0.12.0
+
+* Improved: footsteps play the moment a foot touches the ground, where it touches it, for every foot: four-legged creatures, turning on the spot and shuffling included, off screen too. Each foot sounds like what it lands on, a gentle step is quieter than a walking one, and they carry as far as any other sound. Dust and splashes come with them. Creatures without feet, swimming and jump landings are unchanged.
+* Improved: heavier creatures have louder footsteps, going by the weight Valheim gives them, and starred ones louder still. You will hear a lox, a troll or an abomination coming.
+* Fixed: sounds from inside the ground, like a lox's foot sunk into a slope, being muffled. They now come from on top of it. Sounds behind a hill are muffled as before.
+* Fixed: footstep sounds cutting off early when lots of creatures are moving.
+* Fixed: footsteps going quiet or missing after a jump, on a quick turn and when you move onto different ground.
+
 ## 0.11.1
 
 * Removed: the Debug log and Audio dropout trace settings.

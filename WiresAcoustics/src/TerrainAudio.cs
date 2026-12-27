@@ -23,6 +23,17 @@ namespace WiresAcoustics
             s_current = __state;
         }
 
+        // clear of the ground, the three wall lines included (Occlusion.Lines)
+        private const float Clearance = .16f;
+
+        // A sound inside the ground would be muffled by the very ground it's in: it goes on top.
+        internal static bool Lift(ref Vector3 at)
+        {
+            if (!Heightmap.GetHeight(at, out float ground) || at.y >= ground + Clearance) return false;
+            at.y = ground + Clearance;
+            return true;
+        }
+
         internal static float RaisedSurfaceHeight(float originalY,
             float raiseDelta, bool hasCurrentHeight, float currentHeight)
         {
@@ -34,7 +45,7 @@ namespace WiresAcoustics
             float y = originalY + Mathf.Max(0f, raiseDelta);
             if (hasCurrentHeight)
                 y = Mathf.Max(y, currentHeight);
-            return y + .16f;
+            return y + Clearance;
         }
 
         // The piece you are placing: Player.PlacePiece plays its place effect at the build spot after

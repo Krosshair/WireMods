@@ -779,11 +779,15 @@ namespace WiresAcoustics
             if (prime) flags |= NativeAudio.Prime;
             if (m_active && (ReferenceEquals(m_nativeRelay, null) || (m_relayEnabled && m_nativeRelay.Armed)))
                 flags |= NativeAudio.Active;
+            float gain = m_targetGain * DistanceGain * SourceLevel;
             return new NativeAudio.Inputs
             {
-                Flags = flags, Gain = m_targetGain * DistanceGain * SourceLevel,
+                Flags = flags, Gain = gain,
                 Cutoff = m_targetCutoff, Air = AirDistance, Dip = GroundDipDb, Hz = GroundDipHz,
-                X = m_dx, Y = m_dy, Z = m_dz, Width = Width, Top = m_targetTop
+                X = m_dx, Y = m_dy, Z = m_dz, Width = Width,
+                // the native DSP passes a sound through untouched when nothing takes from it, boosts
+                // included: a top a hair under full keeps it working on one
+                Top = gain > 1.001f ? Mathf.Min(m_targetTop, .998f) : m_targetTop
             };
         }
 
@@ -1007,7 +1011,7 @@ namespace WiresAcoustics
             float glide = Glide(frames);
             bool air = AirFilter(glide, restartAir), dip = DipFilter(glide, restartAir);
             m_primed = false;
-            if (!air && !dip && m_gain >= .999f && tg >= .999f && m_cutoff >= 20000f && tc >= 20000f && m_top >= .999f && tt >= .999f)
+            if (!air && !dip && m_gain >= .999f && m_gain <= 1.001f && tg >= .999f && tg <= 1.001f && m_cutoff >= 20000f && tc >= 20000f && m_top >= .999f && tt >= .999f)
             {
                 // Untouched; the filter state follows the signal so closing it later doesn't click.
                 for (int c = 0; c < channels && data.Length >= channels; c++) m_state[c] = m_state[c + MaxChannels] = data[data.Length - channels + c];
