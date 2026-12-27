@@ -1,3 +1,7 @@
+## 1.0.2
+
+- Fixed: swapping an item to the hotbar with a number key made a loud click on top of the item move sound. It now sounds like moving an item by hand.
+
 ## 1.0.1
 
 - Fixed: the rename box no longer suggests another keyword once the name already connects to something.

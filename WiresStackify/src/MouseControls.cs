@@ -26,6 +26,7 @@ namespace WiresStackify
         private static readonly AccessTools.FieldRef<InventoryGui, Container> CurrentContainer = AccessTools.FieldRefAccess<InventoryGui, Container>("m_currentContainer");
         private static readonly System.Reflection.MethodInfo SetupDrag = AccessTools.Method(typeof(InventoryGui), "SetupDragItem");
         private static readonly System.Reflection.MethodInfo Selected = AccessTools.Method(typeof(InventoryGui), "OnSelectedItem");
+        private static readonly EffectList Silent = new EffectList();
 
         private static void PlayMoveSound(InventoryGui gui)
         {
@@ -323,13 +324,14 @@ namespace WiresStackify
             InventoryGrid pg = PlayerGrid(gui);
             Vector2i hot = new Vector2i(k, 0);
             if (inv == Inv(pg) && pos == hot) return;
-            ItemDrop.ItemData there = Inv(pg).GetItemAt(k, 0);
-            int had = item.m_stack;
-            SetupDrag.Invoke(gui, new object[] { item, inv, item.m_stack });
-            Selected.Invoke(gui, new object[] { pg, there, hot, InventoryGrid.Modifier.Select });
+            // Picking up and putting down each make the move sound. Here both land in the same frame,
+            // so only the putting down is heard.
+            EffectList sound = gui.m_moveItemEffects;
+            gui.m_moveItemEffects = Silent;
+            try { SetupDrag.Invoke(gui, new object[] { item, inv, item.m_stack }); }
+            finally { gui.m_moveItemEffects = sound; }
+            Selected.Invoke(gui, new object[] { pg, Inv(pg).GetItemAt(k, 0), hot, InventoryGrid.Modifier.Select });
             if (DragItem(gui) != null) ClearDrag(gui);
-            // as a UI sound, like your pickups and drops, only when something moved
-            if (Inv(pg).GetItemAt(k, 0) != there || item.m_stack != had) StackifyEffects.PlayUi(gui.m_moveItemEffects);
         }
 
         private static bool At(InventoryElement element, out InventoryGrid grid, out Vector2i pos)
