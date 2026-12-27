@@ -8,7 +8,7 @@ Better depth of field and motion blur, less annoying camera shake and smooth zoo
 
 Valheim's depth of field can't focus on anything closer than 15 metres, so it does very little indoors. This replaces it with one that works like a camera: it focuses on whatever is in the middle of your screen, and things blur more the further they are from that. If you look into the distance, the distance is sharp.
 
-It works on enemies too. When you look at your character from the front, with their head near the middle of the screen, it focuses on them. When you look past them into the distance they go a little soft, like everything else that close. If you don't like that, turn off Near Blur and only things further away blur.
+It works on enemies too. When you look at your character from the front, it focuses on them. From behind you could be looking at them or past them, so both stay sharp and the rest blurs less. Zoom in close behind them and they go soft, because then you're looking past them. If you don't like that, turn off Near Blur and only things further away blur.
 
 You need Depth of Field turned on in Valheim's graphics settings. If it's too strong or too weak, change Aperture in the config (default 13.5, higher blurs more). If you'd rather have Valheim's blur, set Quality to Vanilla.
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.3
+
+* Fixed: depth of field focuses on things right in front of your character too, like a chair or an open gate.
+* Changed: when you look at your character from the front, they are in focus from closer up too.
+* Added: depth of field adapts to what you're looking at. When you could be looking at your character or past them, like from behind, both stay sharp and the rest blurs less.
+* Fixed: hard, shimmering lines at the outlines of blurred things, and around sharp things in front of a blurred background.
+
 ## 0.4.2
 
 * Changed: depth of field blurs in both directions from what you look at, like a camera. Things nearer than that blur too, your own character included. Near Blur turns that side off.

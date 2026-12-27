@@ -27,6 +27,11 @@ namespace WiresShakeItUp
         // (half of it, tan 1 / (2 tan 30)). The size Cyberpunk's Focus mod probes.
         private const float FocusRadius = 0.01512f;
 
+        // How far off the centre the player's head is while you still look at them, and when you look past them,
+        // in picture heights. Measured on screenshots.
+        private const float AtPlayer = 0.29f;
+        private const float PastPlayer = 0.46f;
+
         private static Material _material;
         private static bool _loadTried;
 
@@ -41,7 +46,6 @@ namespace WiresShakeItUp
         private RenderTexture _focusA;
         private RenderTexture _focusB;
         private float _lastTime = -1f;
-        private bool _onPlayer;
         private Vector2 _jitter;
         private WideLensEffect _wide;
         private MotionBlurEffect _motion;
@@ -59,7 +63,6 @@ namespace WiresShakeItUp
         private static readonly int TileOutId = Shader.PropertyToID("_WireTileOut");
         private static readonly int TileScaleId = Shader.PropertyToID("_WireTileScale");
         private static readonly int JitterId = Shader.PropertyToID("_WireJitter");
-        private static readonly int ExcludeId = Shader.PropertyToID("_WireExclude");
         private static readonly int PlayerId = Shader.PropertyToID("_WirePlayer");
         private static readonly int OnPlayerId = Shader.PropertyToID("_WireOnPlayer");
         private static readonly int KInId = Shader.PropertyToID("_WireKIn");
@@ -192,7 +195,7 @@ namespace WiresShakeItUp
             if (rt == null || !rt.IsCreated())
             {
                 Release(ref rt);
-                rt = new RenderTexture(1, 1, 0, RenderTextureFormat.RFloat) { hideFlags = HideFlags.HideAndDontSave };
+                rt = new RenderTexture(1, 1, 0, RenderTextureFormat.RGFloat) { hideFlags = HideFlags.HideAndDontSave };
                 rt.Create();
             }
             return rt;
@@ -220,18 +223,14 @@ namespace WiresShakeItUp
             m.SetFloat(KInId, reset ? 1f : Blend(dt, ModConfig.DofBlurInTime.Value));
             m.SetFloat(KOutId, reset ? 1f : Blend(dt, ModConfig.DofClearTime.Value));
 
-            float exclude = 0f, playerDepth = 1f;
-            bool onPlayer = false;
+            float playerDepth = 1f, looking = 0f;
             float farCap = 1e6f;
             Player player = Player.m_localPlayer;
             if (player != null)
             {
                 // With the camera in their head (first person) there is no player to focus on.
                 if (Vector3.Distance(transform.position, player.GetHeadPoint()) >= PlayerRadius)
-                {
-                    exclude = Vector3.Distance(transform.position, player.GetCenterPoint()) + PlayerRadius;
-                    onPlayer = IsSubject(player, out playerDepth);
-                }
+                    looking = Looking(player, out playerDepth);
                 // Steering a ship keeps focus out at Valheim's ship minimum.
                 if (player.GetControlledShip() != null)
                     farCap = 1f / Mathf.Max(_effects.m_dofMinDistanceShip, 1f);
@@ -266,10 +265,8 @@ namespace WiresShakeItUp
                 m.SetVector(TileScaleId, new Vector4(w / (16f * bw), h / (16f * bh), w / (4f * aw), h / (4f * ah)));
             }
             m.SetVector(JitterId, steady ? _jitter : Vector2.zero);
-            _onPlayer = onPlayer;
-            m.SetFloat(ExcludeId, exclude);
             m.SetFloat(PlayerId, 1f / playerDepth);
-            m.SetFloat(OnPlayerId, onPlayer ? 1f : 0f);
+            m.SetFloat(OnPlayerId, looking);
             m.SetFloat(FarCapId, farCap);
 
             RenderTexture oldFocus = Focus(ref _focusA);
@@ -280,7 +277,7 @@ namespace WiresShakeItUp
             m.SetTexture(FocusId, newFocus);
 
             // Every pixel's blur radius, worked out once for all the steps below.
-            RenderTexture coc = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.RHalf, RenderTextureReadWrite.Linear);
+            RenderTexture coc = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear);
             coc.filterMode = FilterMode.Point;
             Graphics.Blit(null, coc, m, 7);
             m.SetTexture(CocId, coc);
@@ -341,19 +338,20 @@ namespace WiresShakeItUp
             Graphics.Blit(src, _material, pass);
         }
 
-        // Like a camera that looks for faces in the middle of the picture. Valheim keeps the view 0.4 m off
-        // the player's eyes, so zoomed in close you look past them and what is there gets the focus.
-        // Valheim turns their head after your view up to 90 degrees to either side: then they look at
-        // something with you. Past that you look at them. Once picked they may move out a little further, so
-        // the bobbing of a step doesn't flip the focus.
-        private bool IsSubject(Player player, out float depth)
+        // How likely you look at the player: 0 no, 0.5 can't tell, 1 yes. From behind they look the same way
+        // as you, so it could be either; the more the camera is in front of them, the likelier it's them.
+        // Once their head slides towards the edge of the picture you look past them.
+        private float Looking(Player player, out float depth)
         {
             Vector3 head = _camera.WorldToViewportPoint(player.GetHeadPoint());
             depth = Mathf.Max(head.z, _camera.nearClipPlane);
+            if (player.IsDead() || head.z <= 0f)
+                return 0f;
             var off = new Vector2((head.x - 0.5f) * _camera.aspect, head.y - 0.5f); // picture heights
-            if (player.IsDead() || head.z <= 0f || off.magnitude > (_onPlayer ? 0.18f : 1f / 6f)) // the middle third
-                return false;
-            return Vector3.Dot(player.transform.forward, transform.forward) < 0f;
+            float front = Mathf.Max(0f, -Vector3.Dot(player.transform.forward, transform.forward));
+            float looking = Mathf.InverseLerp(PastPlayer, AtPlayer, off.magnitude) * (0.5f + 0.5f * front);
+            // Without near blur they stay sharp anyway, so "can't tell" needs nothing.
+            return ModConfig.DofNearBlur.Value ? looking : Mathf.Max(0f, 2f * looking - 1f);
         }
 
         // Fraction to move this frame so a change is 95% done after `settle` seconds.
