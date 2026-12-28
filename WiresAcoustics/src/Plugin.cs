@@ -16,7 +16,7 @@ namespace WiresAcoustics
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "wire.valheim.acoustics";
-        public const string Version = "0.12.0";
+        public const string Version = "0.12.1";
         internal static ManualLogSource Log;
         internal static ConfigEntry<bool> Enabled, RoomReverb, Occlusion, Hrtf, RealDistance, DynamicMix, AdaptiveMix, MasterPeak;
         internal static ConfigEntry<bool> TravelTime, DopplerOn, Air, Wind, Placement, VoiceChatOn, RandomLoopPhase;
@@ -75,7 +75,7 @@ namespace WiresAcoustics
             MasterPeak = Setting("Tuning", "Master peak protection", true, "Linked peak protection on the master mix: preserves ordinary levels and stereo image, limits extreme sample peaks at the master compressor output without long recovery. No extra playback latency.", null, true);
             MasterPeak.SettingChanged += (_, __) => NativeAudio.SetMasterPeak(MasterPeak.Value);
             OpenPanelArea.Load();
-            ConfigureVoices();
+            Voices.Raise();
             using (System.IO.Stream s = typeof(Plugin).Assembly.GetManifestResourceStream("ku100.bin")) Ears.Load(s);
             Ears.Use(AudioSettings.outputSampleRate);
             EarState.Warm();
@@ -83,19 +83,6 @@ namespace WiresAcoustics
             m_harmony = new Harmony(Guid);
             m_harmony.PatchAll(typeof(Plugin).Assembly);
             Log.LogInfo("Wire's Acoustics " + Version);
-        }
-
-        // Restore Valheim's real-voice budget and default codec pools.
-        // On stock settings no audio-device reset is necessary.
-        private static void ConfigureVoices()
-        {
-            AudioConfiguration c = AudioSettings.GetConfiguration();
-            if (c.numRealVoices != 32)
-            {
-                c.numRealVoices = 32;
-                if (!AudioSettings.Reset(c)) Log.LogWarning("Couldn't restore 32 real voices");
-            }
-            Log.LogInfo("Real voices: " + AudioSettings.GetConfiguration().numRealVoices);
         }
 
         private void OnDestroy()
@@ -111,6 +98,7 @@ namespace WiresAcoustics
             EmitterPool.Clear();
             AcousticFilter.DetachNativeAll();
             NativeAudio.Shutdown();
+            Voices.Restore();
             m_harmony?.UnpatchSelf();
         }
     }

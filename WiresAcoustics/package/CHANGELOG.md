@@ -1,3 +1,7 @@
+## 0.12.1
+
+* Improved: up to 255 sounds play at once instead of Valheim's 32, so in a busy base or a big fight a new sound no longer silences one that's still playing. On Linux and macOS, Valheim's recorded sounds stay at 32.
+
 ## 0.12.0
 
 * Improved: footsteps play the moment a foot touches the ground, where it touches it, for every foot: four-legged creatures, turning on the spot and shuffling included, off screen too. Each foot sounds like what it lands on, a gentle step is quieter than a walking one, and they carry as far as any other sound. Dust and splashes come with them. Creatures without feet, swimming and jump landings are unchanged.
