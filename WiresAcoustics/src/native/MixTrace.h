@@ -1,7 +1,7 @@
-// Diagnostic and HDR-inspired SFX dynamics. Callback tail redirect is an
+// Mixer compressor tap: full-level effects, peak protection on the master. Callback tail redirect is an
 // aligned, atomic five-byte jump; all original FMOD processing remains warm.
 
-static std::atomic<unsigned> adaptiveSeen{0},masterSeen{0},hdrCacheSeen{0};
+static std::atomic<unsigned> masterSeen{0};
 static std::atomic<bool> masterPeakOn{false};
 EXPORT void WireSetMasterPeak(int on){masterPeakOn.store(on!=0,std::memory_order_release);}
 EXPORT unsigned WireMasterPeakSeen(){return masterSeen.load(std::memory_order_relaxed);}
@@ -23,9 +23,6 @@ EXPORT int WireSetMixTrace(int on){
  traceOn.store(on&&ready,std::memory_order_release);
  return ready?1:0;
 }
-EXPORT void WireSetAdaptive(int on){adaptiveOn.store(on!=0,std::memory_order_release);}
-EXPORT unsigned WireAdaptiveSeen(){return adaptiveSeen.load(std::memory_order_relaxed);}
-EXPORT unsigned WireHdrCacheSeen(){return hdrCacheSeen.load(std::memory_order_relaxed);}
 EXPORT void WireTraceStart(int frame,int id,float delay,int kind){
  if(!traceOn.load(std::memory_order_relaxed))return;
  MixPacket p{};p.qpc=nowTicks();p.object=(uint32_t)id;p.kind=kind;p.frame=frame;p.params[0]=delay;tracePublish(p);
@@ -57,9 +54,7 @@ static float traceStats(const float* a,unsigned frames,int ch,float* rms){
 #include "PeakGuard.h"
 static thread_local PeakGuard masterPeak;
 static thread_local void* masterOwner=nullptr;
-static thread_local HdrWindow adaptive;
-static thread_local void* adaptiveOwner=nullptr;
-static thread_local float adaptiveCopy[32768];
+static thread_local float inputCopy[32768];
 using CompressorReadFn=int(*)(void*,float*,float*,unsigned,int,int);
 static CompressorReadFn originalCompressor=nullptr;
 static char* compressorSite=nullptr;
@@ -68,13 +63,11 @@ static constexpr unsigned char compressorOriginal[8]={0xE9,0x0B,0,0,0,0xCC,0xCC,
 static int CompressorTap(void* object,float* in,float* out,unsigned frames,int ch,int outch){
  bool tracing=traceOn.load(std::memory_order_relaxed);
  bool enabled=object&&mixEnabled.load(std::memory_order_relaxed)&&g_enabled.load(std::memory_order_relaxed);
- bool candidate=enabled&&adaptiveOn.load(std::memory_order_relaxed)&&object==traceSfx.load(std::memory_order_acquire);
+ bool candidate=enabled&&object==traceSfx.load(std::memory_order_acquire);
  bool master=enabled&&masterPeakOn.load(std::memory_order_relaxed)&&object==traceMaster.load(std::memory_order_acquire);
  if(object==masterOwner&&!master)masterOwner=nullptr;
- if(object==adaptiveOwner&&!candidate)adaptiveOwner=nullptr;
  if(!object||!in||!out||!frames||ch<1||ch>8||ch!=outch||frames>32768u/(unsigned)ch||(!tracing&&!candidate&&!master))
  {
-  if(object&&(object==traceSfx.load(std::memory_order_relaxed)||object==traceMaster.load(std::memory_order_relaxed))){hdrVoicePeak=0.f;hdrVoiceCount=0;hdrCachedCount=0;}
   return originalCompressor(object,in,out,frames,ch,outch);
  }
  MixPacket p{};p.qpc=tracing?nowTicks():0;p.object=(uintptr_t)object;p.frames=frames;p.channels=ch;
@@ -86,26 +79,22 @@ static int CompressorTap(void* object,float* in,float* out,unsigned frames,int c
   p.kind=object==traceSfx.load(std::memory_order_acquire)?1:object==traceMaster.load(std::memory_order_acquire)?2:object==traceAmbient.load(std::memory_order_acquire)?3:object==traceLarge.load(std::memory_order_acquire)?4:5;
   p.prePeak=traceStats(in,frames,ch,p.pre);p.native=traceNative;p.fallback=traceFallback;p.disabled=traceDisabled;p.registered=g_registered.load(std::memory_order_relaxed);
  }
- if(candidate||master){bool valid=finite(in,(int)frames*ch);candidate&=valid;master&=valid;if(valid)cp(in,adaptiveCopy,(int)frames*ch);}
+ if(candidate||master){bool valid=finite(in,(int)frames*ch);candidate&=valid;master&=valid;if(valid)cp(in,inputCopy,(int)frames*ch);}
  int result=originalCompressor(object,in,out,frames,ch,outch);
  if(!result&&(candidate||master)){
   if(tracing){float tmp[8];p.originalPeak=traceStats(out,frames,ch,tmp);}
   int hz=std::max(8000,g_rate.load(std::memory_order_relaxed));
   if(candidate){
-   if(adaptiveOwner!=object){adaptive=HdrWindow{};adaptiveOwner=object;}
-   adaptive.run(adaptiveCopy,out,frames,ch,hz,hdrVoicePeak);
-   if(hdrVoiceCount&&!adaptiveSeen.load(std::memory_order_relaxed))adaptiveSeen.store(1,std::memory_order_relaxed);
-   if(hdrCachedCount&&!hdrCacheSeen.load(std::memory_order_relaxed))hdrCacheSeen.store(1,std::memory_order_relaxed);
+   // Sound effects at the level the game's compressor gives quiet ones (its 1.6 dB of
+   // makeup) and no gain riding: a loud sound turns nothing else down.
+   constexpr float makeup=1.20226443f;
+   for(unsigned i=0;i<frames*(unsigned)ch;i++)out[i]=inputCopy[i]*makeup;
   }else{
    if(masterOwner!=object){masterPeak=PeakGuard{};masterOwner=object;}
-   masterPeak.run(adaptiveCopy,out,frames,ch,hz);
+   masterPeak.run(inputCopy,out,frames,ch,hz);
    if(!masterSeen.load(std::memory_order_relaxed))masterSeen.store(1,std::memory_order_relaxed);
   }
  }
- if(object==traceSfx.load(std::memory_order_acquire)||object==traceMaster.load(std::memory_order_acquire)){
-  hdrVoicePeak=0.f;hdrVoiceCount=0;hdrCachedCount=0;
- }
- if((result||!candidate)&&object==adaptiveOwner)adaptiveOwner=nullptr;
  if((result||!master)&&object==masterOwner)masterOwner=nullptr;
  if(tracing){if(!result)p.postPeak=traceStats(out,frames,ch,p.post);p.frame=result;tracePublish(p);}
  return result;
@@ -139,5 +128,5 @@ EXPORT int WireInstallCompressorHook(){
 EXPORT int WireRestoreCompressorHook(){
  if(!compressorSite)return 1;
  if(GetCurrentThreadId()!=installThread||!compressorWrite(compressorSite,compressorPatched,compressorOriginal))return 0;
- compressorSite=nullptr;traceOn.store(false);adaptiveOn.store(false);masterPeakOn.store(false);return 1;
+ compressorSite=nullptr;traceOn.store(false);masterPeakOn.store(false);return 1;
 }

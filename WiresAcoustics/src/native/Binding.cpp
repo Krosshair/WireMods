@@ -214,7 +214,7 @@ struct BoundVoice {
  }
 };
 struct Entry {
- void* owner;int id;uint64_t token=0;std::atomic<bool> dispatchEnabled{false};std::atomic<int> sourceId{0};std::atomic<bool> hdrRoute{false};std::atomic<uint64_t> hdrMeta{0x3f800000u};
+ void* owner;int id;uint64_t token=0;std::atomic<bool> dispatchEnabled{false};std::atomic<int> sourceId{0};
  BoundVoice voice;
  Entry(void* owner,int id,int n,int past,int frames):owner(owner),id(id),voice(n,past,frames){}
  Entry(void* owner,int id,int n,int past,int frames,VoiceStorage&& s):owner(owner),id(id),voice(n,past,frames,std::move(s)){}
@@ -234,7 +234,7 @@ static bool g_keepVoiceStorage=true;
 static uint64_t g_nextEntry=0;
 static std::atomic<unsigned> g_registered{0};
 static std::atomic<bool> g_enabled{true};
-static std::atomic<bool> traceOn{false},adaptiveOn{false},mixEnabled{true};
+static std::atomic<bool> traceOn{false},mixEnabled{true};
 static std::atomic<void*> traceSfx{nullptr},traceMaster{nullptr},traceAmbient{nullptr},traceLarge{nullptr};
 static thread_local unsigned traceNative=0,traceFallback=0,traceDisabled=0;
 static size_t index(void* p){uintptr_t a=(uintptr_t)p;return ((a>>4)^(a>>15)^(a>>27))&(BucketCount-1);}
@@ -337,13 +337,6 @@ EXPORT int WireUnbindOwner(void* owner,int id,Entry* handle){
 }
 EXPORT void WireEnableRoute(Entry* e){if(e)e->dispatchEnabled.store(true,std::memory_order_release);}
 EXPORT void WireSetEnabled(int value){g_enabled.store(value!=0,std::memory_order_release);}
-EXPORT void WireSetHdrRoute(Entry* e,int on){if(e)e->hdrRoute.store(on!=0,std::memory_order_relaxed);}
-EXPORT void WireSetHdrMetadata(Entry* e,float scale,int cached){
- if(!e)return;
- if(!std::isfinite(scale)||scale<.3535f||scale>2.829f){scale=1.f;cached=0;}
- uint32_t bits;memcpy(&bits,&scale,4);
- e->hdrMeta.store((uint64_t(cached!=0)<<32)|bits,std::memory_order_release);
-}
 EXPORT int WirePublish(Entry* e,const Inputs* p){return e&&p&&e->voice.publish(*p);}
 EXPORT float WireObservedGain(Entry* e){return e?e->voice.observedGain.load(std::memory_order_relaxed):1.f;}
 EXPORT float WireObservedCutoff(Entry* e){return e?e->voice.observedCutoff.load(std::memory_order_relaxed):22000.f;}
@@ -439,7 +432,6 @@ struct EngineLock {
 };
 #include "TraceRing.h"
 #include "VoiceTrace.h"
-#include "HdrWindow.h"
 static int Dispatch(void* dspState,float* in,float* out,unsigned frames,int ch,int outch){
  // No managed invocation on the native-owned path. For any unrelated
  // owner, format, or unknown graph, invoke the untouched original.
@@ -463,13 +455,6 @@ static int Dispatch(void* dspState,float* in,float* out,unsigned frames,int ch,i
     const float before=capture?(float)(energy(in,(int)frames*ch)/(frames*ch)):0.f;
     bool ok=entry->voice.read(in,out,frames,ch,outch,true);
     if(capture)recordVoice(entry,stamp,frames,ch,before,out,ok);
-    if(ok&&out&&frames&&ch>0&&ch<=8&&ch==outch&&frames<=32768u/(unsigned)ch&&
-       adaptiveOn.load(std::memory_order_relaxed)&&mixEnabled.load(std::memory_order_relaxed)&&
-       entry->hdrRoute.load(std::memory_order_relaxed)){
-     uint64_t meta=entry->hdrMeta.load(std::memory_order_acquire);
-     uint32_t bits=(uint32_t)meta;float scale;memcpy(&scale,&bits,4);
-     observeHdr(out,frames*ch,scale,(meta>>32)!=0);
-    }
     if(ok){if(tracing)++traceNative;if(!(g_routeSeen.load(std::memory_order_relaxed)&1))g_routeSeen.fetch_or(1,std::memory_order_relaxed);return 0;}
    }
   }

@@ -1,3 +1,8 @@
+## 0.12.2
+
+* Improved: loud sounds no longer turn the others down. In a fight you can still hear everything and listen to what you like, so busy moments are also louder than before. (Windows)
+* Removed: the Adaptive dynamics setting. Dynamic mix is now called Full detail.
+
 ## 0.12.1
 
 * Improved: up to 255 sounds play at once instead of Valheim's 32, so in a busy base or a big fight a new sound no longer silences one that's still playing. On Linux and macOS, Valheim's recorded sounds stay at 32.

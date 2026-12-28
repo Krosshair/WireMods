@@ -644,7 +644,6 @@ namespace WiresAcoustics
             }
             SpectralPaths.SetSampleRate(s_rate);
             Source = EmitterPool.SourceFor(this);
-            if(Source!=null)m_hdrRadius=HdrProfiles.RadiusScale(Source.maxDistance,Source.spatialBlend);
             // Added from a prefab (not serialized): a plain source without the game's sound-effect
             // component is one of the other placed sounds.
             if (GetComponent<ZSFX>() == null) Kind = Kinds.Other;
@@ -669,7 +668,6 @@ namespace WiresAcoustics
         {
             if (NativeLoopPhaseOnStart && Kind == Kinds.Other)
                 Starts.RandomizeNativeLoop(Source);
-            RefreshHdr();
         }
 
         private void OnDestroy()
@@ -757,15 +755,6 @@ namespace WiresAcoustics
             NativeChanged();
         }
 
-        private float m_hdrRadius=1f;
-        private bool m_hdrRoute;
-        internal void RefreshHdr()
-        {
-            var voice=m_native;
-            if(voice==null||!m_hdrRoute||Source==null)return;
-            float scale=HdrProfiles.ClipScale(Source.clip,out bool cached);
-            voice.SetHdrMetadata((Cue?1f:m_hdrRadius)*scale,cached);
-        }
         private volatile NativeAudio.Voice m_native;
         private PooledSoundRelay m_nativeRelay;
         // 0: untouched, 1: native state, 2: managed state already used.
@@ -798,16 +787,14 @@ namespace WiresAcoustics
             Source.TryGetComponent<PooledSoundRelay>(out m_nativeRelay);
             Component owner = ReferenceEquals(m_nativeRelay, null) ? (Component)this : m_nativeRelay;
             bool engineHook=NativeAudio.EngineHookAvailable;
-            var group = engineHook ? Source.outputAudioMixerGroup : null;
-            m_hdrRoute=group!=null&&group.name=="SFX";
-            NativeAudio.Voice voice = NativeAudio.Voice.Create(owner, NativeInputs(m_snap, !m_primed), engineHook ? Source.GetInstanceID() : 0, m_hdrRoute);
+            NativeAudio.Voice voice = NativeAudio.Voice.Create(owner, NativeInputs(m_snap, !m_primed), engineHook ? Source.GetInstanceID() : 0);
             if (voice == null) return;
             m_native = voice;
             if (System.Threading.Interlocked.CompareExchange(ref m_dspRoute, 1, 0) != 0)
             {
                 m_native = null; voice.Dispose(); return;
             }
-            RefreshHdr();voice.Enable();
+            voice.Enable();
         }
 
         internal void NativeChanged(bool snap = false, bool prime = false)

@@ -1,6 +1,6 @@
 # Wire's Acoustics
 
-**Ray-traced sound for Valheim. Realistic acoustics, spatial audio and HDR mixing: hear the room you're in, the walls around you and the world outside.**
+**Ray-traced sound for Valheim. Realistic acoustics, spatial audio: hear the room you're in, the walls around you and the world outside.**
 
 ![Wire's Acoustics](https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresAcoustics/images/hero.jpg)
 
@@ -40,7 +40,7 @@ Direction follows the camera, as you see it. Distance, travel time, Doppler and 
 * **Independent world sounds:** several fires and machines can be heard at their own positions rather than suppressing one another just because they use the same looping sound. Random loop phases avoid artificial synchronization without affecting music, UI or ambient tracks.
 * **255 sounds at once:** Up to 255 sounds play at once instead of Valheim's 32, so in a busy base or a big fight a new sound no longer silences one that's still playing. On Linux and macOS, Valheim's recorded sounds stay at 32.
 * **HRTF (headphones):** measured human head-related transfer functions from SADIE II provide directional tone, level and interaural delay for positional sounds. Directions blend smoothly as you turn, including front, back, above and below. Known larger sources can have spatial width.
-* **HDR audio:** a Wwise-inspired dynamic loudness window follows the loudest active sound, using its authored radius, cached measured clip normalization and live processed audio level. Loud effects retain their prominence while ordinary sounds retain their normal baseline level. Unrecognized clips use live measurements without a cached normalization.
+* **Full detail:** Loud sounds don't turn quieter ones down. In a fight everything stays there and you pick what to listen to; only the final output is kept from clipping.
 * **Adaptive master peak protection:** limits extreme peaks in the master mix and adapts to repeated overloads to reduce bass distortion when many loud sounds overlap. It uses linked channel gain to preserve the stereo image and adds no lookahead buffer or playback latency.
 * **Extras:** a portal's hum carries through with you, the Mistlands mist no longer lowers the pitch, and the main menu gets the HRTF too.
 
@@ -61,13 +61,13 @@ On compatible 64-bit player builds, native SIMD DSP operates inside Valheim's ex
 
 New sounds are normally prepared within the same game update and begin with their initial acoustic settings already calculated. The mod does not add a separate DSP processing buffer; intentional sound travel time and the game's own audio buffering still apply.
 
-Native SIMD DSP builds are available for Windows x64, Linux x64 and macOS (Intel and Apple Silicon). On Linux, macOS and unrecognized Windows engine builds, processing uses Unity's managed audio callback. Direct FMOD processing, HDR mixing and master peak protection require compatible Windows engine and mixer hooks. The original managed DSP remains available if the native library cannot be used. Actual performance depends on the scene, hardware and settings.
+Native SIMD DSP builds are available for Windows x64, Linux x64 and macOS (Intel and Apple Silicon). On Linux, macOS and unrecognized Windows engine builds, processing uses Unity's managed audio callback. Direct FMOD processing, the full detail mix and master peak protection require compatible Windows engine and mixer hooks. The original managed DSP remains available if the native library cannot be used. Actual performance depends on the scene, hardware and settings.
 
 ## Settings
 
 * **General:** Enabled (master switch), Room reverb, Realistic distance, Muffling, HRTF (headphones), Travel time, Doppler (requires Realistic distance), Air, Wind, Sound placement, Voice chat and Random loop start.
 * **Tuning:** Reverb strength (0-2), HRTF strength (0-1), Muffling strength (0-1.5).
-* **Advanced tuning:** Source-volume rays (0, 4, 8, 16 or 32 additional rays; default 16, adapted to source size and distance), Unshaped source sphere radius (0-3 m; default 0 for point sources), Dynamic mix, Adaptive dynamics and Master peak protection. The last three are enabled by default where compatible mixer hooks are available.
+* **Advanced tuning:** Source-volume rays (0, 4, 8, 16 or 32 additional rays; default 16, adapted to source size and distance), Unshaped source sphere radius (0-3 m; default 0 for point sources), Full detail and Master peak protection. Both are enabled by default where compatible mixer hooks are available.
 
 ## Installation and compatibility
 
@@ -104,7 +104,7 @@ Model choices and tuning values (not measurements or universal physical laws):
 * **Placing:** random bird and insect calls 1 m above whatever is at their spot and not on buildings within 10 m of you (moved out 4 m at a time), your unplaced sounds made placed with a near distance of at least 1 m, a door's sounds 15 cm in from its hinge.
 * **HRTF:** how broad that shape is (2 octaves): the narrow peaks and dips of real ears made everything sound like worse headphones.
 * **Openings:** how big a gap must be to count as an opening (a sphere with 10 cm radius).
-* **HDR and peak protection:** a source-driven loudness window inspired by Wwise, with a 2:1 logical level ratio and 80 ms release. Clip normalization, radius weighting and master peak recovery are tuned for Valheim; this is not Wwise middleware or authored Wwise HDR metadata.
+* **Peak protection:** the level it starts at, its ceiling and how fast it lets go.
 
 Disclaimer: development is AI assisted. Not fully human or AI.
 

@@ -33,7 +33,7 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="ku100.bin" LogicalName="ku100.bin" />
-    <PackResource Include="hdr_envelopes.bin;steps.bin;WireNativeBinding.dll" />
+    <PackResource Include="steps.bin;WireNativeBinding.dll" />
     <PackResource Include="WireNativeBinding-linux-x64.so" />
     <PackResource Include="WireNativeBinding-macos.dylib" />
     <PackResource Include="wireacoustics.bundle" Condition="Exists('wireacoustics.bundle')" />

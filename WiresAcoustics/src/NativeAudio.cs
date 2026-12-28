@@ -52,10 +52,7 @@ namespace WiresAcoustics
         [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
         private static extern int WireRestoreCompressorHook();
         [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
-        private static extern void WireSetAdaptive(int value);
-        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
         private static extern void WireSetMasterPeak(int value);
-        internal static void SetAdaptive(bool value) { if(Available && s_compressorHook)WireSetAdaptive(value?1:0); }
         internal static void SetMasterPeak(bool value) { if(Available && s_compressorHook)WireSetMasterPeak(value?1:0); }
         [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
         private static extern void WireSetMixEnabled(int value);
@@ -93,18 +90,6 @@ namespace WiresAcoustics
         private delegate ulong DWireToken(IntPtr handle);
         private static DWireToken UnixWireToken;
         private static ulong WireToken(IntPtr handle) { return s_windows?WinWireToken(handle):UnixWireToken(handle); }
-        [DllImport(Library, EntryPoint="WireSetHdrRoute", CallingConvention=CallingConvention.Cdecl)]
-        private static extern void WinWireSetHdrRoute(IntPtr handle,int on);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate void DWireSetHdrRoute(IntPtr handle,int on);
-        private static DWireSetHdrRoute UnixWireSetHdrRoute;
-        private static void WireSetHdrRoute(IntPtr handle,int on) { if(s_windows)WinWireSetHdrRoute(handle,on);else UnixWireSetHdrRoute(handle,on); }
-        [DllImport(Library, EntryPoint="WireSetHdrMetadata", CallingConvention=CallingConvention.Cdecl)]
-        private static extern void WinWireSetHdrMetadata(IntPtr handle,float scale,int cached);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate void DWireSetHdrMetadata(IntPtr handle,float scale,int cached);
-        private static DWireSetHdrMetadata UnixWireSetHdrMetadata;
-        private static void WireSetHdrMetadata(IntPtr handle,float scale,int cached) { if(s_windows)WinWireSetHdrMetadata(handle,scale,cached);else UnixWireSetHdrMetadata(handle,scale,cached); }
         [DllImport(Library, EntryPoint="WirePublish", CallingConvention=CallingConvention.Cdecl)]
         private static extern int WinWirePublish(IntPtr handle,Inputs* p);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -214,8 +199,6 @@ namespace WiresAcoustics
             UnixWireUnbindOwner = Bind<DWireUnbindOwner>(module, "WireUnbindOwner");
             UnixWireEnableRoute = Bind<DWireEnableRoute>(module, "WireEnableRoute");
             UnixWireToken = Bind<DWireToken>(module, "WireToken");
-            UnixWireSetHdrRoute = Bind<DWireSetHdrRoute>(module, "WireSetHdrRoute");
-            UnixWireSetHdrMetadata = Bind<DWireSetHdrMetadata>(module, "WireSetHdrMetadata");
             UnixWirePublish = Bind<DWirePublish>(module, "WirePublish");
             UnixWireReadManaged = Bind<DWireReadManaged>(module, "WireReadManaged");
             UnixWireObservedGain = Bind<DWireObservedGain>(module, "WireObservedGain");
@@ -318,7 +301,6 @@ namespace WiresAcoustics
                 if(s_frames<=0)throw new InvalidOperationException("DSP buffer size");
                 s_descriptorHook=s_windows&&TryInstallEngineHook();
                 Available=true;
-                if(s_descriptorHook)HdrProfiles.Load();
                 if(!Ears.SyncNative())throw new InvalidOperationException("Native HRTF table");
                 Ears initial=Ears.Current;
                 if(initial!=null)WireReserveVoiceStorage(initial.N,initial.Past,s_frames,AudioSettings.GetConfiguration().numRealVoices);
@@ -329,11 +311,11 @@ namespace WiresAcoustics
                     Plugin.Log.LogInfo("Native acoustic DSP path available through Unity managed callback; direct FMOD and mixer hooks unavailable");
                     return;
                 }
-                s_mixHook=WireInstallMixHook()==1;SetMixEnabled(Plugin.DynamicMix.Value);
+                s_mixHook=WireInstallMixHook()==1;SetMixEnabled(Plugin.FullDetail.Value);
                 s_compressorHook=s_mixHook&&WireInstallCompressorHook()==1;
-                if(s_compressorHook){SetAdaptive(Plugin.AdaptiveMix.Value);SetMasterPeak(Plugin.MasterPeak.Value);}
-                else Plugin.Log.LogWarning("Mixer adaptive callback unavailable; keeping previous mix");
-                if(!s_mixHook)Plugin.Log.LogWarning("SFX headroom mixer hook unavailable; keeping the game mixer");
+                if(s_compressorHook)SetMasterPeak(Plugin.MasterPeak.Value);
+                else Plugin.Log.LogWarning("Mixer compressor hook unavailable; keeping the previous mix");
+                if(!s_mixHook)Plugin.Log.LogWarning("Mixer hook unavailable; keeping the game mixer");
                 Plugin.Log.LogInfo("Native acoustic DSP path available");
             }
             catch(Exception e)
@@ -388,18 +370,10 @@ namespace WiresAcoustics
             private readonly int m_id;
             private readonly ulong m_token;
             private IntPtr m_handle;
-            private float m_hdrScale=1f;
-            private bool m_hdrCached;
-            internal void SetHdrMetadata(float scale,bool cached)
-            {
-                if(m_handle==IntPtr.Zero||(m_hdrScale==scale&&m_hdrCached==cached))return;
-                m_hdrScale=scale;m_hdrCached=cached;
-                WireSetHdrMetadata(m_handle,scale,cached?1:0);
-            }
             private Voice(IntPtr owner,int id,IntPtr handle)
             {m_owner=owner;m_id=id;m_handle=handle;m_token=WireToken(handle);}
 
-            internal static Voice Create(Component owner,Inputs p,int sourceId,bool hdr)
+            internal static Voice Create(Component owner,Inputs p,int sourceId)
             {
                 if(!Available||owner==null)return null;
                 int id=owner.GetInstanceID();
@@ -411,7 +385,6 @@ namespace WiresAcoustics
                 if(ears==null)return null;
                 IntPtr h=WireBindOwner(native,id,ears.N,ears.Past,s_frames,&p);
                 if(h==IntPtr.Zero)return null;
-                if(s_descriptorHook)WireSetHdrRoute(h,hdr?1:0);
                 return new Voice(native,id,h);
             }
 

@@ -232,14 +232,12 @@ namespace WiresAcoustics
         internal static void Play(AudioSource source)
         {
             if (source.TryGetComponent<PooledSoundRelay>(out var relay)) relay.Armed = true;
-            FilterFor(source)?.RefreshHdr();
             source.Play();
         }
 
         internal static void PlayDelayed(AudioSource source, float delay)
         {
             if (source.TryGetComponent<PooledSoundRelay>(out var relay)) relay.Armed = true;
-            FilterFor(source)?.RefreshHdr();
             // Unity stores PlayDelayed as a negative relative time and adds it
             // to the FMOD clock in a later ProcessScheduledSources call.
             // PlayScheduled stores the absolute deadline instead. Preserve the
