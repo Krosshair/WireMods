@@ -92,7 +92,7 @@ public static class Table
             new Row("Inverse-square falloff", "+0.03 ms", .03f, "subjective"),
             new Row("Remove toon ramp", "+0.08 ms", .08f, "subjective"),
             new Row("Rain streak variation", "+0.03 ms", .03f, "+3"),
-            new Row("Flicker culling", "-0.07 ms", -.07f, "-1"),
+            new Row("Flicker culling", "-0.07 ms", -.07f, "0"),
         };
         float saved = 0, added = 0, better = 0, worse = 0;
         foreach (var row in rows)
@@ -112,7 +112,7 @@ public static class Table
         }
         // most worth it first
         rows = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.ThenBy(System.Linq.Enumerable.ThenByDescending(
-            System.Linq.Enumerable.OrderByDescending(rows, r => r.Worth), r => r.Impact), r => r.Ms));
+            System.Linq.Enumerable.ThenBy(System.Linq.Enumerable.OrderByDescending(rows, r => r.Worth), r => r.Ms >= 0), r => r.Impact), r => r.Ms));
 
         float[] heights = new float[rows.Length];
         float table = Title + 26 + Margin;
