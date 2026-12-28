@@ -1,7 +1,7 @@
 {
     "name": "ValheimWirePatches",
-    "description": "Fixes for vanilla Valheim bugs. Rugs and carpets floating above the floor.",
-    "version_number": "0.1.5",
+    "description": "Fixes for vanilla Valheim bugs.",
+    "version_number": "0.1.6",
     "website_url": "https://github.com/Krosshair/WireMods/tree/main/ValheimWirePatches",
     "dependencies": []
 }

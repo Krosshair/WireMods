@@ -1,3 +1,8 @@
+# 0.1.6
+
+* Fixed: Ashlands grass flickered black here and there as it swayed.
+* The floating rug fix is now off, since Valheim Community Patch has it. You can turn it back on in the settings.
+
 # 0.1.5
 
 * Fixed: rugs and carpets floated above the floor. They now lie on whatever is under them, bumps and stones included.

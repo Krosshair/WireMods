@@ -4,3 +4,7 @@ bin/
 obj/
 *.png
 *.dll
+tools/test/
+src_old*/
+stage*/
+release/

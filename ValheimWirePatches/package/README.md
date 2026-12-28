@@ -10,6 +10,18 @@ Every fix has its own setting. Client-side.
 
 ## Fixes
 
+### Black flecks in Ashlands grass
+
+The grass flickers black here and there as it sways.
+
+Cause: a small texture that tints the grass across the world has a few black pixels in one corner.
+
+Fix: those pixels are painted white, like the rest of it. Done once when you join a world.
+
+## In Valheim Community Patch now
+
+Valheim Community Patch has these too. They're still in this mod, but off. You can turn them on in the settings.
+
 ### Floating rugs
 
 Rugs and carpets hover a few centimetres above the floor.
@@ -17,10 +29,6 @@ Rugs and carpets hover a few centimetres above the floor.
 Cause: the rug models sit a few centimetres above the point they're placed at.
 
 Fix: each model is moved down until its edges touch the floor. Its shape and collision stay the same. Most surfaces are drawn a little above or below where things are placed, so each rug then settles on top of what you see under it: ground bumps, raised stones, planks.
-
-## In Valheim Community Patch now
-
-Valheim Community Patch has these too. They're still in this mod, but off. You can turn them on in the settings.
 
 ### Double click sound
 
