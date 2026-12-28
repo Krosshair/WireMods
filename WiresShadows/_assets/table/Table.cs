@@ -122,7 +122,7 @@ public static class Table
             heights[i] = 14 + 19 * lines;
             table += heights[i] + Gap;
         }
-        const float Notes = 62, Stat = 92;
+        const float Notes = 79, Stat = 92;
         table += Notes;
         float top = Title + Stat + Margin, height = top + 8 + table;
 
@@ -180,7 +180,7 @@ public static class Table
             }
             y += heights[i] + Gap;
         }
-        Write(canvas, "3440 x 1440, RTX 4090, Ryzen 7 9800X3D. Small figures are approximate.\nSettings were timed one at a time in different spots, so they don't add up exactly.\nIf your graphics card is significantly slower than your processor, your game might not gain much.",
+        Write(canvas, "3440 x 1440, RTX 4090, Ryzen 7 9800X3D. Small figures are approximate.\nSettings were timed one at a time in different spots, so they don't add up exactly.\nIf your graphics card is significantly slower than your processor, your game might not gain much.\nVisual impact and \"worth it\" column numbers are made up for dramatic effect.",
             0, y + 2, Width, Notes - 4, 13, Quiet);
         Call("Save", canvas, Width, height, Zoom, file);
     }
