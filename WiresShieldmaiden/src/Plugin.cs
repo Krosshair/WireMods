@@ -8,7 +8,7 @@ namespace WiresShieldmaiden
 {
     // The body, the armour and the stance are set up when a character appears, and the armour is all fitted
     // while the game is loading. Only the arms (Arms.cs) do anything afterwards.
-    [BepInPlugin("wire.valheim.shieldmaiden", "Wire's Shieldmaiden", "1.0.0")]
+    [BepInPlugin("wire.valheim.shieldmaiden", "Wire's Shieldmaiden", "1.0.1")]
     public class Plugin : BaseUnityPlugin
     {
         static ConfigEntry<bool> on;
