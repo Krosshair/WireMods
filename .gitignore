@@ -23,3 +23,7 @@ WiresHealthAwareness/src/heartbeat.wav
 # Local development backups (all mods)
 backup/
 *.bak
+
+# Game-derived meshes and local leftovers of Wire's Shieldmaiden
+WiresShieldmaiden/_assets/
+WiresShieldmaiden/_removed/

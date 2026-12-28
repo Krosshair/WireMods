@@ -1,0 +1,37 @@
+[size=6][b]Wire's Shieldmaiden[/b][/size]
+
+[b]A reshape of the female character body model.[/b]
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresShieldmaiden/images/banner.webp[/img]
+
+[size=5][b]Why[/b][/size]
+
+[list]
+[*]Valheim's female body looks ugly and doesn't read like any woman.
+[*]The reshape mods I found look just as unnatural, only in the other direction, more gooner slop than anything.
+[/list]
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresShieldmaiden/images/before_after.gif[/img]
+
+[size=5][b]What changes[/b][/size]
+
+[list]
+[*][b]The body,[/b] reshaped.
+[*][b]Armor and clothing,[/b] refitted.
+[*][b]Animations,[/b] adjusted.
+[/list]
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresShieldmaiden/images/outfits.gif[/img]
+
+[i]The comparisons are rendered outside the game with the game's own meshes, textures and animations, so the lighting isn't Valheim's.[/i]
+
+[size=5][b]Good to know[/b][/size]
+
+[list]
+[*]Has a live config toggle if you have a config manager.
+[*]Another female body mod that replaces the mesh won't mix with this one.
+[/list]
+
+Disclaimer: development is AI assisted. Not fully human or AI.
+
+Donations: [url=https://ko-fi.com/krosshair]ko-fi.com/krosshair[/url]
