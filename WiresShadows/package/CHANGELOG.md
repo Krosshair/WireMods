@@ -1,3 +1,23 @@
+## 1.0.0
+
+* New: global illumination (off by default): light and colour bounce off surfaces, and smoke, mist, rain and snow are lit by it.
+* New: reflections (off by default): Water SSR, Object SSR and a live sky in water.
+* New: caustics and depth-based refraction (off by default).
+* New: rain streak variation (off by default).
+* New: presets, and instancing and indirect rendering as its own setting.
+* Improved: every light within about 150 m keeps its shadows, with no limit on how many.
+* Improved: smoother frame rate walking up to a base, and no more freeze when one unloads or as you go through a portal.
+* Improved: settings are sorted by what light does, named after their technique, say what they cost and how much they add, and grey out when what they depend on is off. Saved values are kept.
+* Changed: "Point light shadows" has "Vanilla" in place of "Off".
+* Changed: "Coloured GTAO" works without Valheim's GTAO.
+* Changed: with Valheim Community Patch, its loading and unloading fixes are off while this mod is enabled, as this mod does that work.
+* Removed: the Benchmark and "Lit precipitation" settings.
+* Fixed: light and shadow leaking or missing around lamps, fires, new pieces, trees and moving machines.
+* Fixed: lamps further off could take a long while to get their shadows.
+* Fixed: stutters when using doors, item stands and food.
+* Fixed: pieces could blink out for a frame, or look frozen while moved with Perfect Placement or ValheimPlus.
+* Fixed: smoke, rain, snow and mist could be lit or fogged wrongly.
+
 ## 0.9.4
 
 * Fixed: a light could have hard-edged pieces cut out of it that moved with the camera, most visibly the glow of an upgraded weapon.

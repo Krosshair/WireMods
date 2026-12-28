@@ -1,46 +1,8 @@
-using System.Collections.Generic;
 using HarmonyLib;
 using UnityEngine;
-using UnityEngine.Rendering;
 
 namespace WiresShadows
 {
-
-    // The streaming path resets ZDOs just as actual destruction does.
-    [HarmonyPatch(typeof(ZNetScene), "RemoveObjects")]
-    internal static class StreamingRemoval
-    {
-        private sealed class Marker { }
-        private static readonly Marker Token = new Marker();
-        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Component, Marker>
-            Unloaded = new System.Runtime.CompilerServices.ConditionalWeakTable<Component, Marker>();
-        internal static bool IsUnloading(Component c) =>
-            !ReferenceEquals(c, null) && Unloaded.TryGetValue(c, out _);
-
-        private static void ResetForStreaming(ZNetView view)
-        {
-            if (view.TryGetComponent<Piece>(out var piece)) Unloaded.GetValue(piece, _ => Token);
-            if (view.TryGetComponent<ItemDrop>(out var item)) Unloaded.GetValue(item, _ => Token);
-            view.ResetZDO();
-        }
-
-        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
-        {
-            var code = new List<CodeInstruction>(instructions);
-            var reset = AccessTools.Method(typeof(ZNetView), nameof(ZNetView.ResetZDO));
-            int found = -1;
-            for (int i = 0; i < code.Count; i++)
-            {
-                if (!code[i].Calls(reset)) continue;
-                if (found >= 0) return code;
-                found = i;
-            }
-            if (found < 0) return code;
-            code[found].opcode = System.Reflection.Emit.OpCodes.Call;
-            code[found].operand = AccessTools.Method(typeof(StreamingRemoval), nameof(ResetForStreaming));
-            return code;
-        }
-    }
 
     // On lights without a LightLod: tells the cache when they switch on.
     internal sealed class LightWatch : MonoBehaviour
@@ -100,7 +62,9 @@ namespace WiresShadows
         // or eaten (ZNetScene.Destroy clears the ZDO first) is an interaction, not unloading.
         private void OnEnable()
         {
-            if (Item != null) Instancing.RigidRegisterItem(Item);
+            if (Item == null) return; // just added: ItemDropAwake lists it
+            Instancing.RigidRegisterItem(Item);
+            if (!ShadowCache.Items.Contains(Item)) ShadowCache.Items.Add(Item); // switched back on
         }
         private void OnDisable()
         {
@@ -143,26 +107,6 @@ namespace WiresShadows
         internal static GameObject CurrentItem(ItemStand stand) => VisualItem(stand);
     }
 
-
-    [HarmonyPatch(typeof(Door), "SetState")]
-    internal static class DoorState
-    {
-        private static readonly AccessTools.FieldRef<Door, Animator> AnimatorOf = AccessTools.FieldRefAccess<Door, Animator>("m_animator");
-
-        // SetState runs on every ZDO revision; only a real open/close counts.
-        private static void Prefix(Door __instance, int state, out bool __state)
-        {
-            Animator a = AnimatorOf(__instance);
-            __state = a != null && a.GetInteger("state") != state;
-        }
-
-        // Re-render once the door has swung.
-        private static void Postfix(Door __instance, bool __state)
-        {
-            if (__state) { ShadowCache.DoorMoved(__instance); Instancing.DoorMoved(__instance); }
-        }
-    }
-
     [HarmonyPatch(typeof(Demister), "Awake")]
     internal static class WispOrbAwake
     {
@@ -184,25 +128,31 @@ namespace WiresShadows
     [HarmonyPatch(typeof(LightLod), "OnEnable")]
     internal static class LightLodEnable
     {
-        private static void Postfix(LightLod __instance) => ShadowCache.LightEnabled(__instance.GetComponent<Light>());
+        private static void Postfix(LightLod __instance)
+        {
+            ShadowCache.LightEnabled(__instance.GetComponent<Light>());
+            Sky.LightsChanged();
+        }
+    }
+
+    // a fire put out or a lamp switched: the bounced light reads the lights again the same frame
+    [HarmonyPatch]
+    internal static class LightSwitched
+    {
+        private static System.Collections.Generic.IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            yield return AccessTools.Method(typeof(LightLod), "OnDisable");
+            yield return AccessTools.Method(typeof(LightFlicker), "OnEnable");
+            yield return AccessTools.Method(typeof(LightFlicker), "OnDisable");
+        }
+
+        private static void Postfix() => Sky.LightsChanged();
     }
 
     [HarmonyPatch(typeof(LightLod), "OnDestroy")]
     internal static class LightLodDestroy
     {
         private static void Prefix(LightLod __instance) => ShadowCache.Unregister(__instance);
-    }
-
-    [HarmonyPatch(typeof(Piece), "Awake")]
-    internal static class PieceAwake
-    {
-        private static void Postfix(Piece __instance) => ShadowCache.PieceAwake(__instance);
-    }
-
-    [HarmonyPatch(typeof(Piece), "OnDestroy")]
-    internal static class PieceDestroy
-    {
-        private static void Prefix(Piece __instance) => ShadowCache.PieceGone(__instance);
     }
 
     [HarmonyPatch(typeof(TimedDestruction), nameof(TimedDestruction.Trigger), new System.Type[] { typeof(float) })]

@@ -1,0 +1,177 @@
+// Whether any water shows, and for its rays the blurrier copies of the scene before anything see-through. The copies run
+// through the counts Shows writes, as do all of the water's draws (Water.cs): none while it's all hidden.
+// Colour and coverage are averaged together, as pass 10 of WireScreenReflections has them: no sky leaks across edges.
+#pragma kernel Copy
+#pragma kernel Shrink
+#pragma kernel Shows
+#pragma kernel Reach
+#pragma target 5.0
+#include "HLSLSupport.cginc"
+#include "WireReach.cginc"
+
+Texture2D<float4> _From;
+Texture2D<float> _Scene;
+RWTexture2D<float4> _M1, _M2, _M3, _M4, _M5, _M6;
+RWStructuredBuffer<float4> _Small; // levels 6 and up again, for Shrink to read
+int4 _Full;  // the screen's size, and level 6's
+
+groupshared float4 cell[1024];
+StructuredBuffer<uint> _Reach; // where the sea's rays can end (kernel Reach)
+
+// each level from the four cells under it, kept in the first of them
+#define LEVEL(step, store) \
+    GroupMemoryBarrierWithGroupSync(); \
+    if (all(t.xy % (step * 2) == 0)) \
+    { \
+        sum = (cell[n] + cell[n + step] + cell[n + step * 32] + cell[n + step * 33]) * .25; \
+        cell[n] = sum; \
+        store \
+    }
+
+// One group is 64 by 64 pixels: one texel of level 6.
+[numthreads(32, 32, 1)]
+void Copy(uint3 id : SV_DispatchThreadID, uint3 t : SV_GroupThreadID, uint3 g : SV_GroupID, uint n : SV_GroupIndex)
+{
+    // a tile no ray can reach is left empty, which the averages over it leave out
+    float4 area = ReachRounded(uint2(_Reach[0], _Reach[1]), uint2(_Reach[2], _Reach[3]));
+    int2 tile = int2(g.xy) * 64;
+    bool off = any(tile + 64 <= area.xy) || any(tile >= area.zw);
+    float4 sum = 0;
+    [unroll] for (int k = 0; k < 4; k++)
+    {
+        int2 p = int2(id.xy) * 2 + int2(k & 1, k >> 1);
+        [branch] if (!off && all(p < _Full.xy))
+        {
+            float raw = _Scene.Load(int3(p, 0));
+#if UNITY_REVERSED_Z
+            bool sky = raw <= 0;
+#else
+            bool sky = raw >= 1;
+#endif
+            float4 c = sky ? 0 : float4(_From.Load(int3(p, 0)).rgb, 1);
+            sum += c;
+        }
+    }
+    sum *= .25;
+    _M1[id.xy] = sum;
+    cell[n] = sum;
+    LEVEL(1, _M2[id.xy / 2] = sum;)
+    LEVEL(2, _M3[id.xy / 4] = sum;)
+    LEVEL(4, _M4[id.xy / 8] = sum;)
+    LEVEL(8, _M5[id.xy / 16] = sum;)
+    LEVEL(16, _M6[g.xy] = sum; if (all(int2(g.xy) < _Full.zw)) _Small[g.y * _Full.z + g.x] = sum;)
+}
+
+RWTexture2D<float4> _To;
+int4 _Below, _Here; // a level's size and where it starts in _Small
+[numthreads(8, 8, 1)]
+void Shrink(uint3 id : SV_DispatchThreadID)
+{
+    int2 p = int2(id.xy);
+    if (any(p >= _Here.xy)) return;
+    float4 sum = 0;
+    [unroll] for (int k = 0; k < 4; k++)
+    {
+        int2 q = min(p * 2 + int2(k & 1, k >> 1), _Below.xy - 1);
+        sum += _Small[_Below.z + q.y * _Below.x + q.x];
+    }
+    sum *= .25;
+    _To[p] = sum;
+    _Small[_Here.z + p.y * _Here.x + p.x] = sum;
+}
+
+Texture2D<float> _Water;
+RWByteAddressBuffer _Draws;
+// one thread for each 2 by 2 pixels of the area
+[numthreads(16, 16, 1)]
+void Shows(uint3 id : SV_DispatchThreadID)
+{
+    int2 p = int2(id.xy) * 2 + _Full.zw; // the area looked at: from _Full.zw to _Full.xy
+    if (any(p >= _Full.xy)) return;
+    bool any1 = false;
+    [unroll] for (int k = 0; k < 4; k++)
+    {
+        int3 q = int3(min(p + int2(k & 1, k >> 1), _Full.xy - 1), 0);
+        float water = _Water.Load(q);
+#if UNITY_REVERSED_Z
+        any1 = any1 || (water > 0 && water >= _Scene.Load(q));
+#else
+        any1 = any1 || (water < 1 && water <= _Scene.Load(q));
+#endif
+    }
+    if (!any1) return;
+    _Draws.Store(4, 1);
+    _Draws.Store(20, 1);
+    _Draws.Store(40, 1);
+    _Draws.Store(52, 1);
+    _Draws.Store(60, 0); // the draw for when no water shows
+}
+
+// Shows for the sea's water, and where on screen its rays can end: each runs from its pixel toward where its mirrored
+// direction vanishes, or to the screen's edge coming toward you. Off the water's waves and ripples, and off flat water
+// too: that's how pass 8 flips the scene.
+Texture2D<float2> _Facing;          // which way the water faces: x and z
+RWStructuredBuffer<uint> _Area;     // _Reach, being made
+float4x4 _WireReachToWorld, _WireReachToView;
+float4 _WireReachLens;              // the projection's m00, m11, m02, m12
+float4 _WireReachDeep;              // x, y: depth to metres; z: the near plane
+groupshared uint found[4];
+
+[numthreads(16, 16, 1)]
+void Reach(uint3 id : SV_DispatchThreadID, uint n : SV_GroupIndex)
+{
+    if (n == 0) { found[0] = found[1] = 0xffffffff; found[2] = found[3] = 0; }
+    GroupMemoryBarrierWithGroupSync();
+    int2 p = int2(id.xy) * 2 + _Full.zw;
+    int2 seen = -1;
+    float water = 0;
+    if (all(p < _Full.xy))
+        [unroll] for (int k = 0; k < 4; k++)
+        {
+            int3 q = int3(min(p + int2(k & 1, k >> 1), _Full.xy - 1), 0);
+            float w = _Water.Load(q);
+#if UNITY_REVERSED_Z
+            if (w > 0 && w >= _Scene.Load(q)) { seen = q.xy; water = w; }
+#else
+            if (w < 1 && w <= _Scene.Load(q)) { seen = q.xy; water = w; }
+#endif
+        }
+    if (seen.x >= 0)
+    {
+        _Draws.Store(4, 1);
+        _Draws.Store(20, 1);
+        _Draws.Store(40, 1);
+        _Draws.Store(52, 1);
+        _Draws.Store(60, 0);
+        float deep = 1 / (_WireReachDeep.x * water + _WireReachDeep.y);
+        float2 ndc = (seen + 0.5) / _Full.xy * 2 - 1;
+        float3 look = normalize(mul((float3x3)_WireReachToWorld,
+            float3((ndc + _WireReachLens.zw) / _WireReachLens.xy * deep, -deep)));
+        float2 lean = _Facing.Load(int3(seen, 0));
+        float3 waved = float3(lean.x, sqrt(saturate(1 - dot(lean, lean))), lean.y);
+        float2 low = p, high = p + 2;
+        [unroll] for (int m = 0; m < 2; m++)
+        {
+            float3 ray = reflect(look, m == 0 ? waved : float3(0, 1, 0));
+            ray.y = abs(ray.y);
+            float3 d = mul((float3x3)_WireReachToView, ray);
+            float2 clip = _WireReachLens.xy * d.xy + _WireReachLens.zw * d.z;
+            float2 end;
+            if (-d.z > 1e-6) end = clip / -d.z;
+            else end = (ndc * deep + clip * (max(deep - _WireReachDeep.z, 0) / max(d.z, 1e-6))) / _WireReachDeep.z;
+            float2 at = clamp((end * 0.5 + 0.5) * _Full.xy, 0, _Full.xy);
+            low = min(low, at);
+            high = max(high, at + 1);
+        }
+        InterlockedMin(found[0], (uint)low.x);
+        InterlockedMin(found[1], (uint)low.y);
+        InterlockedMax(found[2], (uint)ceil(high.x));
+        InterlockedMax(found[3], (uint)ceil(high.y));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (n != 0 || found[2] == 0) return;
+    InterlockedMin(_Area[0], found[0]);
+    InterlockedMin(_Area[1], found[1]);
+    InterlockedMax(_Area[2], found[2]);
+    InterlockedMax(_Area[3], found[3]);
+}

@@ -200,8 +200,10 @@ function Publish-TsLike($site, $api, $team, $tokenName, $categories) {
         $phase = 'submission'
         Invoke-RestMethod -TimeoutSec 60 -Uri "$api/submission/submit/" -Method Post -Headers $h -ContentType 'application/json' `
             -Body ($body | ConvertTo-Json -Depth 5) | Out-Null
-        # Successful submit can still be rejected; check public community status.
-        $post = Invoke-RestMethod -TimeoutSec 60 -Uri "$api/package/$team/$PkgName/" -Method Get
+        # The upload is in by now. A successful submit can still be rejected, so check the public community
+        # status, but a new package can answer 404 there for a while: that is not a failed upload.
+        try { $post = Invoke-RestMethod -TimeoutSec 60 -Uri "$api/package/$team/$PkgName/" -Method Get }
+        catch { return "uploaded, status not readable yet (check the $site page)" }
         $listing = @($post.community_listings | Where-Object { $_.community -eq $Config.community }) | Select-Object -First 1
         if ($listing.review_status -eq 'rejected') { return "FAILED: uploaded but REJECTED from $($Config.community) listing (check Thunderstore moderation reason)" }
         if ($listing.review_status -eq 'approved') { return 'published and approved' }

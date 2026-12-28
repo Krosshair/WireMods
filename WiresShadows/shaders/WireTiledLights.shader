@@ -31,7 +31,7 @@ Shader "Hidden/WireTiledLights"
             StructuredBuffer<float4> _WireTiledColor;   // rgb: Unity's _LightColor, w: shadow slot (-1 none)
             StructuredBuffer<uint> _WireTileLights;
             sampler2D _WireAtten;
-            float4 _WireScreen; // width, height, tiles across, light count
+            float4 _WireTiledScreen; // width, height, tiles across, light count
             float4 _WireTiledBox; // the box round every light, 0 to 1 of the screen, y up: min x, min y, max x, max y
 
             struct v2f { float4 pos : SV_POSITION; float4 screen : TEXCOORD0; };
@@ -63,10 +63,10 @@ Shader "Hidden/WireTiledLights"
                     bool sky = d >= 1;
                 #endif
                 float3 c = 0;
-                uint2 px = (uint2)min(uv * _WireScreen.xy, _WireScreen.xy - 1); // the tile in the same y-up screen as the lights' boxes
-                uint tile = ((px.y / 16) * (uint)_WireScreen.z + px.x / 16) * 64;
+                uint2 px = (uint2)min(uv * _WireTiledScreen.xy, _WireTiledScreen.xy - 1); // the tile in the same y-up screen as the lights' boxes
+                uint tile = ((px.y / 16) * (uint)_WireTiledScreen.z + px.x / 16) * 64;
                 uint n = sky ? 0 : _WireTileLights[tile];
-                bool overflow = n > 63; if (overflow) n = (uint)_WireScreen.w; if (n > 0)
+                bool overflow = n > 63; if (overflow) n = (uint)_WireTiledScreen.w; if (n > 0)
                 {
                     // where this pixel is: along its ray to its eye depth, by the camera's own
                     // matrices (the mod's; Unity's built-in ones aren't the camera's at this point)

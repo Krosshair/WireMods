@@ -1,67 +1,77 @@
 # Wire's Shadows
 
-**Improved visuals and performance. Cached shadows, improved AO and BRDF, contact shadows, indirect rendering, GPU instancing and occlusion culling.**
+![Comparison screenwipe gif](https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresShadows/images/new2/comparison.gif)
+
+**Improved shadows, reflections, lighting and materials, with a faster rendering pipeline.**
 
 Windows (DirectX 11), client side.
 
-![Wire's Shadows](https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresShadows/images/new/shot_basement.jpg)
-
 ## Shadows
 
-* **Cached shadows:** every placed light casts shadows, with no limit on how many. Valheim gives them to a few fires only. Each light's shadow is cached and redrawn only when something near it changes; characters, doors and other moving objects cast live shadows from every light.
-* **Contact shadows:** small sun and moon shadows for grass, stones, plank edges and other details Valheim's shadow maps miss.
-* **Cloud shadows:** clouds cast moving shadows on the ground.
+![Cached shadows in a smithy](https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresShadows/images/new2/cachedshadows.jpg)
 
-![Light shadows, inside a base](https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresShadows/images/new/shot_upstairs.jpg)
-
-## Shading
-
-* **Improved AO:** coloured light bounce in corners and creases, built on Valheim's ambient occlusion.
-* **Enhanced shading:** Burley diffuse instead of Lambert, for more natural shading of rough and smooth surfaces.
-* **Lit weather:** rain and snow catch light according to their orientation.
-* **Smooth shading** (optional): removes Valheim's toon lighting steps.
-* **Light falloff** (optional, under Look): lights fade the way real light does, brighter right by the flame. A switch plus a Falloff strength slider.
-
-![Ambient occlusion](https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresShadows/images/new/shot_ao.jpg)
+* **Better point light shadows:** Every placed light casts shadows, with no limit on how many. Shadows are cached and only redrawn when something near the light changes.
+* **Moving shadows:** Moving objects cast live shadows from the 32 lights nearest you.
+* **Screen-space contact shadows:** Fills in small shadows missed by the sun and moon shadow maps (grass, stones, plank edges).
+* **Cloud shadows:** Clouds cast shadows on the world below.
 
 ## Rendering
 
-* **GPU instancing and indirect rendering:** compatible building pieces, rocks, vegetation, crops, settled logs, machines and decorations are drawn in batches. The GPU selects visible instances and LODs, retaining their individual material variations.
-* **Frustum and Hi-Z occlusion culling:** skips batched geometry outside the view or hidden behind other geometry. Hidden objects can still cast visible shadows.
-* **Tiled lighting:** nearby point lights and lit weather are processed together instead of drawing a separate pass for each light.
-* **Sun shadow culling:** each of the sun's shadow cascades draws only what can shadow what you see.
-* **Flicker culling:** distant and fully off-screen lights stop updating their flicker.
+This is where most of the speed comes from.
 
-![Lights inside a base](https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresShadows/images/new/shot_showcase.jpg)
+* **GPU instancing and indirect rendering:** Building pieces, rocks, vegetation, crops, logs, machines and decorations are drawn together in batches on the GPU.
+* **Occlusion culling:** Skips objects outside your view or hidden behind other objects, while keeping their shadows.
+* **Tiled lighting:** Nearby lights are drawn together instead of one pass each.
+* **Sun shadow culling:** Each shadow cascade only renders objects that can cast visible shadows.
+* **Flicker culling:** Distant and off-screen lights stop flickering.
+* **Spread loading:** Spreads the loading of objects, crypt rooms and terrain across frames to reduce stutters. Distant areas are unloaded gradually.
 
-## Performance
+![Performance](https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresShadows/images/new2/performance.png)
 
-![Performance](https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresShadows/images/new/performance.jpg)
+## Light and materials
 
-RTX 4090, i5-13600KF, 3440 x 1440. Standing still, same mod setup with Wire's Shadows switched on and off.
+![Contact shadows in the forest](https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresShadows/images/new2/contactshadowsandmaterials.jpg)
 
-* **Inside a base:** 62 -> 75 FPS (+21%, 2.8 ms less per frame).
-* **Outside:** 68 -> 80 FPS (+18%, 2.2 ms less per frame).
+* **Global illumination** (off by default): Light and colour bounce off nearby surfaces instead of relying on static ambient lighting. Also improves lighting on particles.
+* **Coloured GTAO:** Bright and coloured surfaces retain more of their colour in corners and creases.
+* **Burley diffuse:** More natural shading on rough and smooth surfaces.
+* **Specular highlights:** Sun and moon glints only appear where their light reaches the surface, taking shadows, haze and cloud cover into account.
+* **Remove toon ramp** (optional): Light fades smoothly instead of in steps.
+* **Inverse-square falloff** (optional): More realistic light falloff (0 = vanilla, 100 = realistic, 50 recommended).
+* **Rain streak variation** (optional): Rain streaks vary in size and brightness.
 
-**Other hardware (rough estimates, not measured):**
+## Reflections and water
 
-* **Older mid-range PC** (processor 1.6x and graphics card 3x slower, e.g. Ryzen 5 3600 with an RTX 3060): about **39 -> 47 FPS in a base, 43 -> 50 outside**. Valheim is processor-bound there, so the mod's CPU savings carry through and its extra GPU work is about what it saves.
-* **Weak graphics card, good processor** (6x slower, e.g. a GTX 1060 with a fast CPU): graphics-bound, so the mod can be slower than off. Try disabling Contact shadows, Improved AO and Enhanced shading.
+![Reflections and caustics](https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresShadows/images/new2/reflectionsandcaustics.jpg)
 
-Results depend on the scene. Large crowds near many lights and initial shadow-map generation can cost extra.
+All off by default. The Reflections setting enables the first four features together.
+
+* **Water SSR:** Water reflects objects visible on screen, including reflections in forge coolers and bathtubs.
+* **Object SSR:** Reflective surfaces reflect their surroundings instead of just the sky.
+* **Real-time water sky reflection:** Water reflects the current sky, clouds and Yggdrasil.
+* **Water details:** Separate settings for rain ripples and sun and moon glints. Glints only appear where direct light reaches the water.
+* **Caustics:** Moving patterns of light on surfaces under water.
+* **Depth-based refraction:** Water refraction changes with depth.
 
 ## Settings
 
-* **Shadows:** All (default), Limited, not recommended (only the lights Valheim already gives shadows; saves video memory, and fps only with many creatures in your lights' reach), Off (no placed-light shadows).
-* **Look:** Enhanced shading, Improved AO, Contact shadows, Cloud shadows and Weather catches light are on by default. Smooth shading is off. Light falloff has its own group and is off by default.
-* **Performance:** Flicker culling (on), Flicker distance (15 m).
-* **Benchmark:** compares the mod on and off, with the 1% low. Takes under a minute at 40 fps or more. Stand still and keep the same view.
+Five presets are available:
+
+* **Pure performance**
+* **Performance+**
+* **Default**
+* **Default+**
+* **Full**
+
+Features can also be configured individually, with tooltips explaining their visual impact and performance cost.
 
 ## Compatibility
 
+* DirectX 11 only. Vulkan support would require substantial extra work.
 * Requires BepInEx. Only install on your client; the server and other players do not need it.
 * Supports FarLands.
-* Incompatible with other replacements for Valheim's lighting shader, such as Badgers Shading Overhaul.
+* Conflicting Valheim Community Patch optimizations are automatically disabled or replaced with compatible implementations.
+* Incompatible with other replacements for Valheim's lighting shader, such as Badger's Shading Overhaul. Its functionality is already included.
 
 ## Sources
 
@@ -71,8 +81,8 @@ Results depend on the scene. Large crowds near many lights and initial shadow-ma
 
 Contact shadow and AO licenses are included in the DLL.
 
-Disclaimer: development is AI assisted. Not fully human or AI.
+Development is AI-assisted.
 
 Donations: [ko-fi.com/krosshair](https://ko-fi.com/krosshair)
 
-![Wire's Shadows](https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresShadows/images/new/footer.jpg)
+![Ashlands at night](https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresShadows/images/new2/AshlandsNight.jpg)

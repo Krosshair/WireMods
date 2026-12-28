@@ -1,0 +1,910 @@
+// Sky visibility probes round the player in rings: every 1 m out to 16 m, then 2, 4 and 8 m apart
+// out to 128 m, each ring 32 probes a side and baked into one 3D texture stacked along z, which the
+// picture reads finest first. Cells and probes are addressed by their place in the world and stored
+// wrapped, so moving only fills the slabs that came into view.
+#pragma kernel Place
+#pragma kernel Light
+#pragma kernel Probes
+#pragma kernel CopyBack
+#pragma kernel Bake
+#pragma kernel Spread
+#pragma kernel MoveClear
+#pragma kernel MoveBounce
+#pragma kernel Clouds
+#pragma kernel Open
+
+#include "WireFalloff.cginc"
+
+#define LEVELS 4
+// how far a ray goes. Fixed, so what a probe saw doesn't depend on where the window happens to end:
+// walking only needs the probes that come in.
+#define REACH 32
+
+float4 _CellLo[LEVELS];    // xyz first cell of the window, w cell size
+float4 _CellSize[LEVELS];  // xyz cells, w first word in _Voxels
+float4 _ProbeLo[LEVELS];   // xyz first probe of the window, w spacing
+float4 _ProbeCount[LEVELS];// xyz probes, w first probe in the buffers
+
+StructuredBuffer<uint> _Voxels;  // 2 bits a cell: air, piece, ground
+StructuredBuffer<uint> _Leaves;  // leaf area per cubic metre x 65536, one cell per probe
+// Light arriving at a probe: three a probe (red, green, blue), each four numbers, x the mean from
+// all sides and yzw the mean of direction x light. Held in three parts, for light only adds up: what
+// comes of a sun of one, of a sky of one, and what lamps and glowing things give. Clouds, weather and
+// the time of day change the first two by a factor, put in when the texture is made (Bake), so the
+// rays needn't be read again. Two numbers to a uint, as halves.
+struct Held { uint4 sunSky; uint2 lamp; };
+struct Lit { float4 sun, sky, lamp; };
+StructuredBuffer<Held> _In;
+RWStructuredBuffer<Held> _Out;
+StructuredBuffer<uint4> _Direct;        // straight from the sun and point lights: sun and lamp
+RWStructuredBuffer<uint4> _DirectOut;
+
+uint4 Two(float4 a, float4 b) { return f32tof16(a) | (f32tof16(b) << 16); }
+float4 First(uint4 v) { return f16tof32(v & 0xffff); }
+float4 Second(uint4 v) { return f16tof32(v >> 16); }
+Held Pack(Lit l) { Held h; h.sunSky = Two(l.sun, l.sky); h.lamp = f32tof16(l.lamp.xy) | (f32tof16(l.lamp.zw) << 16); return h; }
+Lit Unpack(Held h) { Lit l; l.sun = First(h.sunSky); l.sky = Second(h.sunSky); l.lamp = float4(f16tof32(h.lamp & 0xffff), f16tof32(h.lamp >> 16)); return l; }
+StructuredBuffer<uint> _Paint;          // colour of what stands round each probe
+StructuredBuffer<float4> _Lights;       // 2 a point light: position and range, colour (w: its bit below)
+int _LightCount;
+// A probe holds which lamps reach it, a bit each, and the picture takes their colour as it is now:
+// flicker and changes of colour reach the bounced light with no ray cast again. _Near: for the two
+// finest rings, the lamps round each block of 8 probes a side, a count and then 32 places. _Live:
+// what each lamp shines this frame.
+StructuredBuffer<uint> _Reach;
+RWStructuredBuffer<uint> _ReachOut;
+StructuredBuffer<uint> _Near;
+StructuredBuffer<float4> _Live;
+#define LIVE_RINGS 2
+#define NEAR 32
+// the cached shadow cubes of the lights that have one (2 a light: drawn from and 1/range; cube, tier)
+StructuredBuffer<float4> _Maps;
+TextureCubeArray<float> _Pool0, _Pool1, _Pool2, _Pool3;
+SamplerState sampler_point_clamp;
+int _Mapped;
+float4 _Ambient, _Sun;                  // only Bake reads their colours
+int _SunUp;                             // 0: moving lights only
+int _SunOnly;                           // the sun turned: what the lamps gave stands
+float3 _ToSun;
+int _Level;
+// Valheim's sea is one flat level. What water reflects of light meeting it, by how flat it comes
+// in (cos, the steepness): 2% head on, nearly all of it when grazing.
+float _Water;
+float Reflected(float cos) { return 0.02 + 0.98 * pow(1 - saturate(cos), 5); }
+// The rays come in four interleaved sets so a frame need only trace one. Each probe keeps what each
+// set saw; together they are exactly the full count.
+int _Slice, _Fresh;
+RWStructuredBuffer<Held> _Parts;
+int3 _BoxLo, _BoxSpan;           // probes to work on, by place in the world
+
+int3 _BakeSize;
+int3 _BakeLo, _BakeSpan;          // the part of the texture to make again
+RWTexture3D<float4> _BakeR, _BakeG, _BakeB;
+Texture3D<float4> _BakedR, _BakedG, _BakedB;
+
+int3 Wrap(int3 c, int3 size) { return ((c % size) + size) % size; }
+
+bool InCells(int level, int3 c)
+{
+    int3 r = c - (int3)_CellLo[level].xyz;
+    return all(r >= 0) && all(r < (int3)_CellSize[level].xyz);
+}
+
+uint Kind(int level, int3 c)
+{
+    int3 size = (int3)_CellSize[level].xyz, w = Wrap(c, size);
+    uint i = w.x + size.x * (w.y + size.y * w.z);
+    return (_Voxels[(uint)_CellSize[level].w + (i >> 4)] >> ((i & 15) * 2)) & 3;
+}
+
+bool InProbes(int level, int3 q)
+{
+    int3 r = q - (int3)_ProbeLo[level].xyz;
+    return all(r >= 0) && all(r < (int3)_ProbeCount[level].xyz);
+}
+
+uint Slot(int level, int3 q)
+{
+    int3 size = (int3)_ProbeCount[level].xyz, w = Wrap(q, size);
+    return (uint)_ProbeCount[level].w + w.x + size.x * (w.y + size.y * w.z);
+}
+
+// the finest level whose cells hold a point, or LEVELS
+int LevelOf(float3 p)
+{
+    for (int l = 0; l < LEVELS; l++)
+        if (InCells(l, (int3)floor(p / _CellLo[l].w))) return l;
+    return LEVELS;
+}
+
+// How much of the light from all round leaves stop, against what their area would. Valheim's shade is
+// as bright under trees as in the open, but its Black Forest weather has it 16% darker than clear
+// weather: at this a grown beech canopy takes that much off. The sun
+// and lamps are still stopped by all of it.
+#define LEAF_BLOCKS 0.034
+static float s_leaf = 1;
+
+// walks cell by cell, on into the coarser level when it leaves a window
+uint Trace(float3 from, float3 dir, float reach, out float t, out float3 normal, out float through)
+{
+    float tau = 0, gone = 0;
+    through = 1; normal = 0; t = 0;
+    float3 inv = 1.0 / max(abs(dir), 1e-6);
+    int3 step = dir >= 0 ? 1 : -1;
+    [loop] for (int level = LevelOf(from); level < LEVELS; level++)
+    {
+        float cell = _CellLo[level].w;
+        float3 p = (from + dir * gone) / cell;
+        int3 c = (int3)floor(p);
+        float3 next = (dir >= 0 ? (c + 1 - p) : (p - c)) * inv;
+        float at = 0;
+        [loop] for (int i = 0; i < 1024; i++)
+        {
+            if (!InCells(level, c)) break;
+            float far = gone + at * cell;
+            if (far > reach) return 0;
+            uint k = Kind(level, c);
+            if (k != 0) { t = far; return k; }
+            float left = at;
+            if (next.x < next.y && next.x < next.z) { at = next.x; next.x += inv.x; c.x += step.x; normal = float3(-step.x, 0, 0); }
+            else if (next.y < next.z) { at = next.y; next.y += inv.y; c.y += step.y; normal = float3(0, -step.y, 0); }
+            else { at = next.z; next.z += inv.z; c.z += step.z; normal = float3(0, 0, -step.z); }
+            int3 q = (int3)floor((from + dir * (gone + (left + at) * 0.5 * cell)) / _ProbeLo[level].w);
+            if (InProbes(level, q))
+            {
+                tau += _Leaves[Slot(level, q)] / 65536.0 * 0.5 * s_leaf * (at - left) * cell;
+                through = exp(-tau);
+            }
+        }
+        gone += at * cell + 1e-3;
+    }
+    return 0;
+}
+
+bool Solid(int level, float3 w)
+{
+    int3 c = (int3)floor(w / _CellLo[level].w);
+    return InCells(level, c) && Kind(level, c) != 0;
+}
+
+// Where each probe stands: 0 on the grid, 1 shut in something, else moved (see Place)
+StructuredBuffer<uint> _Spot;
+RWStructuredBuffer<uint> _SpotOut;
+
+bool Stand(int level, int3 q, out float3 at)
+{
+    at = (q + 0.5) * _ProbeLo[level].w;
+    if (!Solid(level, at)) return true;
+    if (!InProbes(level, q)) return false;
+    uint code = _Spot[Slot(level, q)];
+    if (code < 2) return false;
+    code -= 2;
+    float far = code >= 27 ? 1.5 : 1;
+    code %= 27;
+    at += (float3(code % 3, (code / 3) % 3, code / 9) - 1) * (_CellLo[level].w * far);
+    return !Solid(level, at);
+}
+
+// A probe inside something is read by surfaces up to a probe and a half away. It moves out, a cell
+// or one and a half, only if the air within that reach is all to one side of it: out of a floor, a
+// wall face or a corner. With air on both sides it would answer for both, so it stays shut and no
+// light or dark is carried through.
+uint Where(int level, int3 q)
+{
+    float3 from = (q + 0.5) * _ProbeLo[level].w;
+    if (!Solid(level, from)) return 0;
+    float cell = _CellLo[level].w;
+    int3 way = 0;
+    for (int axis = 0; axis < 3; axis++)
+    {
+        int3 e = int3(axis == 0, axis == 1, axis == 2);
+        bool up = false, down = false;
+        for (int k = 1; k <= 6; k++)
+        {
+            up = up || !Solid(level, from + e * (cell * k));
+            down = down || !Solid(level, from - e * (cell * k));
+        }
+        if (up && down) return 1;
+        if (!Solid(level, from + e * cell) || !Solid(level, from + e * (cell * 1.5))) way += e;
+        if (!Solid(level, from - e * cell) || !Solid(level, from - e * (cell * 1.5))) way -= e;
+    }
+    if (all(way == 0)) return 1;
+    for (int far = 0; far < 2; far++)
+        if (!Solid(level, from + way * (cell * (1 + 0.5 * far)))) return 2 + (way.x + 1) + 3 * (way.y + 1) + 9 * (way.z + 1) + 27 * far;
+    return 1;
+}
+
+float Side(float4 v, float3 n) { return max(v.x + 2 * dot(v.yzw, n), 0); }
+float3 Sides(float4 r, float4 g, float4 b, float3 n) { return float3(Side(r, n), Side(g, n), Side(b, n)); }
+
+// while the moving lights are bounced only their own light counts, not what the probes hold
+int _Moved;
+
+// what one level's probes say falls on a surface: a column each for sun, sky and lamps
+Texture3D<uint> _Sees; // _Open read back: which of the probes round a cell it sees
+
+void Gather(int level, float3 surface, float3 n, out float3 sun, out float3 sky, out float3 lamp)
+{
+    float cell = _CellLo[level].w, spacing = _ProbeLo[level].w;
+    float3 p = surface;
+    for (int s = 0; s < 4; s++)
+    {
+        p += n * cell * 0.5;
+        if (!Solid(level, p)) break;
+    }
+    // only the probes that spot sees: the others are past a wall or a roof, in other light
+    int3 spot = (int3)floor(p / cell), size = (int3)_CellSize[level].xyz;
+    uint sees = InCells(level, spot) ? _Sees.Load(int4(Wrap(spot, size) + int3(0, 0, level * size.z), 0)) : 255;
+    float3 g = p / spacing - 0.5;
+    int3 base = (int3)floor(g);
+    float3 f = g - base;
+    sun = 0; sky = 0; lamp = 0;
+    float weight = 0;
+    for (int i = 0; i < 8; i++)
+    {
+        int3 o = int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+        int3 q = base + o;
+        if (((sees >> i) & 1) == 0 || !InProbes(level, q)) continue;
+        float3 stands;
+        if (!Stand(level, q, stands)) continue;
+        float3 w3 = lerp(1 - f, f, (float3)o);
+        float w = max(w3.x * w3.y * w3.z, 1e-3);
+        uint k = Slot(level, q) * 3;
+        uint4 dr = _Direct[k], dg = _Direct[k + 1], db = _Direct[k + 2];
+        lamp += Sides(Second(dr), Second(dg), Second(db), n) * w;
+        weight += w;
+        if (_Moved != 0) continue;
+        Lit r = Unpack(_In[k]), g_ = Unpack(_In[k + 1]), b = Unpack(_In[k + 2]);
+        sun += (Sides(r.sun, g_.sun, b.sun, n) + Side(First(dr), n)) * w;   // straight from the sun is the same in all three
+        sky += Sides(r.sky, g_.sky, b.sky, n) * w;
+        lamp += Sides(r.lamp, g_.lamp, b.lamp, n) * w;
+    }
+    float all_ = weight > 0 ? 1 / weight : 0;
+    sun *= all_; sky *= all_; lamp *= all_;
+}
+
+float3 Paint(int level, float3 p)
+{
+    int3 q = (int3)floor(p / _ProbeLo[level].w);
+    if (!InProbes(level, q)) return 0;
+    uint v = _Paint[Slot(level, q)];
+    float3 s = float3(v & 255, (v >> 8) & 255, (v >> 16) & 255) / 255.0;
+    return s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4);   // exactly the texture's own value
+}
+
+float3 Sphere(int i, int count, int3 q)
+{
+    // turned and slid by where the probe is, so neighbours don't all catch or miss the same gap
+    uint h = (uint(q.x) * 73856093u ^ uint(q.y) * 19349663u ^ uint(q.z) * 83492791u) * 2654435769u;
+    float y = 1 - 2 * (i + (h & 65535) / 65536.0) / count;
+    float a = i * 2.39996323 + (h >> 16) * (6.2831853 / 65536.0);
+    float r = sqrt(max(0, 1 - y * y));
+    return float3(cos(a) * r, y, sin(a) * r);
+}
+
+// One box, or a list of boxes of up to 512 probes each so one dispatch keeps the whole GPU busy.
+int _Jobs;                       // 0: the one box above
+StructuredBuffer<int3> _JobList; // pairs: first probe, size
+
+bool Pick(uint i, out int3 q)
+{
+    int3 lo = _BoxLo, span = _BoxSpan;
+    q = 0;
+    if (_Jobs != 0)
+    {
+        if (i >= (uint)_Jobs * 512) return false;
+        lo = _JobList[i / 512 * 2];
+        span = _JobList[i / 512 * 2 + 1];
+        i %= 512;
+    }
+    if (i >= (uint)(span.x * span.y * span.z)) return false;
+    q = lo + int3(i % span.x, (i / span.x) % span.y, i / (span.x * span.y));
+    return true;
+}
+
+// How much of a light reaches a point by its cached shadow cube: the four texels round the ray.
+// The maps are reversed depth, 1 at the light and 0 at the end of its range.
+float Cached(float3 from, float4 at, float4 map)
+{
+    float3 v = from - at.xyz;
+    float4 c = float4(v, map.x);
+    float4 four = map.y == 0 ? _Pool0.Gather(sampler_point_clamp, c) : map.y == 1 ? _Pool1.Gather(sampler_point_clamp, c)
+                : map.y == 2 ? _Pool2.Gather(sampler_point_clamp, c) : _Pool3.Gather(sampler_point_clamp, c);
+    return dot(step(four, 1 - length(v) * at.w), 0.25);
+}
+
+// Valheim's fade, 1 / (1 + 25 x^2) running out at the range, or as the falloff setting has it
+float Fade(float x2, float range)
+{
+    float fade = saturate((1 - x2) / 0.36) / (1 + 25 * x2);
+    return lerp(fade, WireInverseSquare(x2, 1 / (range * range)), _WireInverseSquare);
+}
+
+// The sun and point lights at each probe, shadowed by what stands in between. A light from one
+// side counts a quarter from all round and the rest towards it.
+#define MISS 6
+
+// Something changed in this box, and nowhere else since every ray was last cast: a ray keeps what
+// it met unless its path passes there.
+int _Part;
+float3 _PartLo, _PartHi;
+
+bool Meets(float3 from, float3 d, float far, float3 lo, float3 hi)
+{
+    float3 inv = 1.0 / (abs(d) < 1e-6 ? 1e-6 : d), a = (lo - from) * inv, b = (hi - from) * inv;
+    float3 near_ = min(a, b), out_ = max(a, b);
+    return max(max(near_.x, near_.y), max(near_.z, 0)) <= min(min(out_.x, out_.y), min(out_.z, far));
+}
+
+// whether the change is so near that the probe may stand somewhere else now, and if not, the box
+// to test its paths against
+bool Around(int3 q, float3 from, out float3 lo, out float3 hi)
+{
+    // close by, the probe itself may have found other room to stand (Where looks six cells out)
+    float3 own = (q + 0.5) * _ProbeLo[_Level].w;
+    float room = 6 * _CellLo[_Level].w;
+    lo = 0; hi = 0;
+    if (all(own > _PartLo - room) && all(own < _PartHi + room)) return true;
+    // further off things are rounded out to the cells and leaf counts of the ring that holds them
+    float grow = _ProbeLo[clamp(LevelOf(clamp(from, _PartLo, _PartHi)), _Level, LEVELS - 1)].w;
+    lo = _PartLo - grow;
+    hi = _PartHi + grow;
+    return false;
+}
+
+bool Touched(int3 q, float3 from, float3 d, uint code)
+{
+    float3 lo, hi;
+    if (Around(q, from, lo, hi)) return true;
+    float far = REACH;
+    if (((code >> 24) & 7) != MISS)
+    {
+        int level = (code >> 21) & 7;
+        float cell = _CellLo[level].w;
+        int3 first = (int3)_CellLo[level].xyz, size = (int3)_CellSize[level].xyz;
+        int3 c = first + Wrap(int3(code & 127, (code >> 7) & 127, (code >> 14) & 127) - first, size);
+        far = length((c + 0.5) * cell - from) + cell;
+    }
+    // off the water the path turns: the straight part is taken whole, then the way back up
+    float down = d.y < 0 && from.y > _Water ? (from.y - _Water) / -d.y : REACH;
+    if (down < REACH) return Meets(from, d, REACH, lo, hi) || Meets(from + d * down, d * float3(1, -1, 1), REACH - down, lo, hi);
+    return Meets(from, d, far, lo, hi);
+}
+
+// the same for the direct light: the ways to the sun, off the water too, and to each lamp in range
+bool DirectTouched(int3 q, float3 from)
+{
+    float3 lo, hi;
+    if (Around(q, from, lo, hi)) return true;
+    if (_SunUp != 0)
+    {
+        if (Meets(from, _ToSun, REACH, lo, hi)) return true;
+        float down = (from.y - _Water) / max(_ToSun.y, 1e-3);
+        float3 off = from + _ToSun * float3(1, -1, 1) * down;
+        if (_ToSun.y > 0 && from.y > _Water && down < REACH && (Meets(from, _ToSun * float3(1, -1, 1), down, lo, hi) || Meets(off, _ToSun, REACH, lo, hi))) return true;
+    }
+    for (int i = 0; i < _LightCount; i++)
+    {
+        float4 at = _Lights[i * 2];
+        float3 to = at.xyz - from;
+        float d2 = dot(to, to);
+        if (d2 < at.w * at.w && Meets(from, to * rsqrt(max(d2, 1e-8)), sqrt(d2), lo, hi)) return true;
+    }
+    return false;
+}
+
+[numthreads(64, 1, 1)]
+void Light(uint3 id : SV_DispatchThreadID)
+{
+    int3 q;
+    if (!Pick(id.x, q)) return;
+    float3 from;
+    float4 sun = 0, sum[3] = { float4(0, 0, 0, 0), float4(0, 0, 0, 0), float4(0, 0, 0, 0) };
+    uint reached = 0;
+    bool stands = Stand(_Level, q, from);
+    // nothing changed near any way its light comes: what it has still holds
+    if (_Part != 0 && !DirectTouched(q, stands ? from : (q + 0.5) * _ProbeLo[_Level].w)) return;
+    if (stands)
+    {
+        float t, through; float3 n;
+        if (_SunUp != 0 && Trace(from, _ToSun, REACH, t, n, through) == 0) sun += through * 0.25 * float4(1, _ToSun);
+        // and the sun again from below, off the water: up under docks, eaves and hulls
+        float down = (from.y - _Water) / max(_ToSun.y, 1e-3);
+        if (_SunUp != 0 && _ToSun.y > 0 && from.y > _Water && down < REACH && Trace(from, _ToSun * float3(1, -1, 1), down, t, n, through) == 0)
+        {
+            float3 met = from + _ToSun * float3(1, -1, 1) * down;
+            float kept = through;
+            if (Trace(met, _ToSun, REACH, t, n, through) == 0)
+                sun += kept * through * Reflected(_ToSun.y) * 0.25 * float4(1, _ToSun * float3(1, -1, 1));
+        }
+        int lamps = _SunOnly != 0 ? 0 : _LightCount;
+        for (int i = 0; i < lamps; i++)
+        {
+            float4 at = _Lights[i * 2];
+            float3 to = at.xyz - from;
+            float d2 = dot(to, to), x2 = d2 / (at.w * at.w);
+            if (x2 >= 1) continue;
+            float dist = sqrt(d2);
+            float3 dir = to / max(dist, 1e-4);
+            through = 1;
+            if (_Mapped != 0 && _Maps[i * 2 + 1].y >= 0)
+            {
+                through = Cached(from, _Maps[i * 2], _Maps[i * 2 + 1]);
+                if (through <= 0) continue;
+            }
+            // by the voxels: stop short of the light, so what it hangs on doesn't shut it in
+            else if (dist > 0.5 && Trace(from, dir, dist - 0.5, t, n, through) != 0) continue;
+            float3 light = _Lights[i * 2 + 1].rgb * (through * Fade(x2, at.w) * 0.25);
+            reached |= 1u << (uint)_Lights[i * 2 + 1].w;
+            for (int c = 0; c < 3; c++) sum[c] += light[c] * float4(1, dir);
+        }
+    }
+    uint k = Slot(_Level, q) * 3;
+    if (_SunOnly == 0 && _Moved == 0) _ReachOut[k / 3] = reached;
+    for (int c = 0; c < 3; c++)
+        _DirectOut[k + c] = _SunOnly != 0 ? f32tof16(sun) | (_DirectOut[k + c] & 0xffff0000) : Two(sun, sum[c]);
+}
+
+// What each ray of each probe hit, kept until something near is built, broken or left behind: then
+// only the light has to be read again, not the way to it. The cell (stored wrapped, as the grid
+// is), its level, which face, and how much the leaves let through.
+RWStructuredBuffer<uint> _Hits;
+int _Cached;
+
+uint Code(int level, int3 c, float3 n, float through)
+{
+    int3 w = Wrap(c, (int3)_CellSize[level].xyz);
+    int face = n.x != 0 ? (n.x < 0 ? 0 : 1) : n.y != 0 ? (n.y < 0 ? 2 : 3) : (n.z < 0 ? 4 : 5);
+    return w.x | (w.y << 7) | (w.z << 14) | ((uint)level << 21) | ((uint)face << 24) | ((uint)(through * 31 + 0.5) << 27);
+}
+
+// which: tells the rays apart. Of the rays reaching the water, as large a share as it reflects
+// turns up again from there; the rest carry on down to the bottom.
+// whether this ray of the set goes on off the water
+bool Skips(float3 from, float3 d, uint which)
+{
+    return d.y < 0 && from.y > _Water && (from.y - _Water) < -d.y * REACH && ((which * 2654435769u) >> 16) / 65536.0 < Reflected(-d.y);
+}
+
+uint Cast(float3 from, float3 d, uint which)
+{
+    float t, through; float3 n;
+    float left = REACH, before = 1;
+    uint found = 0;
+    s_leaf = LEAF_BLOCKS;
+    if (Skips(from, d, which))
+    {
+        float down = (from.y - _Water) / -d.y;
+        found = Trace(from, d, down, t, n, through);
+        if (found == 0)
+        {
+            before = through;
+            from += d * down;
+            d.y = -d.y;
+            left -= down;
+            found = Trace(from, d, left, t, n, through);
+        }
+    }
+    else found = Trace(from, d, left, t, n, through);
+    through *= before;
+    if (found != 0)
+    {
+        float3 hit = from + d * t;
+        int level = LevelOf(hit);
+        if (level < LEVELS) return Code(level, (int3)floor((hit - n * _CellLo[level].w * 0.5) / _CellLo[level].w), n, through);
+    }
+    return ((uint)MISS << 24) | ((uint)(through * 31 + 0.5) << 27);
+}
+
+// Something that shines by itself says so in the top byte of its colour (255 is plain): how strongly,
+// in 16ths. It gives that back whatever light falls on it.
+float Glow(int level, float3 p)
+{
+    int3 q = (int3)floor(p / _ProbeLo[level].w);
+    if (!InProbes(level, q)) return 0;
+    uint e = _Paint[Slot(level, q)] >> 24;
+    return e == 255 ? 0 : e / 16.0;
+}
+
+// A kept hit is a cell's place in its ring's window, which wraps. Where the window has moved off it,
+// it would read a place a window's width away; where a finer ring has since come over it, it was met
+// in coarser cells. Such a ray is cast again.
+bool Stale(uint code, float3 from, float3 d, uint which)
+{
+    if (((code >> 24) & 7) == MISS) return false;
+    int level = (code >> 21) & 7;
+    float cell = _CellLo[level].w;
+    int3 size = (int3)_CellSize[level].xyz, probe = (int3)floor(from / cell);
+    int3 kept = int3(code & 127, (code >> 7) & 127, (code >> 14) & 127);
+    // the hit lies the way the ray went
+    int3 c = probe + (d >= 0 ? Wrap(kept - probe, size) : -Wrap(probe - kept, size));
+    // off the water it comes up again: the height nearest the probe's
+    if (Skips(from, d, which)) c.y = probe.y + Wrap(kept.y - probe.y + size.y / 2, size.y) - size.y / 2;
+    if (!InCells(level, c)) return true;
+    // Judged as Trace walks: never finer than where the ray set out, and a cell that is partly outside
+    // the finer window is met coarse. Judged otherwise, such a ray would be cast again every pass.
+    int now = max(LevelOf((c + 0.25) * cell), LevelOf((c + 0.75) * cell));
+    // A probe that a finer ring covers is hardly read: it keeps what it has.
+    return LevelOf(from) == _Level && max(now, _Level) < level;
+}
+
+// what comes back along a ray, by what it hit: of the sun, the sky and lamps
+void Returned(uint code, out float3 sun, out float3 sky, out float3 lamp)
+{
+    sun = 0; sky = 0; lamp = 0;
+    float through = (code >> 27) / 31.0;
+    int face = (code >> 24) & 7;
+    if (face == MISS) { if (_Moved == 0) sky = through; return; }
+    int level = (code >> 21) & 7;
+    float cell = _CellLo[level].w;
+    int3 lo = (int3)_CellLo[level].xyz, size = (int3)_CellSize[level].xyz;
+    int3 c = lo + Wrap(int3(code & 127, (code >> 7) & 127, (code >> 14) & 127) - lo, size);
+    float3 n = float3(face / 2 == 0, face / 2 == 1, face / 2 == 2) * ((face & 1) ? 1.0 : -1.0);
+    float3 middle = (c + 0.5) * cell;
+    float glow = Glow(level, middle);
+    float3 back = Paint(level, middle) * through;
+    if (glow > 0) { lamp = back * glow; return; }
+    Gather(level, middle + n * cell * 0.5, n, sun, sky, lamp);
+    sun *= back; sky *= back; lamp *= back;
+}
+
+// The light arriving at each probe from all round. Open sky gives Valheim's ambient colour; what
+// stands in the way throws back its own colour, lit by what the probes by the spot hit hold (so
+// passes carry light round corners and in through doors), and leaves dim what comes through them.
+// One group per probe and one thread per ray of the set: a probe's rays run side by side, so a
+// frame waits for the longest ray and not for all of a probe's rays in a row.
+#define SET 32
+
+groupshared float3 seenSun[SET], seenSky[SET], seenLamp[SET], seenWay[SET];
+
+[numthreads(SET, 1, 1)]
+void Probes(uint3 group : SV_GroupID, uint ray : SV_GroupIndex)
+{
+    int3 q;
+    bool wanted = Pick(group.x + group.y * 512, q);
+    float3 from = (q + 0.5) * _ProbeLo[_Level].w;
+    bool open = wanted && Stand(_Level, q, from);
+    float3 sun = 0, sky = 0, lamp = 0, d = 0;
+    if (open)
+    {
+        d = Sphere(ray * 4 + _Slice, SET * 4, q);
+        uint kept = (Slot(_Level, q) * 4 + _Slice) * SET + ray;
+        uint code;
+        if ((_Cached != 0 || (_Part != 0 && _Fresh == 0 && !Touched(q, from, d, _Hits[kept]))) && !Stale(_Hits[kept], from, d, kept)) code = _Hits[kept];
+        else
+        {
+            // under the lowest wave nothing reads a probe: its rays are put down as reaching the sky
+            bool deep = from.y < _Water - 4.66 - _ProbeLo[_Level].w;
+            code = deep ? (31u << 27) | (MISS << 24) : Cast(from, d, kept);
+            _Hits[kept] = code;
+        }
+        Returned(code, sun, sky, lamp);
+    }
+    seenSun[ray] = sun; seenSky[ray] = sky; seenLamp[ray] = lamp; seenWay[ray] = d;
+    GroupMemoryBarrierWithGroupSync();
+    if (ray != 0 || !wanted) return;
+    uint slot = Slot(_Level, q);
+    // One probe's rays are few for a small window or doorway, and neighbours that happen to differ
+    // show as patches: each is read together with the probes beside it that it sees.
+    static const int3 beside[6] = { int3(1, 0, 0), int3(-1, 0, 0), int3(0, 1, 0), int3(0, -1, 0), int3(0, 0, 1), int3(0, 0, -1) };
+    // Two probes see each other if the cell halfway between them sees both (the Open kernel; the
+    // eight bits are the probes round a cell). One just come into the window has only its own yet.
+    uint sees = 0;
+    if (_Fresh == 0 && open)
+    {
+        int3 size = (int3)_CellSize[_Level].xyz;
+        for (int i = 0; i < 6; i++)
+        {
+            int3 halfway = q * 4 + 2 + beside[i] * 2;
+            uint axis = i / 2, both = 1u | (1u << (1u << axis));
+            if (InProbes(_Level, q + beside[i]) && InCells(_Level, halfway)
+                && (_Sees.Load(int4(Wrap(halfway, size) + int3(0, 0, _Level * size.z), 0)) & both) == both) sees |= 1u << i;
+        }
+    }
+    for (int c = 0; c < 3; c++)
+    {
+        Lit l = (Lit)0;
+        for (int i = 0; i < SET; i++)
+        {
+            float4 way = float4(1, seenWay[i]) / SET;
+            l.sun += way * seenSun[i][c]; l.sky += way * seenSky[i][c]; l.lamp += way * seenLamp[i][c];
+        }
+        Held sum = Pack(l);
+        uint part = (slot * 5) * 3 + c;          // four sets of rays, then their mean
+        // a probe that has just come into the window takes its first set for all four, and so does
+        // a filled one (nothing)
+        if (_Fresh != 0 || !open)
+        {
+            for (int s = 0; s < 5; s++) _Parts[part + s * 3] = sum;
+            _Out[slot * 3 + c] = sum;
+            continue;
+        }
+        _Parts[part + _Slice * 3] = sum;
+        Lit mean = (Lit)0;
+        for (int s = 0; s < 4; s++)
+        {
+            Lit one = Unpack(_Parts[part + s * 3]);
+            mean.sun += one.sun / 4; mean.sky += one.sky / 4; mean.lamp += one.lamp / 4;
+        }
+        _Parts[part + 4 * 3] = Pack(mean);        // for the probes beside to read
+        float total = 1;
+        for (int i = 0; i < 6; i++)
+        {
+            if (((sees >> i) & 1) == 0) continue;
+            Lit one = Unpack(_Parts[(Slot(_Level, q + beside[i]) * 5 + 4) * 3 + c]);
+            mean.sun += one.sun; mean.sky += one.sky; mean.lamp += one.lamp;
+            total++;
+        }
+        mean.sun /= total; mean.sky /= total; mean.lamp /= total;
+        _Out[slot * 3 + c] = Pack(mean);
+    }
+}
+
+[numthreads(64, 1, 1)]
+void CopyBack(uint3 id : SV_DispatchThreadID)
+{
+    int3 q;
+    if (!Pick(id.x, q)) return;
+    uint slot = Slot(_Level, q) * 3;
+    for (int c = 0; c < 3; c++) _Out[slot + c] = _In[slot + c];
+}
+
+// Lights that move (a torch in a hand, a lantern, something glowing on the floor) stay out of the
+// grid above, which takes seconds to settle. They get one bounce of their own, at once: their light
+// at the probes (the Light kernel), then the rays already kept read it where they hit.
+StructuredBuffer<float4> _Moving;          // what they bounce to each probe, on top of the grid
+RWStructuredBuffer<uint4> _MovedLight;
+RWStructuredBuffer<float4> _MovedOut;
+
+[numthreads(64, 1, 1)]
+void MoveClear(uint3 id : SV_DispatchThreadID)
+{
+    int3 q;
+    if (!Pick(id.x, q)) return;
+    uint k = Slot(_Level, q) * 3;
+    for (int c = 0; c < 3; c++) { _MovedLight[k + c] = 0; _MovedOut[k + c] = 0; }
+}
+
+[numthreads(SET, 1, 1)]
+void MoveBounce(uint3 group : SV_GroupID, uint ray : SV_GroupIndex)
+{
+    int3 q;
+    bool wanted = Pick(group.x + group.y * 512, q);
+    float3 from = (q + 0.5) * _ProbeLo[_Level].w;
+    float3 sun, sky, light = 0, d = 0;
+    if (wanted && Stand(_Level, q, from))
+    {
+        // the same set every time, so nothing shimmers as the light moves
+        d = Sphere(ray * 4, SET * 4, q);
+        uint kept = Slot(_Level, q) * 4 * SET + ray;
+        if (!Stale(_Hits[kept], from, d, kept)) Returned(_Hits[kept], sun, sky, light);
+    }
+    seenLamp[ray] = light; seenWay[ray] = d;
+    GroupMemoryBarrierWithGroupSync();
+    if (ray != 0 || !wanted) return;
+    uint slot = Slot(_Level, q) * 3;
+    for (int c = 0; c < 3; c++)
+    {
+        float4 sum = 0;
+        for (int i = 0; i < SET; i++) sum += float4(1, seenWay[i]) * seenLamp[i][c];
+        _MovedOut[slot + c] = sum / SET;
+    }
+}
+
+// A texel a probe, in the window's own order so the texture can be filtered. One inside a wall or
+// floor is marked, then takes what its open neighbours hold, so reading close to a surface doesn't
+// pull in nothing.
+float4 Whole(uint k, int c, float lamps)
+{
+    Lit l = Unpack(_In[k + c]);
+    return l.sun * _Sun[c] + l.sky * _Ambient[c] + l.lamp * lamps + _Moving[k + c];
+}
+
+// What the lamps that reach a probe shine now, against what they shone when it was lit. Whether a
+// lamp reaches is softened over the probes round about, or the change would follow the probes' own
+// edges; where few or none are reached, what they hold was thrown back and the nearer lamps count more.
+float3 Now(int3 q, uint slot)
+{
+    if (_Level >= LIVE_RINGS) return 1;
+    int3 lo = (int3)_ProbeLo[_Level].xyz;
+    int3 block = (q - Wrap(q, 8)) / 8 - (lo - Wrap(lo, 8)) / 8;
+    uint at = (_Level * 125 + block.x + 5 * (block.y + 5 * block.z)) * (NEAR + 1);
+    uint mask[27];
+    float share[27], total = 0;
+    for (int i = 0; i < 27; i++)
+    {
+        int3 o = int3(i % 3, (i / 3) % 3, i / 9) - 1;
+        int3 n = q + o * 2;
+        mask[i] = InProbes(_Level, n) ? _Reach[Slot(_Level, n)] : 0;
+        share[i] = mask[i] == 0 ? 0 : (2 - abs(o.x)) * (2 - abs(o.y)) * (2 - abs(o.z));
+        total += share[i];
+    }
+    float3 p = (q + 0.5) * _ProbeLo[_Level].w;
+    float3 was = 0, is = 0, aroundWas = 0, aroundIs = 0;
+    float most = 0;
+    int count = _Near[at];
+    for (int i = 0; i < count; i++)
+    {
+        uint lamp = _Near[at + 1 + i];
+        float4 place = _Lights[lamp * 2], then = _Lights[lamp * 2 + 1];
+        float3 to = place.xyz - p;
+        float x2 = dot(to, to) / (place.w * place.w);
+        float around = 1 / (1 + 25 * x2);
+        aroundWas += then.rgb * around;
+        aroundIs += _Live[lamp].rgb * around;
+        if (x2 >= 1 || total == 0) continue;
+        uint bit = 1u << (uint)then.w;
+        float seen = 0;
+        for (int n = 0; n < 27; n++) if (mask[n] & bit) seen += share[n];
+        seen /= total;
+        most = max(most, seen);
+        float fade = Fade(x2, place.w) * seen;
+        was += then.rgb * fade;
+        is += _Live[lamp].rgb * fade;
+    }
+    // some of the nearness always, the more the less any lamp reaches: no step where reach ends
+    float loose = 1 - most + 0.02;
+    was += aroundWas * loose;
+    is += aroundIs * loose;
+    return float3(was.r > 0 ? is.r / was.r : 1, was.g > 0 ? is.g / was.g : 1, was.b > 0 ? is.b / was.b : 1);
+}
+
+[numthreads(4, 4, 4)]
+void Bake(uint3 id : SV_DispatchThreadID)
+{
+    if (any((int3)id >= _BakeSpan)) return;
+    int3 at = _BakeLo + (int3)id;
+    int3 q = (int3)_ProbeLo[_Level].xyz + at;
+    float3 stands;
+    bool solid = !Stand(_Level, q, stands);
+    uint slot = Slot(_Level, q) * 3;
+    int3 to = at + int3(0, 0, _Level * 32);
+    float3 lamps = solid ? 0 : Now(q, slot / 3);
+    _BakeR[to] = solid ? float4(-1, 0, 0, 0) : Whole(slot, 0, lamps.r);
+    _BakeG[to] = solid ? float4(0, 0, 0, 0) : Whole(slot, 1, lamps.g);
+    _BakeB[to] = solid ? float4(0, 0, 0, 0) : Whole(slot, 2, lamps.b);
+}
+
+[numthreads(4, 4, 4)]
+void Spread(uint3 id : SV_DispatchThreadID)
+{
+    if (any((int3)id >= _BakeSpan)) return;
+    int3 at = _BakeLo + (int3)id;
+    int3 up = int3(0, 0, _Level * 32), to = at + up;
+    float4 r = _BakedR[to], g = _BakedG[to], b = _BakedB[to];
+    if (r.x >= 0) { _BakeR[to] = r; _BakeG[to] = g; _BakeB[to] = b; return; }
+    static const int3 ways[6] = { int3(1, 0, 0), int3(-1, 0, 0), int3(0, 1, 0), int3(0, -1, 0), int3(0, 0, 1), int3(0, 0, -1) };
+    float4 sr = 0, sg = 0, sb = 0;
+    float n = 0;
+    for (int i = 0; i < 6; i++)
+    {
+        int3 c = at + ways[i];
+        if (any(c < 0) || any(c >= _BakeSize)) continue;
+        float4 v = _BakedR[c + up];
+        if (v.x >= 0) { sr += v; sg += _BakedG[c + up]; sb += _BakedB[c + up]; n++; }
+    }
+    _BakeR[to] = n > 0 ? sr / n : r;
+    _BakeG[to] = n > 0 ? sg / n : g;
+    _BakeB[to] = n > 0 ? sb / n : b;
+}
+
+// The share of the sun that gets past Valheim's clouds over the ground round the player, for the
+// bounced light. Clouds are far wider than a base, so one value serves. The pattern, drift and opacity
+// are worked out as in the sun's light pass (WireToonDeferredShading.shader).
+Texture2D _WireCloudTex, _WireCloudRainTex, _WireCloudRefractTex;
+SamplerState sampler_linear_repeat;
+float4 _WireCloudCentre, _WireCloudRadii, _WireCloudClear, _WireCloudRain, _WireCloudRefract, _CloudOffset, _Time;
+float3 _CloudAt;
+RWStructuredBuffer<float> _CloudSeen;
+
+float CloudPair(Texture2D tex, float2 xz, float scale, float2 wobble)
+{
+    float2 a = (xz - _CloudOffset.xz * 2500) * scale + wobble;
+    float2 b = (xz - _CloudOffset.xz * 1731) * scale + wobble;
+    return tex.SampleLevel(sampler_linear_repeat, a, 0).a * tex.SampleLevel(sampler_linear_repeat, b, 0).a;
+}
+
+float CloudAlpha(float2 xz)
+{
+    float4 n = _WireCloudRefractTex.SampleLevel(sampler_linear_repeat, xz * _WireCloudRefract.x + float2(0, _Time.x * _WireCloudRefract.z), 0);
+    float2 wobble = (float2(n.r * n.a, n.g) * 2 - 1) * _WireCloudRefract.y;
+    float alpha = saturate(CloudPair(_WireCloudTex, xz, _WireCloudClear.x, wobble) * _WireCloudClear.y);
+    if (_WireCloudRain.y > 0) alpha = lerp(alpha, 1, saturate(CloudPair(_WireCloudRainTex, xz, _WireCloudRain.x, wobble) * _WireCloudRain.y));
+    return alpha;
+}
+
+[numthreads(64, 1, 1)]
+void Clouds(uint3 id : SV_DispatchThreadID)
+{
+    float3 at = _CloudAt + float3((id.x % 8) * 4.0 - 14, 0, (id.x / 8) * 4.0 - 14);   // across the finest ring
+    float3 radii = _WireCloudRadii.xyx;
+    float3 o = (at - _WireCloudCentre.xyz) / radii, d = _ToSun.xyz / radii;
+    float c = dot(o, o) - 1, light = 1;
+    if (c < 0 && _ToSun.y > 0)
+    {
+        float a = dot(d, d), h = dot(o, d);
+        float2 over = at.xz + _ToSun.xz * ((sqrt(h * h - a * c) - h) / a);
+        float rim = 0.5 * length((over - _WireCloudCentre.xz) / _WireCloudRadii.x);
+        light = 1 - CloudAlpha(over) * (1 - smoothstep(0.4, 0.5, rim));
+    }
+    _CloudSeen[id.x] = light;
+}
+
+// Which of the eight probes round each cell it has a clear line to, a bit each (0: a solid cell, or
+// one that sees none). Surfaces read only those, so a probe past a wall or roof lights nothing this side.
+RWTexture3D<uint> _Open;
+
+groupshared float4 s_stand[8];   // where the block's probes stand, in cells; w 0: shut in something
+
+// from the middle of a cell to a point, cell by cell
+bool Reaches(int level, int3 c, float3 to)
+{
+    float3 d = to - (c + 0.5);
+    float len = length(d);
+    d /= max(len, 1e-4);
+    float3 inv = 1.0 / max(abs(d), 1e-6), next = 0.5 * inv;
+    int3 step = d >= 0 ? 1 : -1;
+    [loop] for (int i = 0; i < 32; i++)
+    {
+        float at;
+        if (next.x < next.y && next.x < next.z) { at = next.x; next.x += inv.x; c.x += step.x; }
+        else if (next.y < next.z) { at = next.y; next.y += inv.y; c.y += step.y; }
+        else { at = next.z; next.z += inv.z; c.z += step.z; }
+        if (at >= len) return true;
+        if (InCells(level, c) && Kind(level, c) != 0) return false;
+    }
+    return true;
+}
+
+bool Filled(int level, int3 c) { return InCells(level, c) && Kind(level, c) != 0; }
+
+// a group a block: the 4x4x4 cells between the middles of eight probes
+[numthreads(4, 4, 4)]
+void Open(uint3 group : SV_GroupID, uint3 id : SV_GroupThreadID, uint index : SV_GroupIndex)
+{
+    int3 q = _BoxLo + (int3)group;
+    if (index < 8)
+    {
+        int3 p = q + int3(index & 1, (index >> 1) & 1, (index >> 2) & 1);
+        uint code = InProbes(_Level, p) ? Where(_Level, p) : 1;
+        float3 at = (p + 0.5) * _ProbeLo[_Level].w;
+        if (code >= 2)
+        {
+            code -= 2;
+            float far = code >= 27 ? 1.5 : 1;
+            code %= 27;
+            at += (float3(code % 3, (code / 3) % 3, code / 9) - 1) * (_CellLo[_Level].w * far);
+            code = 0;
+        }
+        s_stand[index] = float4(at / _CellLo[_Level].w, code == 0);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    int3 c = q * 4 + 2 + (int3)id;
+    if (!InCells(_Level, c)) return;
+    uint open = 0;
+    if (Kind(_Level, c) == 0)
+    {
+        // Also from one cell out off whatever it lies against: the steps a slope makes in the cells
+        // would otherwise hide what is in plain view along it, in black squares.
+        int3 away = int3(Filled(_Level, c - int3(1, 0, 0)), Filled(_Level, c - int3(0, 1, 0)), Filled(_Level, c - int3(0, 0, 1)));
+        away -= int3(Filled(_Level, c + int3(1, 0, 0)), Filled(_Level, c + int3(0, 1, 0)), Filled(_Level, c + int3(0, 0, 1)));
+        bool off = any(away != 0) && !Filled(_Level, c + away);
+        for (int i = 0; i < 8; i++)
+        {
+            if (s_stand[i].w <= 0) continue;
+            bool seen = Reaches(_Level, c, s_stand[i].xyz);
+            if (!seen && off) seen = Reaches(_Level, c + away, s_stand[i].xyz);
+            if (seen) open |= 1u << i;
+        }
+    }
+    int3 size = (int3)_CellSize[_Level].xyz;
+    _Open[Wrap(c, size) + int3(0, 0, _Level * size.z)] = open;
+}
+
+[numthreads(64, 1, 1)]
+void Place(uint3 id : SV_DispatchThreadID)
+{
+    int3 q;
+    if (!Pick(id.x, q)) return;
+    _SpotOut[Slot(_Level, q)] = Where(_Level, q);
+}

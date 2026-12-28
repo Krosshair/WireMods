@@ -11,7 +11,7 @@ Shader "Hidden/WireShadowCaster"
     #include "WireShadowMath.cginc"
     float3 _WireLightCenter;
     float _WireNearCut;
-    float _WireProxy;
+    float _WireOwnNear; // set for the light's own model: Valheim's cut
     sampler2D _MainTex;
     float4 _MainTex_ST;
     float _Cutoff;
@@ -19,10 +19,9 @@ Shader "Hidden/WireShadowCaster"
     float WireDist(float3 world)
     {
         float d = length(world);
-        // 0: models, cut at the near plane. 1: colliders inside it only.
-        // 2: walls, floors and roofs as their colliders, everywhere.
-        if (_WireProxy < 0.5 ? d < _WireNearCut : _WireProxy < 1.5 && d > _WireNearCut)
-            discard;
+        // as Unity cuts a point light's shadow: by depth into the face, not by distance
+        float3 a = abs(world);
+        if (d < _WireNearCut || max(a.x, max(a.y, a.z)) < _WireOwnNear) discard;
         return d;
     }
     struct appdata { float4 vertex : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; UNITY_VERTEX_INPUT_INSTANCE_ID };
@@ -84,10 +83,8 @@ Shader "Hidden/WireShadowCaster"
     // nothing that light shows, and that light stops drawing it. 0: not counting.
     #if SHADER_TARGET >= 45
     RWStructuredBuffer<uint> _WireMachineSeen : register(u1);
-    float4 _WireShadowLights[96];
-    float _WireMapTier[96];
-    float _WireMapCube[96];
-    float _WireNativeInvRanges[96];
+    struct WireSlot { float4 light, now, map, moving; }; // as in WireLightShared.cginc
+    StructuredBuffer<WireSlot> _WireSlots;
     float4 _WireTierRes;
     TextureCubeArray<float> _WireTier0, _WireTier1, _WireTier2, _WireTier3;
     SamplerComparisonState sampler_linear_clamp_compare;
@@ -106,17 +103,17 @@ Shader "Hidden/WireShadowCaster"
     {
         if (countIndex < 0.5) return;
         uint idx = (uint)countIndex - 1;
-        int slot = (int)countSlot;
-        int tier = (int)_WireMapTier[slot];
+        WireSlot s = _WireSlots[(int)countSlot];
+        int tier = (int)s.map.x;
         if (tier < 0) { _WireMachineSeen[idx] = 1; return; }
-        float3 v = relative + (center - _WireShadowLights[slot].xyz);
+        float3 v = relative + (center - s.light.xyz);
         float r = length(v);
         float z = r / _WireTierRes[tier];
-        float compare = saturate((r - 0.01) * _WireNativeInvRanges[slot]);
+        float compare = saturate((r - 0.01) * s.map.z);
         #if defined(UNITY_REVERSED_Z)
             compare = 1.0 - compare;
         #endif
-        float cube = _WireMapCube[slot];
+        float cube = s.map.y;
         float lit = WireCountTap(tier, v + float3(z, z, z), cube, compare) + WireCountTap(tier, v + float3(-z, -z, z), cube, compare) +
                     WireCountTap(tier, v + float3(-z, z, -z), cube, compare) + WireCountTap(tier, v + float3(z, -z, -z), cube, compare);
         if (lit > 0) _WireMachineSeen[idx] = 1;

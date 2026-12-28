@@ -199,9 +199,9 @@ void Trace(uint3 inGroupID, uint3 inGroupThreadID)
         depth_thickness_scale[i] = abs(far_depth - depths.x);
         float edge_step = depth_thickness_scale[i] * BILINEAR_THRESHOLD;
         // The original checks only the neighbor across the ray. Rays step along x or y, whichever they
-        // are closer to, so that neighbor was beside the pixel on one side of the diagonals through the
-        // sun and above or below it on the other: upright grass was cut differently on each, and the
-        // seam swept over it as the camera turned. Now a jump to either counts as an edge.
+        // are closer to, so that neighbor is beside the pixel on one side of the diagonals through the
+        // sun and above or below it on the other: upright grass would be cut differently on each, with a
+        // seam sweeping over it as the camera turns. So a jump to either counts as an edge.
         bool use_point_filter = abs(depths.x - depths.y) > edge_step || abs(depths.x - DepthAt(read_xy + along)) > edge_step;
 
         // the pixel starts sampling at this depth; it shadows from one further away, by the

@@ -32,6 +32,7 @@ Shader "Hidden/WireCreature" {
 		[Enum(Off,0,Back,2)] _Cull ("Culling", Float) = 2
 		_Cutoff ("Alpha Cutoff", Range(0, 1)) = 0.5
 		[MaterialToggle] _AddRain ("Add Rain", Float) = 0
+		_WireIsMarble ("", Float) = 0
 	}
 
 	CGINCLUDE
@@ -164,6 +165,7 @@ float4 WireSample_MetallicGlossMap(uint piece,float2 uv) { float4 sampled = 0; [
 #define WIRE_SAMPLE_EmissionMap(uv) _EmissionMap.Sample(sampler_EmissionMap, (uv))
 #define WIRE_SAMPLE_MetallicGlossMap(uv) _MetallicGlossMap.Sample(sampler_MetallicGlossMap, (uv))
 #endif
+float _WireIsMarble;
 void frag(v2f i, bool front : SV_IsFrontFace, out half4 outGBuffer0 : SV_Target0, out half4 outGBuffer1 : SV_Target1, out half4 outGBuffer2 : SV_Target2, out half4 outEmission : SV_Target3)
 			{
 				float facing = front ? 1.0 : -1.0;
@@ -210,7 +212,7 @@ void frag(v2f i, bool front : SV_IsFrontFace, out half4 outGBuffer0 : SV_Target0
 				float4 n4 = float4(nw, 1);
 				float3 amb = max(float3(dot(unity_SHAr, n4), dot(unity_SHAg, n4), dot(unity_SHAb, n4)) + i.sh, 0);
 				outGBuffer0 = float4(diffuse, 1);
-				outGBuffer2 = float4(nw * 0.5 + 0.5, 1);
+				outGBuffer2 = float4(nw * 0.5 + 0.5, _WireIsMarble != 0 ? 1.0 / 3 : 1); // the reflections look for it
 				outEmission = float4(glow * WIRE_EmissionColor.rgb + amb * diffuse, 1);
 			}
 
@@ -243,19 +245,22 @@ ENDCG
 			#pragma vertex vert
 			#pragma fragment frag
 			#pragma multi_compile_shadowcaster
+			#pragma multi_compile _ WIRE_SUN_ALL WIRE_LIT_ALL
+			#pragma require setrtarrayindexfromanyshader : WIRE_LIT_ALL
 
 			struct appdata { float4 vertex : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; uint id : SV_InstanceID; };
 			struct v2f {
 				float4 pos : SV_POSITION;
 				float2 uv : TEXCOORD0;
 				nointerpolation uint piece : TEXCOORD5;
+				WIRE_CAST_CUT
 			};
 
 			v2f vert(appdata v)
 			{
 				v2f o = (v2f)0;
-				uint id = WirePiece(v.id);
-				if (WireOffCascade(id)) return o; // outside this sun cascade: nothing of it drawn there
+				uint id = WireCastPiece(v.id);
+				if (WireCastOff(id)) return o; // outside this sun cascade: nothing of it drawn there
 				WirePieceInst p = _WireInst[id];
 				o.uv = v.uv * _MainTex_ST.xy + _MainTex_ST.zw;
 				float3 wn = normalize(float3(dot(v.normal, p.w2o[0].xyz), dot(v.normal, p.w2o[1].xyz), dot(v.normal, p.w2o[2].xyz)));
@@ -263,19 +268,19 @@ ENDCG
 				wp = p.o2w[0] * v.vertex.x + wp;
 				wp = p.o2w[2] * v.vertex.z + wp;
 				wp = p.o2w[3] * v.vertex.w + wp;
-				if (unity_LightShadowBias.z != 0.0)
+				if (WIRE_CAST_BIAS.z != 0.0)
 				{
 					float3 l = normalize(_WorldSpaceLightPos0.xyz - wp.xyz * _WorldSpaceLightPos0.w);
 					float sh = dot(wn, l);
-					wp.xyz -= wn * (sqrt(1 - sh * sh) * unity_LightShadowBias.z);
+					wp.xyz -= wn * (sqrt(1 - sh * sh) * WIRE_CAST_BIAS.z);
 				}
-				float4 c = mul(unity_MatrixVP, wp);
+				float4 c = WireCastClip(wp);
 				float z = c.z;
 				#if !defined(SHADOWS_CUBE_IN_DEPTH_TEX)
-				z = max(min(unity_LightShadowBias.x / c.w, 0), -1) + z;
+				z = max(min(WIRE_CAST_BIAS.x / c.w, 0), -1) + z;
 				#endif
-				c.z = lerp(z, min(c.w, z), unity_LightShadowBias.y);
-				o.pos = c;
+				c.z = lerp(z, min(c.w, z), WIRE_CAST_BIAS.y);
+				WIRE_CAST_PLACE(o, c);
 				o.piece = id;
 				return o;
 			}

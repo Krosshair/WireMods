@@ -45,6 +45,7 @@ Shader "Hidden/WirePiece" {
 		_MiscFoldout ("# Misc. Settings", Float) = 0
 		[Enum(Off,0,Back,2)] _Cull ("Culling", Float) = 2
 		[MaterialToggle] _AddRain ("Add Rain", Float) = 1
+		_WireIsMarble ("", Float) = 0
 		[MaterialToggle] _AddSnow ("Add Snow", Int) = 1
 		[MaterialToggle] _MoveableObject ("Non-Static Object", Float) = 0
 		_UVOffset ("", Vector) = (0,0,0,0)
@@ -73,18 +74,18 @@ Shader "Hidden/WirePiece" {
 	float _RippleDistance;
 
 	// Ripple and per-piece tone, as Valheim's vertex program does it
-	void WireRipple(WirePieceInst p, float4 v, out float3 world0, out float3 pos, out float tone)
+	void WireRipple(WirePieceInst p, float4 v, out float3 world0, out precise float3 pos, out float tone)
 	{
-		float3 w = p.o2w[1].xyz * v.y;
+		precise float3 w = p.o2w[1].xyz * v.y;
 		w = p.o2w[0].xyz * v.x + w;
 		w = p.o2w[2].xyz * v.z + w;
 		w = w + p.o2w[3].xyz;
 		world0 = w;
-		float3 a = (w.yzy + w.zxx) * _RippleFreq;
-		float3 s = sin(a);
-		float3 r = sin(a.xyx * float3(0.568562, 0.457431, 0.642344)) * s;
+		precise float3 a = (w.yzy + w.zxx) * _RippleFreq;
+		precise float3 s = sin(a);
+		precise float3 r = sin(a.xyx * float3(0.568562, 0.457431, 0.642344)) * s;
 		r = r * _RippleDistance;
-		float3 d = (r.y * 0.4) * p.w2o[1].xyz;
+		precise float3 d = (r.y * 0.4) * p.w2o[1].xyz;
 		d = p.w2o[0].xyz * r.x + d;
 		d = p.w2o[2].xyz * r.z + d;
 		pos = d + v.xyz;
@@ -94,6 +95,18 @@ Shader "Hidden/WirePiece" {
 		else
 			h = frac(sin(dot(p.o2w[3].zz + p.o2w[3].xy, float2(12.9898, 78.233))) * 43758.546875);
 		tone = (h * _ValueNoise - 0.5 * _ValueNoise) + 1.0;
+	}
+
+	// Where a point lands on screen. The depth pass and the visible one must agree to the last bit.
+	float4 WireOnScreen(WirePieceInst p, float3 pos, out float4 rel)
+	{
+		precise float4 w4 = pos.y * p.o2w[1];
+		w4 = p.o2w[0] * pos.x + w4;
+		w4 = p.o2w[2] * pos.z + w4;
+		precise float4 wp = w4 + p.o2w[3];
+		precise float4 c = wp.x * unity_MatrixVP._m00_m10_m20_m30 + wp.y * unity_MatrixVP._m01_m11_m21_m31 + wp.z * unity_MatrixVP._m02_m12_m22_m32 + wp.w * unity_MatrixVP._m03_m13_m23_m33;
+		rel = w4;
+		return c;
 	}
 	ENDCG
 
@@ -150,11 +163,8 @@ Shader "Hidden/WirePiece" {
 				}
 				else { tan = v.tangent.xyz; tanW = v.tangent.w; }
 
-				float4 w4 = pos.y * p.o2w[1];
-				w4 = p.o2w[0] * pos.x + w4;
-				w4 = p.o2w[2] * pos.z + w4;
-				float4 wp = w4 + p.o2w[3];
-				o.pos = mul(unity_MatrixVP, wp);
+				float4 w4;
+				o.pos = WireOnScreen(p, pos, w4);
 				o.uv = v.uv * _MainTex_ST.xy + _MainTex_ST.zw;
 				float3 worldPos = p.o2w[3].xyz * v.vertex.w + w4.xyz;
 
@@ -305,6 +315,7 @@ float4 WireGrad_EmissionMap(uint piece, float2 uv, float2 dx, float2 dy) { float
 #else
 #define WIRE_GRAD_EmissionMap(uv, dx, dy) _EmissionMap.SampleGrad(sampler_EmissionMap, (uv), (dx), (dy))
 #endif
+float _WireIsMarble;
 void frag(v2f i, bool front : SV_IsFrontFace, out half4 outGBuffer0 : SV_Target0, out half4 outGBuffer1 : SV_Target1, out half4 outGBuffer2 : SV_Target2, out half4 outEmission : SV_Target3)
 			{
 				WirePieceInst p = _WireInst[i.piece];
@@ -447,7 +458,7 @@ void frag(v2f i, bool front : SV_IsFrontFace, out half4 outGBuffer0 : SV_Target0
 				float4 n4 = float4(nw, 1);
 				float3 amb = max(float3(dot(unity_SHAr, n4), dot(unity_SHAg, n4), dot(unity_SHAb, n4)) + i.sh, 0);
 				outGBuffer0 = float4(diffuse, 1);
-				outGBuffer2 = float4(nw * 0.5 + 0.5, 1);
+				outGBuffer2 = float4(nw * 0.5 + 0.5, _WireIsMarble != 0 ? 1.0 / 3 : 1); // the reflections look for it
 				outEmission = float4(diffuse * amb + emission, 1);
 			}
 			
@@ -485,6 +496,8 @@ ENDCG
 			#pragma vertex vert
 			#pragma fragment frag
 			#pragma multi_compile_shadowcaster
+			#pragma multi_compile _ WIRE_SUN_ALL WIRE_LIT_ALL
+			#pragma require setrtarrayindexfromanyshader : WIRE_LIT_ALL
 
 			struct appdata { float4 vertex : POSITION; float3 normal : NORMAL; float2 uv : TEXCOORD0; uint id : SV_InstanceID; };
 			struct v2f {
@@ -495,13 +508,14 @@ ENDCG
 				float4 color : TEXCOORD3;
 				float3 local : TEXCOORD4;
 				nointerpolation uint piece : TEXCOORD5;
+				WIRE_CAST_CUT
 			};
 
 			v2f vert(appdata v)
 			{
 				v2f o = (v2f)0;
-				uint id = WirePiece(v.id);
-				if (WireOffCascade(id)) return o; // outside this sun cascade: nothing of it drawn there
+				uint id = WireCastPiece(v.id);
+				if (WireCastOff(id)) return o; // outside this sun cascade: nothing of it drawn there
 				WirePieceInst p = _WireInst[id];
 				float3 world0, pos; float tone;
 				WireRipple(p, v.vertex, world0, pos, tone);
@@ -515,19 +529,19 @@ ENDCG
 				wp = p.o2w[0] * pos.x + wp;
 				wp = p.o2w[2] * pos.z + wp;
 				wp = p.o2w[3] * v.vertex.w + wp;
-				if (unity_LightShadowBias.z != 0.0)
+				if (WIRE_CAST_BIAS.z != 0.0)
 				{
 					float3 l = normalize(_WorldSpaceLightPos0.xyz - wp.xyz * _WorldSpaceLightPos0.w);
 					float sh = dot(wn, l);
-					wp.xyz -= wn * (sqrt(1 - sh * sh) * unity_LightShadowBias.z);
+					wp.xyz -= wn * (sqrt(1 - sh * sh) * WIRE_CAST_BIAS.z);
 				}
-				float4 c = mul(unity_MatrixVP, wp);
+				float4 c = WireCastClip(wp);
 				float z = c.z;
 				#if !defined(SHADOWS_CUBE_IN_DEPTH_TEX)
-				z = max(min(unity_LightShadowBias.x / c.w, 0), -1) + z;
+				z = max(min(WIRE_CAST_BIAS.x / c.w, 0), -1) + z;
 				#endif
-				c.z = lerp(z, min(c.w, z), unity_LightShadowBias.y);
-				o.pos = c;
+				c.z = lerp(z, min(c.w, z), WIRE_CAST_BIAS.y);
+				WIRE_CAST_PLACE(o, c);
 				o.color = float4(tone, tone, tone, 1);
 				o.wn = wn;
 				o.local = pos;
@@ -635,6 +649,36 @@ float4 frag(v2f i) : SV_Target
 #undef WIRE_SAMPLE_MetallicTex
 #undef WIRE_GRAD_MetallicTex
 ENDCG
+		}
+
+		// Depth only, before the visible pass (Instancing.Depth): what's hidden behind a piece is then
+		// never shaded. Pieces with holes or in a crossfade are left out: their pixels are decided there.
+		Pass {
+			Name "WIREDEPTH"
+			Tags { "LightMode"="Vertex" } // for the old vertex-lit cameras only: Unity never draws it by itself, and its build keeps it
+			Cull [_Cull]
+			ColorMask 0
+			CGPROGRAM
+			#pragma target 4.5
+			#pragma multi_compile_local _ WIRE_MATERIAL_TABLE
+			#pragma vertex vert
+			#pragma fragment frag
+			float4 vert(float4 vertex : POSITION, uint sv : SV_InstanceID) : SV_POSITION
+			{
+				uint id = WirePiece(sv);
+				#ifdef WIRE_MATERIAL_TABLE
+				float cut = WireMaterial(id, 6).z;
+				#else
+				float cut = _Cutoff;
+				#endif
+				if (cut > 0 || _WireFade[id] != 0) return 0;
+				WirePieceInst p = _WireInst[id];
+				float3 world0, pos; float tone; float4 rel;
+				WireRipple(p, vertex, world0, pos, tone);
+				return WireOnScreen(p, pos, rel);
+			}
+			half4 frag() : SV_Target { return 0; }
+			ENDCG
 		}
 	}
 }

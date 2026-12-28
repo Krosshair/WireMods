@@ -7,3 +7,5 @@ backup/old_versions/
 
 # local code graph of the source folder
 src/graphify-out/
+
+modmap.html

@@ -1,0 +1,155 @@
+// Fills the grid's cells and leaf density on the GPU: meshes are kept once, each thing standing
+// in the world is a matrix, and only what reaches into the box being filled is drawn into it.
+#pragma kernel Clear
+#pragma kernel Empty
+#pragma kernel Solid
+#pragma kernel Ground
+#pragma kernel Leaf
+
+StructuredBuffer<float3> _Verts;
+StructuredBuffer<uint3> _Tris;
+StructuredBuffer<float4x4> _Matrices;
+StructuredBuffer<uint> _List;       // the things of this mesh that reach into the box
+StructuredBuffer<float> _Heights;   // ground height per cell column of the box
+RWStructuredBuffer<uint> _Cells;    // 2 bits a cell: air, piece, ground
+RWStructuredBuffer<uint> _Density;  // leaf area per cubic metre, x 65536
+
+// The colour of what stands there, a probe's worth of cells at a time (sRGB RGBA8), for bounce light
+RWStructuredBuffer<uint> _Paint;
+StructuredBuffer<uint> _Tints;      // ground colour per cell column of the box
+uint _Colour;
+int _Per, _PaintFirst;              // cells a probe, and the level's first probe
+int3 _PaintSize;                    // probes in the window
+
+uint PaintAt(int3 cell)
+{
+    int3 q = (cell - ((cell % _Per) + _Per) % _Per) / _Per;
+    int3 w = ((q % _PaintSize) + _PaintSize) % _PaintSize;
+    return _PaintFirst + w.x + _PaintSize.x * (w.y + _PaintSize.y * w.z);
+}
+
+int3 _Lo, _Span;                    // the box, in cells (in probes for the leaves)
+int3 _Size;                         // cells (or probes) in the window, stored wrapped
+int _First;                         // the level's first word, or first probe
+int _TriFirst, _TriCount, _VertFirst, _Total, _Base;
+float _Cell, _Cover;                // cell size; spacing for the leaves
+
+int3 Wrap(int3 c) { return ((c % _Size) + _Size) % _Size; }
+uint Flat(int3 c) { int3 w = Wrap(c); return w.x + _Size.x * (w.y + _Size.y * w.z); }
+
+[numthreads(64, 1, 1)]
+void Clear(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x + _Base;
+    if (i >= (uint)_Total) return;
+    int3 c = _Lo + int3(i % _Span.x, (i / _Span.x) % _Span.y, i / (_Span.x * _Span.y));
+    uint f = Flat(c);
+    InterlockedAnd(_Cells[_First + (f >> 4)], ~(3u << ((f & 15) * 2)));
+}
+
+// the leaves and colours a box of probes held, before what stands there is drawn in again
+[numthreads(64, 1, 1)]
+void Empty(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x + _Base;
+    if (i >= (uint)_Total) return;
+    uint f = _First + Flat(_Lo + int3(i % _Span.x, (i / _Span.x) % _Span.y, i / (_Span.x * _Span.y)));
+    _Density[f] = 0;
+    _Paint[f] = 0;
+}
+
+void Corners(uint i, out float3 a, out float3 b, out float3 c)
+{
+    float4x4 m = _Matrices[_List[i / _TriCount]];
+    uint3 t = _Tris[_TriFirst + i % _TriCount] + _VertFirst;
+    a = mul(m, float4(_Verts[t.x], 1)).xyz;
+    b = mul(m, float4(_Verts[t.y], 1)).xyz;
+    c = mul(m, float4(_Verts[t.z], 1)).xyz;
+}
+
+bool Edge(float3 e, float3 p, float3 q, float3 r)
+{
+    static const float3 units[3] = { float3(1, 0, 0), float3(0, 1, 0), float3(0, 0, 1) };
+    for (int k = 0; k < 3; k++)
+    {
+        float3 axis = cross(units[k], e);
+        float u = dot(axis, p), v = dot(axis, q), w = dot(axis, r);
+        float reach = 0.5 * (abs(axis.x) + abs(axis.y) + abs(axis.z));
+        if (min(u, min(v, w)) > reach || max(u, max(v, w)) < -reach) return false;
+    }
+    return true;
+}
+
+[numthreads(64, 1, 1)]
+void Solid(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x + _Base;
+    if (i >= (uint)_Total) return;
+    float3 a, b, c;
+    Corners(i, a, b, c);
+    // in cells, nudged a hundredth of one: built pieces snap to round numbers, and a face lying
+    // exactly on a border between two cells then falls in one of them instead of neither
+    a = a / _Cell - 0.01; b = b / _Cell - 0.01; c = c / _Cell - 0.01;
+    int3 from = max((int3)floor(min(a, min(b, c))), _Lo);
+    int3 to = min((int3)floor(max(a, max(b, c))), _Lo + _Span - 1);
+    if (any(from > to)) return;
+    float3 normal = cross(b - a, c - a);
+    normal /= max(length(normal), 1e-12);
+    float wide = 0.5 * (abs(normal.x) + abs(normal.y) + abs(normal.z));
+    [loop] for (int z = from.z; z <= to.z; z++)
+        [loop] for (int y = from.y; y <= to.y; y++)
+            [loop] for (int x = from.x; x <= to.x; x++)
+            {
+                float3 m = float3(x, y, z) + 0.5;
+                float3 p = a - m, q = b - m, r = c - m;
+                if (abs(dot(normal, p)) > wide) continue;
+                if (!Edge(q - p, p, q, r) || !Edge(r - q, p, q, r) || !Edge(p - r, p, q, r)) continue;
+                uint f = Flat(int3(x, y, z));
+                InterlockedOr(_Cells[_First + (f >> 4)], 1u << ((f & 15) * 2));
+                _Paint[PaintAt(int3(x, y, z))] = _Colour;
+            }
+}
+
+// one thread a column, after the pieces: ground takes the cells left empty
+[numthreads(64, 1, 1)]
+void Ground(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x + _Base;
+    if (i >= (uint)_Total) return;
+    int x = _Lo.x + (int)(i % _Span.x), z = _Lo.z + (int)(i / _Span.x);
+    float h = _Heights[i];
+    [loop] for (int y = _Lo.y; y < _Lo.y + _Span.y && (y + 0.5) * _Cell < h; y++)
+    {
+        uint f = Flat(int3(x, y, z));
+        uint word = _First + (f >> 4), shift = (f & 15) * 2;
+        if (((_Cells[word] >> shift) & 3) == 0)
+        {
+            InterlockedOr(_Cells[word], 2u << shift);
+            // the top of the ground is what light meets; a piece lying on it keeps its own colour
+            if ((y + 1.5) * _Cell >= h) { uint was; InterlockedCompareExchange(_Paint[PaintAt(int3(x, y, z))], 0, _Tints[i], was); }
+        }
+    }
+}
+
+[numthreads(64, 1, 1)]
+void Leaf(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x + _Base;
+    if (i >= (uint)_Total) return;
+    float3 a, b, c;
+    Corners(i, a, b, c);
+    if (any(floor(max(a, max(b, c)) / _Cell) < _Lo) || any(floor(min(a, min(b, c)) / _Cell) >= _Lo + _Span)) return;
+    float area = length(cross(b - a, c - a)) * 0.5;
+    int n = max(1, (int)ceil(sqrt(area) / (_Cell * 0.25)));
+    float share = area * _Cover / (n * n) / (_Cell * _Cell * _Cell);
+    uint add = (uint)(share * 65536 + 0.5);
+    [loop] for (int u = 0; u < n; u++)
+        [loop] for (int w = 0; w < n - u; w++)
+            for (int upper = 0; upper < 2; upper++)
+            {
+                if (upper == 1 && w == n - u - 1) continue;
+                float k = upper == 1 ? 2.0 / 3 : 1.0 / 3;
+                int3 q = (int3)floor((a + (b - a) * ((u + k) / n) + (c - a) * ((w + k) / n)) / _Cell);
+                if (all(q >= _Lo) && all(q < _Lo + _Span)) InterlockedAdd(_Density[_First + Flat(q)], add);
+            }
+}

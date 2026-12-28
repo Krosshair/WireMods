@@ -55,37 +55,32 @@ sampler2D _CameraGBufferTexture0;
 sampler2D _CameraGBufferTexture1;
 sampler2D _CameraGBufferTexture2;
 
-// Each slotted light: where its map was rendered from and how strong (w), where it is now.
-float4 _WireShadowLights[96]; // xyz: where the map was rendered from, w: shadow strength
-float4 _WireLightNow[96];     // where each slotted light is this frame
+// Every light with a shadow map (SlotData in ShadowCache.cs).
+struct WireSlot
+{
+    float4 light;  // xyz: where its map was drawn from, w: how far it has faded in
+    float4 now;    // xyz: where it is this frame, w: 1 for a flame
+    float4 map;    // its map's size (which pool, -1: none yet), cube and 1 / range
+    float4 moving; // its moving map's cube (-1: none), the faces that hold anything (bits +X -X +Y -Y +Z -Z), 1 / range
+};
+StructuredBuffer<WireSlot> _WireSlots;
 float _WireShadowCount;
-float _WireNearCount;
 float _WireDynRes;
 // One comparison sampler for every depth map here (Unity's inline sampler: bilinear,
 // clamped, depth compare): a pixel shader has 16 sampler slots and one per map went past them.
 SamplerComparisonState sampler_linear_clamp_compare;
-float _WireNativeInvRanges[96];
 // Sized maps (the mod's Tiers): each light's cached map sits in one of four pools, by
-// the size it needs on screen (full, half, quarter, eighth); slot ->
-// pool and cube.
-float _WireMapTier[96];
-float _WireMapCube[96];
+// the size it needs on screen (full, half, quarter, eighth).
 float4 _WireTierRes;
 TextureCubeArray<float> _WireTier0;
 TextureCubeArray<float> _WireTier1;
 TextureCubeArray<float> _WireTier2;
 TextureCubeArray<float> _WireTier3;
 
-// Logical shadow-light slot -> physical moving cube index.
-float _WireDynPhysicalSlot[96];
-// Comparison-depth projection for only refreshed moving-caster
-// faces. The cubemap's untouched faces remain cached indefinitely.
-TextureCubeArray<float> _WireNativeMovingNearMaps;
-TextureCubeArray<float> _WireNativeMovingFarMaps;
-float _WireNativeMovingActive[96];
-float _WireNativeMovingInvRanges[96];
+// The moving maps: only the faces with something moving in them are drawn again.
+TextureCubeArray<float> _WireMovingMaps;
 
-// Maps 0 to 3: the cached sizes; 4 and 5: the near and distant moving maps.
+// Maps 0 to 3: the cached sizes; 4: the moving maps.
 float WireTierTap(int tier, float3 d, float cube, float compare)
 {
     float4 c = float4(d, cube);
@@ -93,8 +88,7 @@ float WireTierTap(int tier, float3 d, float cube, float compare)
     if (tier == 1) return _WireTier1.SampleCmpLevelZero(sampler_linear_clamp_compare, c, compare);
     if (tier == 2) return _WireTier2.SampleCmpLevelZero(sampler_linear_clamp_compare, c, compare);
     if (tier == 3) return _WireTier3.SampleCmpLevelZero(sampler_linear_clamp_compare, c, compare);
-    if (tier == 4) return _WireNativeMovingNearMaps.SampleCmpLevelZero(sampler_linear_clamp_compare, c, compare);
-    return _WireNativeMovingFarMaps.SampleCmpLevelZero(sampler_linear_clamp_compare, c, compare);
+    return _WireMovingMaps.SampleCmpLevelZero(sampler_linear_clamp_compare, c, compare);
 }
 
 // One shadow map read, to look like Unity's soft point shadow (what Valheim draws): its four
@@ -117,8 +111,7 @@ float WireFour(int map, float cube, float3 a, float3 b, float3 c, float3 d, floa
     else if (map == 1) return WIRE_FOUR_TAPS(_WireTier1);
     else if (map == 2) return WIRE_FOUR_TAPS(_WireTier2);
     else if (map == 3) return WIRE_FOUR_TAPS(_WireTier3);
-    else if (map == 4) return WIRE_FOUR_TAPS(_WireNativeMovingNearMaps);
-    else return WIRE_FOUR_TAPS(_WireNativeMovingFarMaps);
+    else return WIRE_FOUR_TAPS(_WireMovingMaps);
 #undef WIRE_FOUR_TAPS
     #else
     return 0.25 * (WireTierTap(map, a, cube, compare.x) + WireTierTap(map, b, cube, compare.y) +
@@ -126,18 +119,19 @@ float WireFour(int map, float cube, float3 a, float3 b, float3 c, float3 d, floa
     #endif
 }
 
-// How much nearer the surface's plane is along q than along onFace (1 where it isn't).
-float WirePlaneRatio(float3 q, float3 onFace, float3 faceNormal)
+// The four comparisons are taken around the point on its own surface, Unity's 1/128 m off it on
+// each axis, so their distances differ from the point's by no more than that at any angle to the
+// light. (Taken square to the ray and run out to the surface's plane, a light nearly level with the
+// surface met that plane right beside itself, and what stood between was lost.)
+float3 WireTap(float3 onFace, float3 step, float3 faceNormal)
 {
-    float along = dot(faceNormal, q) / dot(faceNormal, onFace);
-    return along > 0 ? min(1, length(q) / (length(onFace) * max(along, 1e-5))) : 1;
+    return onFace + step - faceNormal * dot(faceNormal, step);
 }
 
 // The four comparisons' values: dist is the point's own, as a share of the map's range.
-float4 WireAlong(float dist, float3 a, float3 b, float3 c, float3 d, float3 onFace, float3 faceNormal)
+float4 WireAlong(float dist, float3 a, float3 b, float3 c, float3 d, float3 onFace)
 {
-    float4 compare = saturate(dist * float4(WirePlaneRatio(a, onFace, faceNormal), WirePlaneRatio(b, onFace, faceNormal),
-                                            WirePlaneRatio(c, onFace, faceNormal), WirePlaneRatio(d, onFace, faceNormal)));
+    float4 compare = saturate(dist * float4(length(a), length(b), length(c), length(d)) / length(onFace));
     #if defined(UNITY_REVERSED_Z)
         compare = 1.0 - compare;
     #endif
@@ -158,9 +152,9 @@ float WireFiltered(int map, float cube, float res, float invRange, float3 v, flo
     // onFace is 1 long along its face's axis: length(v) / m is what 2 mm of face depth is along the ray
     float dist = (length(v) + bias * length(v) / m) * invRange;
     float k = 1 / (128 * m); // Unity's 1/128 m, on the face
-    float3 q0 = onFace + float3(k, k, k), q1 = onFace + float3(-k, -k, k),
-           q2 = onFace + float3(-k, k, -k), q3 = onFace + float3(k, -k, -k);
-    return WireFour(map, cube, q0, q1, q2, q3, WireAlong(dist, q0, q1, q2, q3, onFace, faceNormal));
+    float3 q0 = WireTap(onFace, float3(k, k, k), faceNormal), q1 = WireTap(onFace, float3(-k, -k, k), faceNormal),
+           q2 = WireTap(onFace, float3(-k, k, -k), faceNormal), q3 = WireTap(onFace, float3(k, -k, -k), faceNormal);
+    return WireFour(map, cube, q0, q1, q2, q3, WireAlong(dist, q0, q1, q2, q3, onFace));
 }
 
 #if defined(SHADOWS_CUBE)
@@ -195,13 +189,14 @@ float WireUnityCube(float3 v, float3 normal, float3 faceNormal)
     float longer = 1.5 * axial * (abs(dot(onFace, u)) + abs(dot(onFace, w))) / len * texel;
     axial = max(axial * len - longer, 1e-4) * max(1 - slope * axial, 1e-4) / len;
     float k = 1 / (128 * m);
-    float3 q0 = onFace + float3(k, k, k), q1 = onFace + float3(-k, -k, k),
-           q2 = onFace + float3(-k, k, -k), q3 = onFace + float3(k, -k, -k);
-    float4 ratio = float4(WirePlaneRatio(q0, onFace, faceNormal), WirePlaneRatio(q1, onFace, faceNormal),
-                          WirePlaneRatio(q2, onFace, faceNormal), WirePlaneRatio(q3, onFace, faceNormal));
+    float3 q0 = WireTap(onFace, float3(k, k, k), faceNormal), q1 = WireTap(onFace, float3(-k, -k, k), faceNormal),
+           q2 = WireTap(onFace, float3(-k, k, -k), faceNormal), q3 = WireTap(onFace, float3(k, -k, -k), faceNormal);
     float4 lit;
     #if defined(SHADOWS_CUBE_IN_DEPTH_TEX)
-        float4 compare = -_LightProjectionParams.x + _LightProjectionParams.y / max(axial * ratio, 1e-5);
+        // the map holds depth into the face, which onFace is 1 of
+        float4 deep = float4(max(max(abs(q0.x), abs(q0.y)), abs(q0.z)), max(max(abs(q1.x), abs(q1.y)), abs(q1.z)),
+                             max(max(abs(q2.x), abs(q2.y)), abs(q2.z)), max(max(abs(q3.x), abs(q3.y)), abs(q3.z)));
+        float4 compare = -_LightProjectionParams.x + _LightProjectionParams.y / max(axial * deep, 1e-5);
         #if defined(UNITY_REVERSED_Z)
             compare = 1.0 - compare;
         #endif
@@ -211,7 +206,7 @@ float WireUnityCube(float3 v, float3 normal, float3 faceNormal)
         lit.w = UNITY_SAMPLE_TEXCUBE_SHADOW(_ShadowMapTexture, float4(q3, compare.w));
     #else
         // the map holds the distance (length * _LightPositionRange.w), read point by point
-        float4 compare = axial * len * _LightPositionRange.w * ratio;
+        float4 compare = axial * _LightPositionRange.w * float4(length(q0), length(q1), length(q2), length(q3));
         lit.x = SampleCubeDistance(q0) >= compare.x;
         lit.y = SampleCubeDistance(q1) >= compare.y;
         lit.z = SampleCubeDistance(q2) >= compare.z;
@@ -221,17 +216,11 @@ float WireUnityCube(float3 v, float3 normal, float3 faceNormal)
 }
 #endif
 
-float WireTierStatic(float3 v, float3 normal, float3 faceNormal, int slot)
+float WireTierStatic(float3 v, float3 normal, float3 faceNormal, float3 map)
 {
-    int tier = (int)_WireMapTier[slot];
-    return WireFiltered(tier, _WireMapCube[slot], _WireTierRes[tier], _WireNativeInvRanges[slot], v, normal, faceNormal);
+    int tier = (int)map.x;
+    return WireFiltered(tier, map.y, _WireTierRes[tier], map.z, v, normal, faceNormal);
 }
-
-// Moving casters: a depth map per slot (one of a pool, _WireDynPhysicalSlot), near or
-// distant pool like the slot; _WireDynActive is 1 while it's in use.
-float _WireDynActive[96];
-// Which faces of each moving map hold anything (bits +X -X +Y -Y +Z -Z); the rest are empty.
-float _WireDynFaceMask[96];
 
 // The faces any shadow tap round direction v can land on: every tap is within e of v on
 // each axis, and a point is on an axis's face only if that axis is the largest. So an axis
@@ -263,45 +252,43 @@ float3 WireLightRelative(float3 cameraRelative, float3 lightPosition)
 
 float WireCachedShadow(int slot, float3 cameraRelative, float3 normal, float3 faceNormal, float3 lightPos)
 {
-    float3 center = _WireShadowLights[slot].xyz;
-    bool isNear = slot < (int)_WireNearCount;
+    WireSlot s = _WireSlots[slot];
+    float3 center = s.light.xyz;
     float3 v = WireLightRelative(cameraRelative, center);
-    int dyn = _WireDynActive[slot] > 0.5
-        ? (int)_WireDynPhysicalSlot[slot] : -1;
     float staticLit = 1.0;
-    if (_WireMapTier[slot] >= 0)
-        staticLit = WireTierStatic(v, normal, faceNormal, slot);
+    if (s.map.x >= 0)
+        staticLit = WireTierStatic(v, normal, faceNormal, s.map.xyz);
     // Fire maps always use their stable center. Actual moving
     // NON-fire sources (where supported) continue to use
     // their live position for dynamically rendered casters.
 #if defined(WIRE_TILED_PIXEL_PREP)
     float dynamicLit = 1.0;
     // Comparison taps are bounded [0,1]. A fully blocked static map
-    // makes the moving-map product exactly zero. The smooth modes retain
-    // their previous path: the extra branch was mixed in those tests.
+    // makes the moving-map product exactly zero. The smooth modes take
+    // no branch here.
 #if !defined(WIRE_SMOOTH_POINT) && !defined(WIRE_SMOOTH_ALL)
-    [branch] if (staticLit != 0.0 && dyn >= 0 && _WireNativeMovingActive[slot] > 0.5)
+    [branch] if (staticLit != 0.0 && s.moving.x >= 0)
 #else
-    [branch] if (dyn >= 0 && _WireNativeMovingActive[slot] > 0.5)
+    [branch] if (s.moving.x >= 0)
 #endif
     {
-        float useLiveMovingOrigin = 1.0 - _WireLightNow[slot].w;
+        float useLiveMovingOrigin = 1.0 - s.now.w;
         float3 vd = WireLightRelative(cameraRelative, lerp(center, lightPos, useLiveMovingOrigin));
         float rd = length(vd);
-        if ((WireFacesNear(vd, 5.0 * rd / _WireDynRes + 1.0 / 128) & (uint)_WireDynFaceMask[slot]) != 0)
-            dynamicLit = WireFiltered(isNear ? 4 : 5, dyn, _WireDynRes, _WireNativeMovingInvRanges[slot], vd, normal, faceNormal);
+        if ((WireFacesNear(vd, 5.0 * rd / _WireDynRes + 1.0 / 128) & (uint)s.moving.y) != 0)
+            dynamicLit = WireFiltered(4, s.moving.x, _WireDynRes, s.moving.z, vd, normal, faceNormal);
     }
 #else
-    float useLiveMovingOrigin = 1.0 - _WireLightNow[slot].w;
+    float useLiveMovingOrigin = 1.0 - s.now.w;
     float3 vd = WireLightRelative(cameraRelative, lerp(center, lightPos, useLiveMovingOrigin));
     float rd = length(vd);
     float dynamicLit = 1.0;
     // Only where something moving is in the map: an empty face reads as lit anyway.
     // The offset and the filter reach up to two and a half texels and 1/128 m to a side.
-    if (dyn >= 0 && _WireNativeMovingActive[slot] > 0.5 && (WireFacesNear(vd, 5.0 * rd / _WireDynRes + 1.0 / 128) & (uint)_WireDynFaceMask[slot]) != 0)
-        dynamicLit = WireFiltered(isNear ? 4 : 5, dyn, _WireDynRes, _WireNativeMovingInvRanges[slot], vd, normal, faceNormal);
+    if (s.moving.x >= 0 && (WireFacesNear(vd, 5.0 * rd / _WireDynRes + 1.0 / 128) & (uint)s.moving.y) != 0)
+        dynamicLit = WireFiltered(4, s.moving.x, _WireDynRes, s.moving.z, vd, normal, faceNormal);
 #endif
-    return lerp(1, staticLit * dynamicLit, _WireShadowLights[slot].w);
+    return lerp(1, staticLit * dynamicLit, s.light.w);
 }
 
 #if defined(WIRE_SMOOTH_ALL) || (defined(WIRE_SMOOTH_POINT) && !defined(DIRECTIONAL) && !defined(DIRECTIONAL_COOKIE))
@@ -348,6 +335,15 @@ float ToonRamp(float nl)
 // light faces the surface. g0, g1 and the normal from the G-buffer (read once by the caller),
 // faceNormal from WireFaceNormal; atten
 // is the light's falloff here, lightColor what Unity calls _LightColor.
+// With GI on, the surface's occlusion (material and ambient occlusion, G-buffer 0 alpha) also shades
+// direct light, by its angle: a crevice shuts out grazing light and lets head-on light in
+// (micro-shadowing: Chan, "Material Advances in Call of Duty: WWII", 2018; as used in Uncharted 4).
+float _WireMicroShadow;
+float WireMicroShadow(float occlusion, float nl)
+{
+    return _WireMicroShadow > 0.5 ? saturate(nl + 2 * occlusion * occlusion - 1) : 1;
+}
+
 #if defined(WIRE_TILED_PIXEL_PREP)
 float3 WireShadePrepared(half4 g0, half4 g1, float3 normal, float3 faceNormal, float3 cameraRelative, float3 lightDir, float atten, float3 lightColor, int slot, float3 lightPos, float3 eyeVec, float perceptualRoughness, float roughness, float a2, float nv, float v5)
 {
@@ -383,7 +379,7 @@ float3 WireShadePrepared(half4 g0, half4 g1, float3 normal, float3 faceNormal, f
     }
 
     float3 color = (spec * g1.rgb + g0.rgb * diffuse) * (lightColor * atten);
-    return color * ToonRamp(nl);
+    return color * ToonRamp(nl) * WireMicroShadow(g0.a, nl);
 }
 
 #else
@@ -423,7 +419,7 @@ float3 WireShade(half4 g0, half4 g1, float3 normal, float3 faceNormal, float3 ca
     }
 
     float3 color = (spec * wireSourceSeen * g1.rgb + g0.rgb * diffuse) * (lightColor * atten);
-    return color * ToonRamp(nl);
+    return color * ToonRamp(nl) * WireMicroShadow(g0.a, nl);
 }
 
 #endif

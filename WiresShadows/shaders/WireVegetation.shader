@@ -499,6 +499,8 @@ ENDCG
 			#pragma vertex vert
 			#pragma fragment frag
 			#pragma multi_compile_shadowcaster
+			#pragma multi_compile _ WIRE_SUN_ALL WIRE_LIT_ALL
+			#pragma require setrtarrayindexfromanyshader : WIRE_LIT_ALL
 
 			float4 _MainTex_ST;
 			float4 _Color;
@@ -510,13 +512,14 @@ ENDCG
 				float4 pos : SV_POSITION;
 				float2 uv : TEXCOORD0;
 				nointerpolation uint piece : TEXCOORD1;
+				WIRE_CAST_CUT
 			};
 
 			v2f vert(appdata v)
 			{
 				v2f o = (v2f)0;
-				uint id = WirePiece(v.id);
-				if (WireOffCascade(id)) return o; // outside this sun cascade: nothing of it drawn there
+				uint id = WireCastPiece(v.id);
+				if (WireCastOff(id)) return o; // outside this sun cascade: nothing of it drawn there
 				WirePieceInst p = _WireInst[id];
 				float3 unused;
 				float4 op = WireVegVertex(p, v.vertex, v.uv1.y, unused);
@@ -524,21 +527,21 @@ ENDCG
 				wp = p.o2w[0] * op.x + wp;
 				wp = p.o2w[2] * op.z + wp;
 				wp = p.o2w[3] * op.w + wp;
-				if (unity_LightShadowBias.z != 0.0)
+				if (WIRE_CAST_BIAS.z != 0.0)
 				{
 					float3 n = WireVegNormal(op.xyz, v.normal);
 					float3 wn = normalize(float3(dot(n, p.w2o[0].xyz), dot(n, p.w2o[1].xyz), dot(n, p.w2o[2].xyz)));
 					float3 l = normalize(_WorldSpaceLightPos0.xyz - wp.xyz * _WorldSpaceLightPos0.w);
 					float sh = dot(wn, l);
-					wp.xyz -= wn * (sqrt(1 - sh * sh) * unity_LightShadowBias.z);
+					wp.xyz -= wn * (sqrt(1 - sh * sh) * WIRE_CAST_BIAS.z);
 				}
-				float4 c = mul(unity_MatrixVP, wp);
+				float4 c = WireCastClip(wp);
 				float z = c.z;
 				#if !defined(SHADOWS_CUBE_IN_DEPTH_TEX)
-				z = max(min(unity_LightShadowBias.x / c.w, 0), -1) + z;
+				z = max(min(WIRE_CAST_BIAS.x / c.w, 0), -1) + z;
 				#endif
-				c.z = lerp(z, min(c.w, z), unity_LightShadowBias.y);
-				o.pos = c;
+				c.z = lerp(z, min(c.w, z), WIRE_CAST_BIAS.y);
+				WIRE_CAST_PLACE(o, c);
 				o.uv = v.uv * _MainTex_ST.xy + _MainTex_ST.zw;
 				o.piece = id;
 				return o;

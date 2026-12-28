@@ -13,6 +13,8 @@ public static class BuildWireLightBundle
         "Assets/Shaders/WireTiledLights.shader",
         "Assets/Shaders/WireTiledLights.compute",
         "Assets/Shaders/WireLitParticles.shader",
+        "Assets/Shaders/WireSmoke.shader",
+        "Assets/Shaders/WireSplash.shader",
         "Assets/Shaders/WireContactShadows.compute",
         "Assets/Shaders/WireContactApply.shader",
         "Assets/Shaders/WirePiece.shader",

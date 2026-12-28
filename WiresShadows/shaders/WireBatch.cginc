@@ -59,4 +59,57 @@ bool WireOffCascade(uint piece)
 	return any(abs(c) - e > 1);
 }
 
+// The shadow passes' place on the map. Unity's own draws: the view it has set. The sun's instanced
+// draw (Instancing.Sun) fills all its cascades at once: each entry of the list names a part and, in
+// its top two bits, the cascade it goes into, whose matrix, bias and square of the atlas are here.
+// A point light's does the same with the six sides of its cube, in the top three bits.
+#if defined(WIRE_SUN_ALL) || defined(WIRE_LIT_ALL)
+#ifdef WIRE_LIT_ALL
+#define WIRE_MAP_SHIFT 29
+#else
+#define WIRE_MAP_SHIFT 30
+#endif
+StructuredBuffer<uint> _WireSunMaps; // WireSunProjection, 28 words a cascade or side
+float _WireSunView;                  // the viewport the draw runs in, in texels
+static uint s_wireMap;
+float WireSunWord(uint i) { return asfloat(_WireSunMaps[s_wireMap * 28 + i]); }
+float4 WireSunRow(uint i) { return float4(WireSunWord(i), WireSunWord(i + 1), WireSunWord(i + 2), WireSunWord(i + 3)); }
+uint WireCastPiece(uint id)
+{
+	uint entry = WirePiece(id);
+	s_wireMap = entry >> WIRE_MAP_SHIFT;
+	return entry & ((1u << WIRE_MAP_SHIFT) - 1);
+}
+bool WireCastOff(uint piece) { return false; } // the list holds only what lands on its map
+#define WIRE_CAST_BIAS WireSunRow(19)
+float4 WireCastClip(float4 wp)
+{
+	return float4(dot(WireSunRow(1), wp), dot(WireSunRow(5), wp), dot(WireSunRow(9), wp), dot(WireSunRow(13), wp));
+}
+// from the cascade's own clip space into its square of the atlas, cut at the square's edges
+float4 WireCastPlace(float4 c, out float4 cut)
+{
+	cut = float4(1 + c.x, 1 - c.x, 1 + c.y, 1 - c.y);
+	float4 at = WireSunRow(23);
+	float2 size = round(2 / float2(WireSunWord(17), WireSunWord(18)));
+	float2 corner = round(at.xy - float2(at.z + 1, 1 - at.w) * 0.5 * size);
+	float2 texel = corner + float2(c.x + 1, 1 - c.y) * 0.5 * size;
+	return float4(texel.x / _WireSunView * 2 - 1, 1 - texel.y / _WireSunView * 2, c.zw);
+}
+#ifdef WIRE_LIT_ALL
+#define WIRE_CAST_CUT uint side : SV_RenderTargetArrayIndex;
+#define WIRE_CAST_PLACE(o, c) o.pos = c; o.side = s_wireMap
+#else
+#define WIRE_CAST_CUT float4 cut : SV_ClipDistance0;
+#define WIRE_CAST_PLACE(o, c) o.pos = WireCastPlace(c, o.cut)
+#endif
+#else
+uint WireCastPiece(uint id) { return WirePiece(id); }
+bool WireCastOff(uint piece) { return WireOffCascade(piece); }
+#define WIRE_CAST_BIAS unity_LightShadowBias
+float4 WireCastClip(float4 wp) { return mul(unity_MatrixVP, wp); }
+#define WIRE_CAST_CUT
+#define WIRE_CAST_PLACE(o, c) o.pos = c
+#endif
+
 #endif

@@ -13,6 +13,13 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="wiresshadows.bundle" LogicalName="wiresshadows.bundle" />
+    <!-- Improved GI, built from shaders/sky by WiresGI/proto (Bundle.Build). -->
+    <EmbeddedResource Include="wiressky.bundle" LogicalName="wiressky.bundle" />
+    <!-- Reflections (src/Reflections), built from shaders/reflections. -->
+    <EmbeddedResource Include="wirereflections.bundle" LogicalName="wirereflections.bundle" />
+    <EmbeddedResource Include="wireglint.bundle" LogicalName="wireglint.bundle" />
+    <EmbeddedResource Include="wireflat.bundle" LogicalName="wireflat.bundle" />
+    <EmbeddedResource Include="rain_normals.z" LogicalName="rain_normals.z" />
     <!-- Amplify Occlusion's MIT license, for the AO apply shader in the bundle (built from its source). -->
     <EmbeddedResource Include="LICENSE_AmplifyOcclusion.txt" LogicalName="LICENSE_AmplifyOcclusion.txt" />
     <EmbeddedResource Include="LICENSE_BendSSS.txt" LogicalName="LICENSE_BendSSS.txt" />
@@ -23,8 +30,10 @@
   <ItemGroup>
     <Reference Include="BepInEx"><HintPath>$(BepInExCore)\BepInEx.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="0Harmony"><HintPath>$(BepInExCore)\0Harmony.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="SoftReferenceableAssets"><HintPath>$(ValheimManaged)\SoftReferenceableAssets.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="assembly_valheim"><HintPath>$(ValheimManaged)\assembly_valheim.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="assembly_guiutils"><HintPath>$(ValheimManaged)\assembly_guiutils.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="assembly_postprocessing"><HintPath>$(ValheimManaged)\assembly_postprocessing.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="assembly_utils"><HintPath>$(ValheimManaged)\assembly_utils.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine"><HintPath>$(ValheimManaged)\UnityEngine.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(ValheimManaged)\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>

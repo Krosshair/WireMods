@@ -13,12 +13,12 @@
 #pragma kernel FaceTileCull
 #pragma kernel FaceTilePack
 #pragma kernel FaceExpand
-#pragma kernel SunInit
-#pragma kernel SunRestore
-#pragma kernel SunTiles
-#pragma kernel SunPack
+#pragma kernel SunClear
+#pragma kernel SunAll
+#pragma kernel LitAll
 #pragma kernel SunDepthTiles
 #pragma kernel SunSeen
+#pragma kernel LowestAlpha
 
 // One per piece part. flags: 1 drawn on screen, 2 casts, 8 has a LOD group, 16 drawn into point lights'
 // cached maps from here, 32 its LOD group crossfades. pad0: its piece, for a light to leave out its own;
@@ -326,9 +326,8 @@ void FaceCull(uint3 g : SV_GroupID, uint t : SV_GroupIndex)
 	}
 }
 
-// Large material batches previously assigned every member to one thread
-// group. Independent 256-member tiles now run concurrently. Two passes
-// preserve the old member order, exact selection and indirect arguments.
+// A large material batch is split into tiles of 256 members, which run concurrently. Two passes
+// keep the member order, the exact selection and the indirect arguments.
 StructuredBuffer<uint4> _WireFaceTiles; // draw index, tile index, first job, number of jobs
 RWStructuredBuffer<uint> _WireFaceTileCounts;
 RWStructuredBuffer<uint> _WireFaceTemp;
@@ -410,9 +409,9 @@ void FaceTilePack(uint3 g : SV_GroupID, uint t : SV_GroupIndex)
 // One draw for all pieces of a shared model that share a texture: every copy FaceCull or FaceTileCull kept is cut
 // into clusters of up to 64 triangles, and the clusters drawn in one go (WireShadowFrontBack,
 // WIRE_CACHE_DEPTH_POOL), where each batch needed a draw of its own, empty or not.
-StructuredBuffer<uint> _WirePoolJobs;      // which face draw commands this shared model takes
-uint _WirePoolFirstJob, _WirePoolJobCount; // its run in _WirePoolJobs
-uint _WirePoolFirstCluster, _WirePoolArgs; // where its clusters go, and its draw command (bytes)
+// per face draw command to cut up: its index, its model's draw command (bytes) and first cluster
+StructuredBuffer<uint4> _WirePoolJobs;
+uint _WirePoolJobCount;
 RWStructuredBuffer<uint4> _WireClusters;   // first index, index count, base vertex, piece
 RWByteAddressBuffer _WirePoolArgsRW;       // vertices per cluster, clusters, 0, 0
 
@@ -420,14 +419,15 @@ RWByteAddressBuffer _WirePoolArgsRW;       // vertices per cluster, clusters, 0,
 void FaceExpand(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= _WirePoolJobCount) return;
-    uint o = _WirePoolJobs[_WirePoolFirstJob + id.x] * 20;
+    uint4 job = _WirePoolJobs[id.x];
+    uint o = job.x * 20;
     uint4 c = _WireFaceArgs.Load4(o); // index count, copies, first index, base vertex
     uint list = _WireFaceArgs.Load(o + 16);
     uint clusters = (c.x + 191) / 192;
     if (clusters == 0 || c.y == 0) return;
     uint at;
-    _WirePoolArgsRW.InterlockedAdd(_WirePoolArgs + 4, c.y * clusters, at);
-    at += _WirePoolFirstCluster;
+    _WirePoolArgsRW.InterlockedAdd(job.y + 4, c.y * clusters, at);
+    at += job.z;
     for (uint i = 0; i < c.y; i++)
     {
         uint piece = _WireFaceListRW[list + i];
@@ -440,42 +440,40 @@ StructuredBuffer<uint> _WireSunSource;
 StructuredBuffer<uint> _WireSunCapture;
 RWByteAddressBuffer _WireSunArgs;
 RWStructuredBuffer<uint> _WireSunList;
-RWStructuredBuffer<uint> _WireSunTemp;
-RWStructuredBuffer<uint> _WireSunCounts;
-groupshared float4 SunRow0,SunRow1;
-groupshared uint SunValid,SunTotal,SunPrior;
-groupshared float SunMargin; // negative: no view cut
+uint _WireSunMapCount;  // cascades
+uint _WireSunListFirst; // where the shadow spans start in _WireSunSource
+groupshared float4 SunRow0[4],SunRow1[4];
+groupshared uint SunValid[4],SunTotal,SunBase;
+groupshared float SunMargin[4]; // negative: no view cut
 // The main camera's view, stretched toward the sun (Instancing.Sun SunView): a box outside any of
 // these casts nothing onto anything on screen.
 float4 _WireSunPlanes[18];
 uint _WireSunPlaneCount;
 float _WireSunMarginTexels; // how far around a pixel the sun's shadow map is read, in its texels
 
-float4 SunRow(uint i)
+float SunWord(uint m,uint i){return asfloat(_WireSunCapture[m*28+i]);}
+float4 SunRow(uint m,uint i){return float4(SunWord(m,i),SunWord(m,i+1),SunWord(m,i+2),SunWord(m,i+3));}
+bool SunOff(Item it,uint m)
 {
-    return asfloat(uint4(_WireSunCapture[i],_WireSunCapture[i+1],_WireSunCapture[i+2],_WireSunCapture[i+3]));
-}
-bool SunOff(Item it)
-{
-    // Same orthographic XY AABB test as WireOffCascade. A conservative
-    // floating-point allowance keeps borderline cases for the original VS
-    // to decide. It never removes any additional caster.
-    float2 c=float2(dot(SunRow0.xyz,it.center)+SunRow0.w,dot(SunRow1.xyz,it.center)+SunRow1.w);
-    float2 e=float2(dot(abs(SunRow0.xyz),it.extents),dot(abs(SunRow1.xyz),it.extents));
+    // Same orthographic XY AABB test as WireOffCascade, with a conservative floating-point
+    // allowance: what's cut here has nothing on the map.
+    float4 r0=SunRow0[m],r1=SunRow1[m];
+    float2 c=float2(dot(r0.xyz,it.center)+r0.w,dot(r1.xyz,it.center)+r1.w);
+    float2 e=float2(dot(abs(r0.xyz),it.extents),dot(abs(r1.xyz),it.extents));
     float3 mag=abs(it.center)+abs(it.extents);
-    float2 err=(float2(dot(abs(SunRow0.xyz),mag)+abs(SunRow0.w),
-                       dot(abs(SunRow1.xyz),mag)+abs(SunRow1.w))+1)*0.000003814697265625;
+    float2 err=(float2(dot(abs(r0.xyz),mag)+abs(r0.w),
+                       dot(abs(r1.xyz),mag)+abs(r1.w))+1)*0.000003814697265625;
     return all(isfinite(c))&&all(isfinite(e))&&all(isfinite(err))&&any(abs(c)-e>1+err);
 }
-bool SunUnseen(Item it)
+bool SunUnseen(Item it,uint m)
 {
-    if(SunMargin<0)return false;
+    if(SunMargin[m]<0)return false;
     float3 mag=abs(it.center)+abs(it.extents);
     for(uint p=0;p<_WireSunPlaneCount;p++)
     {
         float4 pl=_WireSunPlanes[p];
         float err=(dot(abs(pl.xyz),mag)+abs(pl.w)+1)*0.000003814697265625;
-        if(dot(pl.xyz,it.center)+pl.w+dot(abs(pl.xyz),it.extents)+SunMargin+err<0)return true;
+        if(dot(pl.xyz,it.center)+pl.w+dot(abs(pl.xyz),it.extents)+SunMargin[m]+err<0)return true;
     }
     return false;
 }
@@ -484,9 +482,30 @@ bool SunUnseen(Item it)
 // that those tiles' surfaces look at. A caster that falls only elsewhere shadows nothing you see.
 Texture2D<float> _WireSunDepth;
 RWStructuredBuffer<uint> _WireSunDepthTiles; // per tile: smallest and largest depth, as bits
-RWStructuredBuffer<uint> _WireSunSeen;       // 128 rows of 4 words, then 1: the screen had surfaces
+RWStructuredBuffer<uint> _WireSunSeen;       // a cascade: 128 rows of 4 words, then 1: the screen had surfaces
 float4x4 _WireSunInvVP;
 uint4 _WireSunScreen; // the screen's size, then how many tiles across and down
+// Every cascade's map also covers what the smaller ones do, but Unity never reads a cascade where the
+// one before it reaches (UnityCG.cginc: cascadeWeights.yzw - cascadeWeights.xyz). So a surface marks
+// only the maps read there, and a caster isn't drawn into the others.
+float4 _WireSunEye;   // the camera's place; w: 1 / tangent of the view's corner angle, 0: another way of picking cascades
+float4 _WireSunAhead; // the way it looks
+
+// The ball the cascade before is read in. It sits on the camera's axis at radius / tangent (measured,
+// proto Run.Spheres), and its map is the ball's width and 5 texels more on each side.
+float4 SunBefore(uint m)
+{
+    if(m==0||_WireSunEye.w<=0||_WireSunCapture[(m-1)*28]!=1)return 0;
+    m--;
+    float4 r0=SunRow(m,1),r1=SunRow(m,5);
+    float texel=max(SunWord(m,17),SunWord(m,18));
+    float wide=1/length(r0.xyz),radius=wide/(1+5*texel);
+    float3 at=_WireSunEye.xyz+_WireSunAhead.xyz*(radius*_WireSunEye.w);
+    // it has to land in the middle of its map, which Unity moves in whole texels
+    float2 off=abs(float2(dot(r0.xyz,at)+r0.w,dot(r1.xyz,at)+r1.w));
+    if(!(texel>0)||!all(off<=2*texel))return 0;
+    return float4(at,radius-wide*texel); // a texel short, for rounding
+}
 groupshared uint SunZMin,SunZMax;
 
 [numthreads(16,16,1)]
@@ -526,11 +545,9 @@ bool SunCells(float2 lo,float2 hi,out uint2 a,out uint2 b)
 [numthreads(64,1,1)]
 void SunSeen(uint id:SV_DispatchThreadID)
 {
-    if(id>=_WireSunScreen.z*_WireSunScreen.w||_WireSunCapture[0]!=1)return;
+    if(id>=_WireSunScreen.z*_WireSunScreen.w)return;
     uint zmin=_WireSunDepthTiles[id*2],zmax=_WireSunDepthTiles[id*2+1];
     if(zmax==0)return;
-    InterlockedOr(_WireSunSeen[512],1);
-    float4 r0=SunRow(1),r1=SunRow(5);
     uint2 tile=uint2(id%_WireSunScreen.z,id/_WireSunScreen.z);
     float2 size=_WireSunScreen.xy;
     float2 uv0=tile*16/size,uv1=min(tile*16+16,size)/size;
@@ -538,151 +555,132 @@ void SunSeen(uint id:SV_DispatchThreadID)
     [unroll] for(uint c=0;c<4;c++)
     {
         float2 ndc=float2(c&1?uv1.x:uv0.x,c&2?uv1.y:uv0.y)*2-1;
-        float4 n=mul(_WireSunInvVP,float4(ndc,asfloat(zmax),1)); // reversed depth: largest is nearest
+        // from the camera (reversed depth: 1) to the farthest surface: smoke and steam in the air
+        // between read the sun's shadow too, and were left in the sun wherever no surface needed a caster
+        float4 n=mul(_WireSunInvVP,float4(ndc,1,1));
         float4 f=mul(_WireSunInvVP,float4(ndc,asfloat(zmin),1));
         near[c]=n.xyz/n.w;far[c]=f.xyz/f.w;
     }
     // in eight lengths, so a tile reaching far back doesn't mark one huge square
-    uint lengths=zmin==zmax?1:8;
+    uint lengths=8;
+    for(uint m=0;m<_WireSunMapCount;m++)
+    {
+    if(_WireSunCapture[m*28]!=1)continue;
+    uint row=m*513;
+    InterlockedOr(_WireSunSeen[row+512],1);
+    float4 r0=SunRow(m,1),r1=SunRow(m,5),before=SunBefore(m);
     for(uint s=0;s<lengths;s++)
     {
         float2 lo=1e30,hi=-1e30;
+        float away=0;
         [unroll] for(uint c=0;c<4;c++)
         {
             float3 p=lerp(near[c],far[c],(float)s/lengths),q=lerp(near[c],far[c],(float)(s+1)/lengths);
+            away=max(away,max(distance(p,before.xyz),distance(q,before.xyz)));
             float2 a=float2(dot(r0.xyz,p)+r0.w,dot(r1.xyz,p)+r1.w);
             float2 b=float2(dot(r0.xyz,q)+r0.w,dot(r1.xyz,q)+r1.w);
             lo=min(lo,min(a,b));hi=max(hi,max(a,b));
         }
+        if(away<before.w)continue; // all of it reads a smaller map
         uint2 a,b;
         if(!SunCells(lo,hi,a,b))continue;
         for(uint y=a.y;y<=b.y;y++)
             for(uint word=a.x>>5;word<=(b.x>>5);word++)
-                InterlockedOr(_WireSunSeen[y*4+word],SunWordMask(word,a.x,b.x));
+                InterlockedOr(_WireSunSeen[row+y*4+word],SunWordMask(word,a.x,b.x));
+    }
     }
 }
-groupshared uint SunReceivers;
-groupshared float2 SunClipMargin;
-bool SunNoReceiver(Item it)
+groupshared uint SunReceivers[4];
+groupshared float2 SunClipMargin[4];
+bool SunNoReceiver(Item it,uint m)
 {
-    if(SunReceivers==0)return false;
-    float2 c=float2(dot(SunRow0.xyz,it.center)+SunRow0.w,dot(SunRow1.xyz,it.center)+SunRow1.w);
-    float2 e=float2(dot(abs(SunRow0.xyz),it.extents),dot(abs(SunRow1.xyz),it.extents))+SunClipMargin;
+    if(SunReceivers[m]==0)return false;
+    float4 r0=SunRow0[m],r1=SunRow1[m];
+    float2 c=float2(dot(r0.xyz,it.center)+r0.w,dot(r1.xyz,it.center)+r1.w);
+    float2 e=float2(dot(abs(r0.xyz),it.extents),dot(abs(r1.xyz),it.extents))+SunClipMargin[m];
     if(!all(isfinite(c))||!all(isfinite(e)))return false;
     uint2 a,b;
     if(!SunCells(c-e,c+e,a,b))return false; // off the map: SunOff's to decide
     for(uint y=a.y;y<=b.y;y++)
         for(uint word=a.x>>5;word<=(b.x>>5);word++)
-            if(_WireSunSeen[y*4+word]&SunWordMask(word,a.x,b.x))return false;
+            if(_WireSunSeen[m*513+y*4+word]&SunWordMask(word,a.x,b.x))return false;
     return true;
 }
-[numthreads(64,1,1)]
-void SunInit(uint3 g:SV_GroupID,uint t:SV_GroupIndex)
-{
-    uint id=g.x+g.y*_WireCompactJobWidth;
-    if(id>=_WireCompactJobCount)return;
-    uint4 job=_WireCompactTiles[id];
-    Batch b=_WireBatches[job.x];
-    if(b.argShadow==0xffffffff)return;
-    uint addr=b.argShadow*20;
-    uint4 a=_WireArgsIn.Load4(addr);
-    uint n=a.y;
-    uint start=job.y*256+t*4;
-    [unroll] for(uint j=0;j<4;j++)
-    {
-        uint at=start+j;
-        if(at<n)_WireSunList[b.shadow+at]=_WireSunSource[b.shadow+at];
-    }
-    if(t==0&&job.y==0)
-    {
-        _WireSunArgs.Store4(addr,a);
-        _WireSunArgs.Store(addr+16,_WireArgsIn.Load(addr+16));
-    }
-}
-// The unused screen span of this shadow-only duplicate holds filtered
-// entries. Its full shadow span is never overwritten by a cascade.
-// Only the two dynamic argument fields need restoring after a pass.
+// The draws for the sun, one a batch for all cascades, or for a point light, one for all six sides,
+// before SunAll or LitAll counts what goes into them. A batch's entries start at six times its place
+// among the shadow spans: room for every part on every side.
+#define WIRE_MAP_ROOM 6
 uint _WireSunBatchCount;
 [numthreads(64,1,1)]
-void SunRestore(uint id:SV_DispatchThreadID)
+void SunClear(uint id:SV_DispatchThreadID)
 {
     if(id>=_WireSunBatchCount)return;
     Batch b=_WireBatches[id];
     if(b.argShadow==0xffffffff)return;
     uint addr=b.argShadow*20;
-    _WireSunArgs.Store(addr+4,_WireArgsIn.Load(addr+4));
-    _WireSunArgs.Store(addr+16,_WireArgsIn.Load(addr+16));
+    uint4 a=_WireArgsIn.Load4(addr);
+    _WireSunArgs.Store4(addr,uint4(a.x,0,a.z,a.w));
+    _WireSunArgs.Store(addr+16,(b.shadow-_WireSunListFirst)*WIRE_MAP_ROOM);
 }
+// Each part, once for every cascade its shadow is read from.
 [numthreads(64,1,1)]
-void SunTiles(uint3 g:SV_GroupID,uint t:SV_GroupIndex)
+void SunAll(uint3 g:SV_GroupID,uint t:SV_GroupIndex)
 {
     uint id=g.x+g.y*_WireCompactJobWidth;
     if(id>=_WireCompactJobCount)return;
     uint4 job=_WireCompactTiles[id];
     Batch b=_WireBatches[job.x];
     if(b.argShadow==0xffffffff)return;
+    uint m;
     if(t==0)
     {
-        SunRow0=SunRow(1);SunRow1=SunRow(5);
-        float4 r3=SunRow(13);
-        SunValid=_WireSunCapture[0]==1 && all(r3==float4(0,0,0,1))
-            && all(isfinite(SunRow0))&&all(isfinite(SunRow1))
-            && dot(SunRow0.xyz,SunRow0.xyz)>0 && dot(SunRow1.xyz,SunRow1.xyz)>0;
         SunTotal=_WireArgsIn.Load(b.argShadow*20+4);
-        // clip units per shadow texel over clip units per metre; twice that, in case the
-        // capture saw the whole atlas as its viewport
-        float2 clip=asfloat(uint2(_WireSunCapture[17],_WireSunCapture[18]));
-        SunMargin=-1;
-        if(SunValid!=0 && all(isfinite(clip)) && all(clip>0))
-            SunMargin=2*_WireSunMarginTexels*max(clip.x/length(SunRow0.xyz),clip.y/length(SunRow1.xyz));
-        SunReceivers=SunMargin>=0&&_WireSunSeen[512]!=0?1:0;
-        SunClipMargin=2*_WireSunMarginTexels*clip;
+        for(m=0;m<4;m++)
+        {
+            float4 r0=SunRow(m,1),r1=SunRow(m,5);
+            SunRow0[m]=r0;SunRow1[m]=r1;
+            bool valid=m<_WireSunMapCount && _WireSunCapture[m*28]==1 && all(SunRow(m,13)==float4(0,0,0,1))
+                && all(isfinite(r0))&&all(isfinite(r1)) && dot(r0.xyz,r0.xyz)>0 && dot(r1.xyz,r1.xyz)>0;
+            // clip units per shadow texel over clip units per metre; twice that, in case the
+            // capture saw the whole atlas as its viewport
+            float2 clip=float2(SunWord(m,17),SunWord(m,18));
+            valid=valid && all(isfinite(clip)) && all(clip>0);
+            SunValid[m]=valid?1:0;
+            SunMargin[m]=valid?2*_WireSunMarginTexels*max(clip.x/length(r0.xyz),clip.y/length(r1.xyz)):-1;
+            SunReceivers[m]=valid&&_WireSunSeen[m*513+512]!=0?1:0;
+            SunClipMargin[m]=2*_WireSunMarginTexels*clip;
+        }
     }
     GroupMemoryBarrierWithGroupSync();
-    uint slots[4],keep[4],n=0;
-    uint start=job.y*256;
-    [unroll] for(uint j=0;j<4;j++)
+    uint slots[4],keep=0,j;
+    [unroll] for(j=0;j<4;j++)
     {
-        uint at=start+t*4+j;
-        slots[j]=0;keep[j]=0;
+        uint at=job.y*256+t*4+j;
+        slots[j]=0;
         if(at<SunTotal)
         {
             slots[j]=_WireSunSource[b.shadow+at];
             Item it=_WireItems[slots[j]];
-            keep[j]=SunValid==0||!(SunOff(it)||SunUnseen(it)||SunNoReceiver(it))?1:0;
-            n+=keep[j];
+            for(m=0;m<4;m++)
+                if(SunValid[m]!=0&&!(SunOff(it,m)||SunUnseen(it,m)||SunNoReceiver(it,m)))keep|=1u<<(j*4+m);
         }
     }
-    uint prefix=WirePrefix64(t,n);
-    uint dst=b.shown+start+prefix-n;
-    if(job.w==1)
-    {
-        [unroll] for(uint k=0;k<4;k++)if(keep[k])_WireSunList[dst++]=slots[k];
-        if(t==0){_WireSunArgs.Store(b.argShadow*20+4,gsPrefix[63]);_WireSunArgs.Store(b.argShadow*20+16,b.shown);}
-    }
-    else
-    {
-        [unroll] for(uint k=0;k<4;k++)if(keep[k])_WireSunTemp[dst++]=slots[k];
-        if(t==0)_WireSunCounts[id]=gsPrefix[63];
-    }
-}
-[numthreads(64,1,1)]
-void SunPack(uint3 g:SV_GroupID,uint t:SV_GroupIndex)
-{
-    uint id=g.x+g.y*_WireCompactJobWidth;
-    if(id>=_WireCompactJobCount)return;
-    uint4 job=_WireCompactTiles[id];Batch b=_WireBatches[job.x];
-    if(b.argShadow==0xffffffff)return;
+    uint n=countbits(keep);
+    uint dst=WirePrefix64(t,n)-n;
     if(t==0)
     {
         uint before=0;
-        for(uint k=job.z;k<id;k++)before+=_WireSunCounts[k];
-        SunPrior=before;SunTotal=_WireSunCounts[id];
-        if(job.y+1==job.w){_WireSunArgs.Store(b.argShadow*20+4,before+SunTotal);_WireSunArgs.Store(b.argShadow*20+16,b.shown);}
+        if(gsPrefix[63]!=0)_WireSunArgs.InterlockedAdd(b.argShadow*20+4,gsPrefix[63],before);
+        SunBase=(b.shadow-_WireSunListFirst)*WIRE_MAP_ROOM+before;
     }
     GroupMemoryBarrierWithGroupSync();
-    uint start=job.y*256;
-    for(uint k=t;k<SunTotal;k+=64)_WireSunList[b.shown+SunPrior+k]=_WireSunTemp[b.shown+start+k];
+    dst+=SunBase;
+    while(keep!=0)
+    {
+        uint bit=firstbitlow(keep);
+        keep&=keep-1;
+        _WireSunList[dst++]=slots[bit>>2]|((bit&3)<<30);
+    }
 }
 // Sparse CPU updates are deduplicated by DirtySlots. Copy the full row as
 // integer bits so matrices, flags, and UV offsets retain their exact values.
@@ -703,3 +701,82 @@ uint _WireScatterCount, _WireScatterWidth;
 WIRE_SCATTER(128)
 WIRE_SCATTER(64)
 WIRE_SCATTER(16)
+// The same for a light Unity makes a shadow cube for (a carried torch): each part, once for every side
+// of the cube it is on, by the matrices the sides were drawn with.
+float _WireLitReach; // how far a wavy surface can stand out from its part
+groupshared float4 LitPlanes[36];
+groupshared uint LitValid[6];
+[numthreads(64,1,1)]
+void LitAll(uint3 g:SV_GroupID,uint t:SV_GroupIndex)
+{
+    uint id=g.x+g.y*_WireCompactJobWidth;
+    if(id>=_WireCompactJobCount)return;
+    uint4 job=_WireCompactTiles[id];
+    Batch b=_WireBatches[job.x];
+    if(b.argShadow==0xffffffff)return;
+    uint m;
+    if(t==0)
+    {
+        SunTotal=_WireArgsIn.Load(b.argShadow*20+4);
+        for(m=0;m<6;m++)
+        {
+            LitValid[m]=_WireSunCapture[m*28]==1?1:0;
+            float4 r0=SunRow(m,1),r1=SunRow(m,5),r2=SunRow(m,9),r3=SunRow(m,13);
+            LitPlanes[m*6]=r3+r0;LitPlanes[m*6+1]=r3-r0;LitPlanes[m*6+2]=r3+r1;
+            LitPlanes[m*6+3]=r3-r1;LitPlanes[m*6+4]=r2;LitPlanes[m*6+5]=r3-r2;
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint slots[4],keep=0,j;
+    [unroll] for(j=0;j<4;j++)
+    {
+        uint at=job.y*256+t*4+j;
+        slots[j]=0;
+        if(at<SunTotal)
+        {
+            slots[j]=_WireSunSource[b.shadow+at];
+            Item it=_WireItems[slots[j]];
+            float3 e=abs(it.extents)+_WireLitReach,mag=abs(it.center)+e;
+            for(m=0;m<6;m++)
+            {
+                if(LitValid[m]==0)continue;
+                bool off=false;
+                for(uint p=0;p<6;p++)
+                {
+                    float4 pl=LitPlanes[m*6+p];
+                    float err=(dot(abs(pl.xyz),mag)+abs(pl.w)+1)*0.000003814697265625;
+                    off=off||dot(pl.xyz,it.center)+pl.w+dot(abs(pl.xyz),e)+err<0;
+                }
+                if(!off)keep|=1u<<(j*6+m);
+            }
+        }
+    }
+    uint n=countbits(keep);
+    uint dst=WirePrefix64(t,n)-n;
+    if(t==0)
+    {
+        uint before=0;
+        if(gsPrefix[63]!=0)_WireSunArgs.InterlockedAdd(b.argShadow*20+4,gsPrefix[63],before);
+        SunBase=(b.shadow-_WireSunListFirst)*WIRE_MAP_ROOM+before;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    dst+=SunBase;
+    while(keep!=0)
+    {
+        uint bit=firstbitlow(keep);
+        keep&=keep-1;
+        _WireSunList[dst++]=slots[bit/6]|((bit%6)<<29);
+    }
+}
+
+// The lowest alpha anywhere in a texture's mip (Solid.cs).
+Texture2D<float4> _WireAlphaOf;
+RWStructuredBuffer<uint> _WireAlphaLowest;
+int _WireAlphaMip, _WireAlphaSlot;
+[numthreads(8,8,1)]
+void LowestAlpha(uint3 id : SV_DispatchThreadID)
+{
+    uint w,h,levels;
+    _WireAlphaOf.GetDimensions(_WireAlphaMip,w,h,levels);
+    if(id.x<w && id.y<h)InterlockedMin(_WireAlphaLowest[_WireAlphaSlot],asuint(max(_WireAlphaOf.Load(int3(id.xy,_WireAlphaMip)).a,0)));
+}

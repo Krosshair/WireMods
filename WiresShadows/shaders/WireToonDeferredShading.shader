@@ -2,7 +2,7 @@
 // its compiled code: Unity's standard deferred light pass with a minimal
 // GGX-style specular and a stepped toon ramp on N.L. Point lights
 // whose shadows this mod handles read a cached shadow map instead of Unity's
-// per-frame one (see WireShadowDistance and the mod's ShadowCache).
+// per-frame one (see WireShadowFrontBack and the mod's ShadowCache).
 Shader "Hidden/WireToonDeferredShading"
 {
     Properties
@@ -106,7 +106,7 @@ Shader "Hidden/WireToonDeferredShading"
                 [loop]
                 for (int i = 0; i < count; i++)
                 {
-                    float3 offset = _LightPos.xyz - _WireLightNow[i].xyz;
+                    float3 offset = _LightPos.xyz - _WireSlots[i].now.xyz;
                     if (dot(offset, offset) < 1e-5)
                         return i;
                 }
@@ -128,16 +128,16 @@ Shader "Hidden/WireToonDeferredShading"
                 o.pos = d.pos;
                 o.uv = d.uv;
                 o.ray = d.ray;
-                #if (defined(POINT) || defined(POINT_COOKIE)) && !defined(SHADOWS_CUBE)
-                o.slot = WireFindSlot();
-                #else
                 o.slot = -1;
-                #endif
                 #if defined(POINT) && !defined(SHADOWS_CUBE)
                 // lit by the tiled pass with every other light at once: this one adds nothing. It still
                 // has to cover its pixels: Unity marked them in the stencil for this light, and only this
                 // draw clears the marks. Left behind, they cut pieces out of the next light.
                 if (WireIsTiled(_LightPos.xyz)) o.slot = -2;
+                else
+                #endif
+                #if (defined(POINT) || defined(POINT_COOKIE)) && !defined(SHADOWS_CUBE)
+                o.slot = WireFindSlot();
                 #endif
                 return o;
             }
@@ -281,8 +281,8 @@ Shader "Hidden/WireToonDeferredShading"
                 i.uv = w.uv;
                 i.ray = w.ray;
                 // Only point lights have a map. Everywhere else the slot is a fixed -1, so the
-                // compiler leaves the whole cached-shadow code (every map, the 96-entry tables) out
-                // of this variant: the sun's full-screen pass was carrying all of it, unused.
+                // compiler leaves the whole cached-shadow code (every map) out
+                // of this variant: the sun's full-screen pass would carry all of it, unused.
                 #if (defined(POINT) || defined(POINT_COOKIE)) && !defined(SHADOWS_CUBE)
                 int slot = (int)w.slot;
                 #else

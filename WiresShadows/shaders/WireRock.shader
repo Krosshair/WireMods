@@ -40,6 +40,7 @@ Shader "Hidden/WireRock" {
 		_TriplanarScale ("Triplanar scale", Float) = 1
 		[MaterialToggle] _AddSnow ("Add Snow", Float) = 1
 		[MaterialToggle] _AddRain ("Add Rain", Float) = 1
+		_WireIsMarble ("", Float) = 0
 		_RippleDistance ("Noise distance", Float) = 0
 		_RippleFreq ("Noise freq", Float) = 1
 		// Valheim's casts from the back faces' side culled; the point lights' cached maps draw both (Instancing.FaceDraw)
@@ -186,6 +187,7 @@ Shader "Hidden/WireRock" {
 			float _AddRain;
 			float _UseGlossMap;
 			float _TriplanarScale;
+			float4 _MainTex_TexelSize;
 
 			Texture2D _BumpMap; SamplerState sampler_BumpMap;
 			Texture2D _MainTex; SamplerState sampler_MainTex;
@@ -308,6 +310,7 @@ float4 WireGrad_EmissiveTex(uint piece,float2 uv,float2 dx,float2 dy) { float4 s
 #else
 #define WIRE_GRAD_EmissiveTex(uv, dx, dy) _EmissiveTex.SampleGrad(sampler_EmissiveTex, (uv), (dx), (dy))
 #endif
+float _WireIsMarble;
 void frag(v2f i, out half4 outGBuffer0 : SV_Target0, out half4 outGBuffer1 : SV_Target1, out half4 outGBuffer2 : SV_Target2, out half4 outEmission : SV_Target3)
 			{
 				WireFadeClip(i.piece, i.pos.xy);
@@ -466,7 +469,7 @@ void frag(v2f i, out half4 outGBuffer0 : SV_Target0, out half4 outGBuffer1 : SV_
 				outGBuffer1.xyz = metal * (col - 0.04) + 0.04;
 				float3 diffuse = (-metal * 0.96 + 0.96) * col;
 				outGBuffer0 = float4(diffuse, 1);
-				outGBuffer2 = float4(nw * 0.5 + 0.5, 1);
+				outGBuffer2 = float4(nw * 0.5 + 0.5, _WireIsMarble != 0 ? 1.0 / 3 : 1); // the reflections look for it
 				outEmission = float4(glow * WIRE_EmissionColor.xyz + diffuse * amb, 1);
 			}
 			
@@ -512,38 +515,41 @@ ENDCG
 			#pragma vertex vert
 			#pragma fragment frag
 			#pragma multi_compile_shadowcaster
+			#pragma multi_compile _ WIRE_SUN_ALL WIRE_LIT_ALL
+			#pragma require setrtarrayindexfromanyshader : WIRE_LIT_ALL
 
 			struct appdata { float4 vertex : POSITION; float3 normal : NORMAL; uint id : SV_InstanceID; };
 			struct v2f {
 				float4 pos : SV_POSITION;
 				nointerpolation uint piece : TEXCOORD0;
+				WIRE_CAST_CUT
 			};
 
 			v2f vert(appdata v)
 			{
 				v2f o = (v2f)0;
-				uint id = WirePiece(v.id);
-				if (WireOffCascade(id)) return o; // outside this sun cascade: nothing of it drawn there
+				uint id = WireCastPiece(v.id);
+				if (WireCastOff(id)) return o; // outside this sun cascade: nothing of it drawn there
 				WirePieceInst p = _WireInst[id];
 				float3 pos = WireRockRipple(p, v.vertex);
 				float4 wp = pos.y * p.o2w[1];
 				wp = p.o2w[0] * pos.x + wp;
 				wp = p.o2w[2] * pos.z + wp;
 				wp = p.o2w[3] * v.vertex.w + wp;
-				if (unity_LightShadowBias.z != 0.0)
+				if (WIRE_CAST_BIAS.z != 0.0)
 				{
 					float3 wn = normalize(float3(dot(v.normal, p.w2o[0].xyz), dot(v.normal, p.w2o[1].xyz), dot(v.normal, p.w2o[2].xyz)));
 					float3 l = normalize(_WorldSpaceLightPos0.xyz - wp.xyz * _WorldSpaceLightPos0.w);
 					float sh = dot(wn, l);
-					wp.xyz -= wn * (sqrt(1 - sh * sh) * unity_LightShadowBias.z);
+					wp.xyz -= wn * (sqrt(1 - sh * sh) * WIRE_CAST_BIAS.z);
 				}
-				float4 c = mul(unity_MatrixVP, wp);
+				float4 c = WireCastClip(wp);
 				float z = c.z;
 				#if !defined(SHADOWS_CUBE_IN_DEPTH_TEX)
-				z = max(min(unity_LightShadowBias.x / c.w, 0), -1) + z;
+				z = max(min(WIRE_CAST_BIAS.x / c.w, 0), -1) + z;
 				#endif
-				c.z = lerp(z, min(c.w, z), unity_LightShadowBias.y);
-				o.pos = c;
+				c.z = lerp(z, min(c.w, z), WIRE_CAST_BIAS.y);
+				WIRE_CAST_PLACE(o, c);
 				o.piece = id;
 				return o;
 			}
