@@ -196,7 +196,7 @@ namespace WiresAcoustics
                     {
                         float physicalWidth = !f.LocalizedEvent && f.AreaRadius > 0f
                             ? Area.WidthAt(f.AreaRadius, currentDist) : 0f;
-                        f.Width = Mathf.Max(f.BaseWidth, Mathf.Max(physicalWidth, f.RouteSpread));
+                        f.Width = Mathf.Max(f.BaseWidth, Mathf.Max(physicalWidth, Mathf.Max(f.RouteSpread, f.Around)));
                     }
                     if (publish)
                     {

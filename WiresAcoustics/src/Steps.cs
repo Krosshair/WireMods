@@ -10,8 +10,9 @@ namespace WiresAcoustics
     // sole's height through each animation is known ahead (StepClock), and Valheim's own step
     // effect for that ground plays on the frame it reaches the ground, thud first, as loud as it
     // came down hard. Where Valheim bends feet to the ground (foot IK), the bent foot is timed. Each player's game
-    // does this from the animation it shows, at any distance. Swimming and landing from a jump stay
-    // Valheim's, as do creatures and animations the table doesn't know.
+    // does this from the animation it shows, at any distance. Landing keeps Valheim's own effect, as
+    // loud as the fall was fast and the one falling heavy. Swimming stays Valheim's, as do creatures
+    // and animations the table doesn't know.
     internal sealed class Steps : MonoBehaviour
     {
         private static readonly int s_onGround = Animator.StringToHash("onGround");
@@ -59,12 +60,17 @@ namespace WiresAcoustics
         private bool m_hasGround, m_canFly, m_knows;
         // the step its owner last asked for: they know the gait, others' games don't
         private int m_asked = -1;
+        // the fastest it came down since it last left the ground, and whether that was a fall
+        private Vector3 m_fall;
+        private bool m_airborne, m_fell, m_lands; // m_lands: it has a landing sound at all
 
         private void Init(FootStep step, StepClock.Rig rig)
         {
             m_rig = rig;
             m_clock = new StepClock(rig);
             m_step = step;
+            foreach (FootStep.StepEffect effect in step.m_effects)
+                if ((effect.m_motionType & FootStep.MotionType.Land) != 0) m_lands = true;
             m_character = GetComponent<Character>();
             m_view = GetComponent<ZNetView>();
             m_animator = GetComponentInChildren<Animator>();
@@ -114,6 +120,20 @@ namespace WiresAcoustics
 
         private void Tick()
         {
+            // kept after touching down: the landing is asked for once the body has already stopped
+            bool airborne = m_lands && m_character != null && m_view != null && m_view.IsValid() && m_animator != null && !OnGround;
+            if (airborne)
+            {
+                if (!m_airborne) { m_fall = Vector3.zero; m_fell = false; }
+                Vector3 velocity = m_character.GetVelocity();
+                if (velocity.y < m_fall.y)
+                {
+                    m_fall = velocity;
+                    // Valheim calls it a landing from 0.8 m of fall
+                    m_fell = velocity.y * velocity.y > -2f * Physics.gravity.y * 0.8f;
+                }
+            }
+            m_airborne = airborne;
             bool visible = m_body != null && m_body.isVisible;
             // out of view the animator asks no IK, and the last answer goes stale
             if (!visible && m_bent != null) Array.Clear(m_bent, 0, m_bent.Length);
@@ -161,15 +181,39 @@ namespace WiresAcoustics
             s_making = false;
         }
 
+        // How loud a landing is against Valheim's own: how fast it met what it landed on, against
+        // coming down from its own jump, and its weight. A deck that's dropping away softens it.
+        private void Land(Vector3 at)
+        {
+            Vector3 up = Vector3.up, surface = Vector3.zero;
+            if (Solid(at, out RaycastHit hit))
+            {
+                up = hit.normal;
+                if (hit.rigidbody != null) surface = hit.rigidbody.GetPointVelocity(at);
+            }
+            float impact = Mathf.Max(0f, -Vector3.Dot(m_fall - surface, up));
+            // Valheim's own volume where this game never saw the fall
+            float speed = m_fall.y < 0f && m_character.m_jumpForce > 0f ? impact / m_character.m_jumpForce : 1f;
+            s_loudness = Mathf.Min(1f, speed);
+            s_heft = Heft() * Mathf.Max(1f, speed);
+            // used up: a swimmer never touches ground between one splash and the next
+            m_fall = Vector3.zero;
+            m_fell = false;
+        }
+
+        // from half a metre over the point, so a sole sunk into a step or a slope still finds it
+        private static bool Solid(Vector3 at, out RaycastHit hit)
+        {
+            if (s_solid == 0)
+                s_solid = LayerMask.GetMask("Default", "static_solid", "Default_small", "piece", "terrain", "vehicle");
+            return Physics.Raycast(at + Vector3.up * 0.5f, Vector3.down, out hit, 1.5f, s_solid, QueryTriggerInteraction.Ignore);
+        }
+
         // The ground under this foot, by Valheim's own rule. That reads what's under the middle of
         // the body, so for the moment it's told the body stands on what's under the foot.
         private FootStep.GroundMaterial Under(Vector3 at)
         {
-            if (s_solid == 0)
-                s_solid = LayerMask.GetMask("Default", "static_solid", "Default_small", "piece", "terrain", "vehicle");
-            // from half a metre over the foot, so a sole sunk into a step or a slope still finds it
-            if (!Physics.Raycast(at + Vector3.up * 0.5f, Vector3.down, out RaycastHit hit, 1.5f, s_solid, QueryTriggerInteraction.Ignore))
-                return Ground(m_step, m_character, at);
+            if (!Solid(at, out RaycastHit hit)) return Ground(m_step, m_character, at);
             ref Collider standing = ref Standing(m_character);
             ref Vector3 normal = ref StandingNormal(m_character);
             Collider was = standing;
@@ -293,20 +337,36 @@ namespace WiresAcoustics
             }
         }
 
-        // Valheim's timed steps: dropped for a creature whose animation is known.
+        // What Valheim asks for. Its timed steps are dropped for a creature whose animation is known;
+        // its landings play as they are, only as loud as they came down.
         [HarmonyPatch(typeof(FootStep), "RPC_Step")]
-        private static class Timed
+        private static class Asked
         {
             private const FootStep.MotionType OnFeet = FootStep.MotionType.Walk | FootStep.MotionType.Jog |
                 FootStep.MotionType.Run | FootStep.MotionType.Sneak | FootStep.MotionType.Climbing;
 
-            private static bool Prefix(FootStep __instance, int effectIndex)
+            private static bool Prefix(FootStep __instance, int effectIndex, Vector3 point, out bool __state)
             {
-                if (!__instance.TryGetComponent(out Steps steps) || !steps.m_knows || !steps.OnGround ||
-                    effectIndex < 0 || effectIndex >= __instance.m_effects.Count ||
-                    (__instance.m_effects[effectIndex].m_motionType & OnFeet) == 0) return true;
+                __state = false;
+                if (!__instance.TryGetComponent(out Steps steps) || effectIndex < 0 || effectIndex >= __instance.m_effects.Count)
+                    return true;
+                FootStep.MotionType motion = __instance.m_effects[effectIndex].m_motionType;
+                // deep snow has one effect for stepping and landing, told apart by having fallen
+                if ((motion & FootStep.MotionType.Land) != 0 && ((motion & OnFeet) == 0 || steps.m_fell))
+                {
+                    if (!Plugin.Enabled.Value || !Plugin.Placement.Value) return true;
+                    steps.Land(point);
+                    s_making = __state = true;
+                    return true;
+                }
+                if (!steps.m_knows || !steps.OnGround || (motion & OnFeet) == 0) return true;
                 steps.m_asked = effectIndex;
                 return false;
+            }
+
+            private static void Postfix(bool __state)
+            {
+                if (__state) s_making = false;
             }
         }
 

@@ -140,8 +140,10 @@ namespace WiresAcoustics
         {
             private static void Postfix(ShipEffects __instance)
             {
-                if (!Plugin.Enabled.Value || !Plugin.Placement.Value || __instance.m_sailSound == null) return;
                 Ship ship = __instance.GetComponentInParent<Ship>();
+                if (ship != null && ship.m_floatCollider != null)
+                    __instance.gameObject.AddComponent<Hull>().Init(__instance, ship);
+                if (!Plugin.Enabled.Value || !Plugin.Placement.Value || __instance.m_sailSound == null) return;
                 Transform bottom = ship != null ? ship.m_sailUnfurledPosition : null;
                 Transform top = ship != null && ship.m_sailBottomTransform != null ? ship.m_sailBottomTransform.parent : null;
                 if (bottom == null || top == null) return;
@@ -149,10 +151,157 @@ namespace WiresAcoustics
             }
         }
 
+        // Boat sounds come from where the ship's own particles show them. The water against the hull
+        // is heard like the shore (Ocean): all round the ring of water at once, from where it mostly
+        // lies, as far off as all of it sounds together, and wide when it's around you (on deck).
+        // Valheim has it as one point mid-ship. The Ashlands creaking and sizzling, 6.8 m up in the
+        // prefab, are heard the same way from the flames. The wake's go to its bow and stern spray.
+        internal sealed class Hull : MonoBehaviour
+        {
+            private Transform m_frame;       // what floats the ship: the points below are in its space
+            private AudioSource[] m_sources; // the water loops first
+            private AcousticFilter[] m_filters;
+            private Vector3[] m_authored;
+            private Vector3[] m_ring, m_flames;
+            private int m_water;
+            private float m_height;
+            private bool m_moved;
+
+            internal void Init(ShipEffects effects, Ship ship)
+            {
+                m_frame = ship.m_floatCollider.transform;
+                var sources = new System.Collections.Generic.List<AudioSource>();
+                ParticleSystem surface = effects.m_shadow != null ? effects.m_shadow.GetComponentInChildren<ParticleSystem>(true) : null;
+                if (surface != null)
+                {
+                    m_ring = Ring(surface, m_frame);
+                    if (effects.m_inWaterSoundRoot != null)
+                        sources.AddRange(effects.m_inWaterSoundRoot.GetComponentsInChildren<AudioSource>(true));
+                }
+                m_water = sources.Count;
+                if (m_water > 0) m_height = m_frame.InverseTransformPoint(sources[0].transform.position).y;
+                if (ship.m_ashdamageEffects != null)
+                {
+                    var flames = new System.Collections.Generic.List<Vector3>();
+                    foreach (ParticleSystem p in ship.m_ashdamageEffects.GetComponentsInChildren<ParticleSystem>(true))
+                        if (p.shape.shapeType == ParticleSystemShapeType.Cone)
+                            flames.Add(m_frame.InverseTransformPoint(p.transform.position));
+                    m_flames = flames.ToArray();
+                    if (flames.Count > 0) sources.AddRange(ship.m_ashdamageEffects.GetComponentsInChildren<AudioSource>(true));
+                }
+                m_sources = sources.ToArray();
+                m_filters = new AcousticFilter[m_sources.Length];
+                m_authored = new Vector3[m_sources.Length];
+                for (int i = 0; i < m_sources.Length; i++) m_authored[i] = m_sources[i].transform.localPosition;
+
+                // "front" and "aft" to the spray of the same name, at their own height
+                if (!Plugin.Enabled.Value || !Plugin.Placement.Value || effects.m_wakeSoundRoot == null || effects.m_speedWakeRoot == null) return;
+                foreach (AudioSource wake in effects.m_wakeSoundRoot.GetComponentsInChildren<AudioSource>(true))
+                {
+                    Transform spray = effects.m_speedWakeRoot.transform.Find(wake.name + "_particles");
+                    if (spray != null) wake.transform.position = new Vector3(spray.position.x, wake.transform.position.y, spray.position.z);
+                }
+            }
+
+            private void LateUpdate()
+            {
+                if (!Plugin.Enabled.Value || !Plugin.Placement.Value)
+                {
+                    if (!m_moved) return;
+                    for (int i = 0; i < m_sources.Length; i++) m_sources[i].transform.localPosition = m_authored[i];
+                    foreach (AcousticFilter f in m_filters) if (f != null) f.Around = 0f;
+                    m_moved = false;
+                    return;
+                }
+                Vector3[] from = null; // the water loops come first, so each place is worked out once
+                Vector3 at = default;
+                float around = 0f;
+                for (int i = 0; i < m_sources.Length; i++)
+                {
+                    AudioSource source = m_sources[i];
+                    if (!source.isPlaying) continue;
+                    m_moved = true;
+                    Vector3[] points = i < m_water ? m_ring : m_flames;
+                    if (points != from) at = Heard(m_frame, from = points, m_height, out around);
+                    source.transform.position = at;
+                    if (m_filters[i] == null) m_filters[i] = AcousticFilter.For(source);
+                    m_filters[i].Around = around;
+                }
+            }
+        }
+
+        // The ring a ship's water particles come from, as sixteen points (as the shore's directions).
+        private static Vector3[] Ring(ParticleSystem particles, Transform frame)
+        {
+            ParticleSystem.ShapeModule shape = particles.shape;
+            var ring = new Vector3[16];
+            for (int i = 0; i < ring.Length; i++)
+            {
+                float a = i * Mathf.PI * 2f / ring.Length;
+                Vector3 p = Vector3.Scale(new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a)) * shape.radius, shape.scale);
+                p = shape.position + Quaternion.Euler(shape.rotation) * p;
+                ring[i] = frame.InverseTransformPoint(particles.transform.TransformPoint(p));
+            }
+            return ring;
+        }
+
+        // Where a sound spread over these points is heard from. Each counts by 1 / distance squared,
+        // as its sound arrives: that gives the way it lies and how far it is (close by a line, from
+        // afar a point). The more they pull against each other, the more it's all round you.
+        private static Vector3 Heard(Transform frame, Vector3[] points, float height, out float around)
+        {
+            Vector3 ear = Hearing.At, way = Vector3.zero;
+            float weight = 0f, up = 0f;
+            foreach (Vector3 local in points)
+            {
+                Vector3 point = frame.TransformPoint(new Vector3(local.x, height, local.z));
+                Vector3 d = point - ear;
+                float w = 1f / Mathf.Max(d.sqrMagnitude, 0.01f);
+                d.y = 0f;
+                way += d.normalized * w;
+                up += point.y * w;
+                weight += w;
+            }
+            way /= weight; // as long as it's one-sided: 1 from far off, 0 in the middle
+            float far = Mathf.Sqrt(points.Length / weight);
+            var at = new Vector3(ear.x, up / weight, ear.z);
+            float drop = at.y - ear.y;
+            around = 1f - Mathf.Min(1f, way.magnitude);
+            return at + way * Mathf.Sqrt(Mathf.Max(0f, far * far - drop * drop));
+        }
+
+        // A slam into the water plays at the ship's origin, and its splash is thrown up all round the
+        // hull: heard from that whole ring, like the water.
+        private static Ship s_slamming;
+
+        [HarmonyPatch(typeof(Ship), "UpdateWaterForce")]
+        private static class Slam
+        {
+            private static void Prefix(Ship __instance) => s_slamming = __instance;
+            private static void Finalizer() => s_slamming = null;
+        }
+
+        private static void Splash(Transform ship, GameObject[] made)
+        {
+            ParticleSystem splash = null;
+            foreach (GameObject go in made)
+                if (go != null && splash == null) splash = go.GetComponentInChildren<ParticleSystem>();
+            if (splash == null) return;
+            Vector3[] ring = Ring(splash, ship);
+            foreach (GameObject go in made)
+            {
+                if (go == null || go.GetComponentInChildren<ZSFX>() == null) continue;
+                go.transform.position = Heard(ship, ring, ship.InverseTransformPoint(go.transform.position).y, out float around);
+                AudioSource source = EmitterPool.SourceFor(go);
+                if (source != null) AcousticFilter.For(source).Around = around;
+            }
+        }
+
         // EffectList.Create postfix (Follow), before the sounds are followed or measured. May set the owner.
         internal static void Place(EffectList list, GameObject[] made, Vector3 basePos, Transform baseParent, ref Transform given, bool death = false)
         {
             if (!Plugin.Placement.Value) return;
+            if (s_slamming != null && list == s_slamming.m_waterImpactEffect) { Splash(s_slamming.transform, made); return; }
             Character ch = baseParent != null ? baseParent.GetComponent<Character>() : null;
             // Character effects already identify their owner, not a station.
             if (!death && ch == null && baseParent != null && StationPart(list, made, basePos, baseParent, ref given)) return;

@@ -1,7 +1,7 @@
 {
     "name":  "WiresAcoustics",
-    "description":  "Ray-traced sound, physically based 3D audio and HRTF. Realistic acoustics, sound propagation and spatial positioning.",
-    "version_number":  "0.12.3",
+    "description":  "Ray-traced acoustics, realistic sound propagation, precise sound positioning and HRTF spatial audio.",
+    "version_number":  "0.12.4",
     "website_url":  "",
     "dependencies":  [
                          "denikson-BepInExPack_Valheim-5.4.2360"

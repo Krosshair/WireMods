@@ -1,3 +1,9 @@
+## 0.12.4
+
+* Improved: jump and fall landings are as loud as you come down: a short drop is quieter than a jump and a long fall louder, and on a ship it goes by how fast you meet the deck. Valheim's own sounds and effects, starting at the thud.
+* Improved: boat sounds come from where the boat's own splashes and flames are. The water against the hull, and slamming into it, are heard from all round the hull like waves on a shore: all around you on deck, from the boat as a whole when you're away from it. The wake comes from the spray at bow and stern, and in the Ashlands the creaking and sizzling come from the flames.
+* Updated: the mod description has been rewritten.
+
 ## 0.12.3
 
 * Changed: the native audio libraries are now built on GitHub from the public source code, with a signed record you can check.

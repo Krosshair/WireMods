@@ -171,6 +171,7 @@ namespace WiresAcoustics
             set { if (m_nativeWidth == value) return; m_nativeWidth = value; NativeChanged(); }
         }
         internal volatile float RouteSpread; // arrival-direction dispersion from multiple paths
+        internal float Around;               // a line's: how much of it lies all round you (a hull's water)
         internal bool FastGeometryResponse; // next computed obstruction reflects a world edit promptly
         private Transform m_shapeRoot;
         internal AcousticFilter AreaPrev, AreaNext;
