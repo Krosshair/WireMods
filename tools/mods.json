@@ -348,6 +348,7 @@
                  "WiresAcoustics":  {
                                         "thunderstore":  true,
                                         "thunderstore_categories":  [
+                                                                        "ai-generated",
                                                                         "audio",
                                                                         "client-side",
                                                                         "mods"

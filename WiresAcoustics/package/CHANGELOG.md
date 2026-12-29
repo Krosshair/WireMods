@@ -1,3 +1,8 @@
+## 0.12.3
+
+* Changed: the native audio libraries are now built on GitHub from the public source code, with a signed record you can check.
+* Added: a link to the source code in the README.
+
 ## 0.12.2
 
 * Improved: loud sounds no longer turn the others down. In a fight you can still hear everything and listen to what you like, so busy moments are also louder than before. (Windows)

@@ -117,6 +117,8 @@ Model choices and tuning values (not measurements or universal physical laws):
 [*][b]Peak protection:[/b] the level it starts at, its ceiling and how fast it lets go.
 [/list]
 
+Source code: [url=https://github.com/Krosshair/WireMods/tree/main/WiresAcoustics/src]WiresAcoustics on GitHub[/url]
+
 Disclaimer: development is AI assisted. Not fully human or AI.
 
 Donations: [url=https://ko-fi.com/krosshair]ko-fi.com/krosshair[/url]

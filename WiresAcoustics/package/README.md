@@ -106,6 +106,8 @@ Model choices and tuning values (not measurements or universal physical laws):
 * **Openings:** how big a gap must be to count as an opening (a sphere with 10 cm radius).
 * **Peak protection:** the level it starts at, its ceiling and how fast it lets go.
 
+Source code: [WiresAcoustics on GitHub](https://github.com/Krosshair/WireMods/tree/main/WiresAcoustics/src)
+
 Disclaimer: development is AI assisted. Not fully human or AI.
 
 Donations: [ko-fi.com/krosshair](https://ko-fi.com/krosshair)
