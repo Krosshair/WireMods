@@ -1,0 +1,67 @@
+# Builds Wire's Acoustics' three native libraries from the source in this repository and signs a record
+# of which commit and build script each file came from. Check a file with:
+#   gh attestation verify <file> --repo Krosshair/WireMods
+name: Acoustics native libraries
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'WiresAcoustics/src/native/**'
+      - 'WiresAcoustics/src/BuildNative.cmd'
+      - '.github/workflows/acoustics-native.yml'
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Windows library (Microsoft C++)
+        shell: pwsh
+        run: |
+          # the copy kept in the repository must not be what gets signed
+          Remove-Item WiresAcoustics\src\WireNativeBinding.dll -ErrorAction Ignore
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $env:VCVARS = "$vs\VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c WiresAcoustics\src\BuildNative.cmd
+          if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Linux and macOS libraries (Zig 0.15.2)
+        shell: pwsh
+        run: |
+          pip install ziglang==0.15.2
+          if ($LASTEXITCODE -ne 0) { throw 'Zig install failed' }
+          $zig = python -c "import os, ziglang; print(os.path.join(os.path.dirname(ziglang.__file__), 'zig.exe'))"
+          ./WiresAcoustics/src/native/BuildPortable.ps1 -Zig $zig -SourceDir WiresAcoustics/src/native -OutputDir out
+          Copy-Item WiresAcoustics\src\WireNativeBinding.dll out
+
+      - name: File hashes
+        shell: pwsh
+        run: Get-FileHash out\WireNativeBinding.dll, out\WireNativeBinding-linux-x64.so, out\WireNativeBinding-macos.dylib | Format-List Path, Hash
+
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            out/WireNativeBinding.dll
+            out/WireNativeBinding-linux-x64.so
+            out/WireNativeBinding-macos.dylib
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: acoustics-native
+          path: |
+            out/WireNativeBinding.dll
+            out/WireNativeBinding-linux-x64.so
+            out/WireNativeBinding-macos.dylib
+          if-no-files-found: error
