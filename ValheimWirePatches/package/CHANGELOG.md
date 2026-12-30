@@ -1,3 +1,8 @@
+# 0.1.7
+
+* Fixed: low FPS while holding a building piece in big bases. Pieces snap as before.
+* The Ashlands grass fix is now off, since Valheim Community Patch has it. You can turn it back on in the settings.
+
 # 0.1.6
 
 * Fixed: Ashlands grass flickered black here and there as it swayed.

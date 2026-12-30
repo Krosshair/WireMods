@@ -37,7 +37,12 @@ namespace ValheimWirePatches
         internal static void Apply()
         {
             if (!_material || !_original) return;
-            if (!Plugin.AshlandsGrass.Value) { _material.SetTexture(Tint, _original); return; }
+            if (!Plugin.AshlandsGrass.Value)
+            {
+                // Off, only our own texture is taken back: Valheim Community Patch may have put its own there.
+                if (_clean && _material.GetTexture(Tint) == _clean) _material.SetTexture(Tint, _original);
+                return;
+            }
             if (!_clean) _clean = WithoutBlack(_original);
             _material.SetTexture(Tint, _clean);
         }

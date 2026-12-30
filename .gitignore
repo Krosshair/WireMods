@@ -27,3 +27,7 @@ backup/
 # Game-derived meshes and local leftovers of Wire's Shieldmaiden
 WiresShieldmaiden/_assets/
 WiresShieldmaiden/_removed/
+
+# Local investigation leftovers, not the mod
+ValheimWirePatches/tools/
+ValheimWirePatches/_removed/

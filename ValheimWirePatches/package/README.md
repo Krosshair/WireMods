@@ -10,6 +10,18 @@ Every fix has its own setting. Client-side.
 
 ## Fixes
 
+### Low FPS while building
+
+Holding a building piece in a big base costs a lot of FPS, even standing still.
+
+Cause: every frame, the search for something to snap to goes through every piece within 10 m, often over a thousand in a big base, though pieces only snap from half a metre away.
+
+Fix: only pieces close enough to snap to are looked at. They snap as before.
+
+## In Valheim Community Patch now
+
+Valheim Community Patch has these too. They're still in this mod, but off. You can turn them on in the settings.
+
 ### Black flecks in Ashlands grass
 
 The grass flickers black here and there as it sways.
@@ -17,10 +29,6 @@ The grass flickers black here and there as it sways.
 Cause: a small texture that tints the grass across the world has a few black pixels in one corner.
 
 Fix: those pixels are painted white, like the rest of it. Done once when you join a world.
-
-## In Valheim Community Patch now
-
-Valheim Community Patch has these too. They're still in this mod, but off. You can turn them on in the settings.
 
 ### Floating rugs
 
@@ -58,7 +66,7 @@ Fix: a render that would land during a flash waits until the flash is over.
 
 ## Performance
 
-Nothing runs every frame, apart from a quick check while rugs load in or you move a rug's build preview. The fixes only act when you click a button, join a world, change the rug setting, teleport, spawn, or when lightning flashes, and during a teleport the game renders fewer probes than it normally would.
+Nothing runs every frame, apart from the snap search while you hold a building piece, which gets cheaper, and a quick check while rugs load in or you move a rug's build preview. The fixes only act when you click a button, join a world, change the rug setting, teleport, spawn, or when lightning flashes, and during a teleport the game renders fewer probes than it normally would.
 
 
 
