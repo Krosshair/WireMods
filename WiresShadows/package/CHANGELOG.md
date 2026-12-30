@@ -1,3 +1,8 @@
+## 1.1.1
+
+* Changed: with global illumination on, water and waterfalls let part of the light through, in their own colour, and glass and crystal dim it slightly.
+* Fixed: with it on, the insides of the traders' bubbles were dark, and dungeon portals blocked light.
+
 ## 1.1.0
 
 * Added: with global illumination on, lightning lights up rooms through their openings.

@@ -127,13 +127,17 @@ int LevelOf(float3 p)
 #define LEAF_BLOCKS 0.034
 static float s_leaf = 1;
 
-// the colour of what light passes through in a probe's cell, as bright as it can be; true: a pane
+// the colour of what light passes through in a probe's cell, as bright as it can be (water: as dark
+// as it is); true: a pane or water
 bool Hue(uint slot, out float3 own)
 {
     uint v = _Tint[slot];
     float3 s = float3(v & 255, (v >> 8) & 255, (v >> 16) & 255) / 255.0;
     own = s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4);
-    own = max(own / max(max(own.r, max(own.g, own.b)), 1e-3), 0.02);
+    if ((v >> 25) == 0) own /= max(max(own.r, max(own.g, own.b)), 1e-3);
+    // clear glass and crystal send back about 4 % of the light at each face
+    if ((v >> 24) == 1) own *= 0.92;
+    own = max(own, 0.02);
     return (v >> 24) != 0;
 }
 

@@ -381,13 +381,19 @@ namespace WiresShadows
                 for (int sub = 0; sub < Mathf.Min(materials.Length, mesh.subMeshCount); sub++)
                 {
                     var m = materials[sub];
-                    // glass (crystal walls, a lantern's panes) blocks nothing and gives what passes its colour;
-                    // other see-through materials do nothing
-                    bool pane = m && !natural && m.renderQueue >= 3000 && m.shader.name == "Standard";
-                    if (!m || (m.renderQueue >= 3000 && !pane) || mesh.GetTopology(sub) != MeshTopology.Triangles) continue;
-                    bool cut = natural && m.mainTexture && (m.shader.name == "Custom/Vegetation" || m.renderQueue >= 2450 || m.IsKeywordEnabled("_ALPHATEST_ON"));
-                    float cover = pane ? 0.5f : cut ? Cover(m) : 0f; // a pane is drawn with both its faces
-                    cut |= pane;
+                    // past 2500 Unity draws see-through. Glass (crystal walls, a lantern's panes) blocks nothing
+                    // and gives what passes its colour; water and waterfalls let through only their own colour;
+                    // tar and what fills a crate stay solid; the rest (the traders' bubbles) does nothing
+                    bool clear = m && m.renderQueue > 2500;
+                    bool pane = clear && !natural && m.shader.name == "Standard";
+                    bool falls = clear && m.name.StartsWith("waterflow");
+                    bool water = falls || clear && m.shader.name == "Custom/Water";
+                    bool solid = clear && (m.shader.name == "Custom/Tar" || m.name.StartsWith("Crate_Content"));
+                    if (!m || (clear && !pane && !water && !solid) || mesh.GetTopology(sub) != MeshTopology.Triangles) continue;
+                    bool cut = !water && !solid && natural && m.mainTexture && (m.shader.name == "Custom/Vegetation" || m.renderQueue >= 2450 || m.IsKeywordEnabled("_ALPHATEST_ON"));
+                    float cover = pane ? 0.5f : water ? 1f : cut ? Cover(m) : 0f; // a pane is drawn with both its faces
+                    cut |= pane || water;
+                    if (water && !colours.ContainsKey(m)) colours[m] = Pack(m.GetColor(falls ? "_Color" : "_ColorTop"));
                     ReadColour(m);
                     if (!data.batches.TryGetValue((sub, cut, m, hasBoxes), out var batch))
                         data.batches[(sub, cut, m, hasBoxes)] = batch = new Batch { mesh = data, sub = sub, cover = cover, material = m, boxed = hasBoxes, rock = m.shader.name == "Custom/StaticRock", age = data.batches.Count };
@@ -1574,7 +1580,8 @@ namespace WiresShadows
                 if (leafy)
                 {
                     filler.SetFloat(Id.Cover, b.cover);
-                    int pane = b.material && b.material.renderQueue >= 3000 ? 1 << 24 : 0;
+                    // 1: a pane, colour only. 3: water, its colour's darkness too
+                    int pane = !b.material || b.material.renderQueue <= 2500 ? 0 : b.material.renderQueue >= 3000 ? 1 << 24 : 3 << 24;
                     filler.SetInt(Id.Colour, unchecked((int)(colours[b.material] & 0xffffffu)) | pane);
                 }
                 else
