@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using HarmonyLib;
 using UnityEngine;
-using UnityEngine.PostProcessing;
 using UnityEngine.Rendering;
 
 namespace WiresShadows
@@ -20,7 +19,7 @@ namespace WiresShadows
         private static Vector2 s_zoneFrom;
 
         private static ComputeShader s_grid, s_fill;
-        private static Shader s_apply, s_fogged;
+        private static Shader s_apply;
         private static SkyRuntime s_run;
         private static Driver s_driver;
         private static readonly List<ZNetView> s_new = new List<ZNetView>();
@@ -59,8 +58,7 @@ namespace WiresShadows
         private static readonly AccessTools.FieldRef<Heightmap, bool> Distant = AccessTools.FieldRefAccess<Heightmap, bool>("m_isDistantLod");
 
         private static Camera s_camera;
-        private static CommandBuffer s_pass, s_shine, s_fog;
-        private static PostProcessingBehaviour s_post; // draws Valheim's fog
+        private static CommandBuffer s_pass, s_shine;
         private static int s_width, s_height;
 
         // Valheim lets a fifth of the sun and moon through their shadows, to stand in for bounced
@@ -146,9 +144,8 @@ namespace WiresShadows
                     else if (cs.name == "WireSkyFill") s_fill = cs;
                 foreach (Shader s in bundle.LoadAllAssets<Shader>())
                     if (s.name == "Hidden/WireSkyApply") s_apply = s;
-                    else if (s.name == "Hidden/WireFog") s_fogged = s;
             }
-            return s_grid != null && s_fill != null && s_apply != null && s_apply.isSupported && s_fogged != null && s_fogged.isSupported;
+            return s_grid != null && s_fill != null && s_apply != null && s_apply.isSupported;
         }
 
         private static void Start()
@@ -158,7 +155,7 @@ namespace WiresShadows
                 Plugin.Log.LogError("Improved GI: shaders not found or not supported. Valheim's ambient light stays.");
                 return;
             }
-            s_run = new SkyRuntime(s_grid, s_fill, s_apply, GroundRow) { MapPool = ShadowCache.MapPool, Shared = Instancing.Shape, FogShader = s_fogged };
+            s_run = new SkyRuntime(s_grid, s_fill, s_apply, GroundRow) { MapPool = ShadowCache.MapPool, Shared = Instancing.Shape };
             s_nextLights = 0f;
             // what is already standing
             foreach (Heightmap map in UnityEngine.Object.FindObjectsByType<Heightmap>(FindObjectsSortMode.None)) GroundChanged(map);
@@ -770,10 +767,6 @@ namespace WiresShadows
             s_height = camera.pixelHeight;
             s_pass = s_run.Commands(s_width, s_height);
             camera.AddCommandBuffer(CameraEvent.BeforeReflections, s_pass);
-            // after the fog, before anything see-through: that takes its own fog as it is drawn
-            s_post = camera.GetComponent<PostProcessingBehaviour>();
-            s_fog = s_run.FogCommands(s_width, s_height);
-            camera.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, s_fog);
             Shine();
             AmbientOcclusion.ForGI(camera);
         }
@@ -805,10 +798,7 @@ namespace WiresShadows
             {
                 s_camera.RemoveCommandBuffer(CameraEvent.BeforeReflections, s_pass);
                 if (s_shine != null) s_camera.RemoveCommandBuffer(CameraEvent.AfterReflections, s_shine);
-                s_camera.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, s_fog);
             }
-            s_fog.Release();
-            s_fog = null;
             s_shine?.Release();
             s_shine = null;
             s_pass.Release();
@@ -819,7 +809,6 @@ namespace WiresShadows
         private static void PreRender(Camera camera)
         {
             if (camera != s_camera || s_run == null) return;
-            s_run.Fogged = s_post && s_post.enabled && s_post.profile && s_post.profile.fog.enabled;
             s_run.Frame(camera, RenderSettings.ambientLight, 1f, SkyLight);
         }
 

@@ -1,3 +1,7 @@
+## 1.1.2
+
+* Removed: with global illumination on, the fog darkening. Too many issues for what it was worth.
+
 ## 1.1.1
 
 * Changed: with global illumination on, water and waterfalls let part of the light through, in their own colour, and glass and crystal dim it slightly.

@@ -74,13 +74,12 @@ Shader "Wire/Splash"
 
         // Valheim's fog is always on and exponential. No fog keyword: Unity strips those from bundles.
         static float3 s_at;
-        static float s_lit = 1; // how lit the fog in front of it is
         void Fogged(Input i, SurfaceOutputStandard s, inout fixed4 c)
         {
             float near = _ProjectionParams.y, far = _ProjectionParams.z;
             float away = max((dot(_WorldSpaceCameraPos - s_at, UNITY_MATRIX_V[2].xyz) - near) * far / (far - near), 0);
             float left = saturate(exp2(-away * unity_FogParams.y));
-            c.rgb = lerp(unity_FogColor.rgb * s_lit, c.rgb, left);
+            c.rgb = lerp(unity_FogColor.rgb, c.rgb, left);
         }
 
         half4 LightingWire(SurfaceOutputStandard s, float3 viewDir, UnityGI gi) { return LightingStandard(s, viewDir, gi); }
@@ -91,7 +90,6 @@ Shader "Wire/Splash"
             #if !defined(SHADER_TARGET_SURFACE_ANALYSIS) && UNITY_SHOULD_SAMPLE_SH
                 float3 valheims = UNITY_LIGHTMODEL_AMBIENT.rgb; // the lamps Unity folds in beside it stay
                 float3 around = WireGiAround(data.worldPos, valheims);
-                s_lit = WireGiFogFrom(around, valheims);
                 gi.indirect.diffuse = max(0, gi.indirect.diffuse + (around - valheims) * s.Occlusion);
             #endif
             #if !defined(SHADER_TARGET_SURFACE_ANALYSIS)

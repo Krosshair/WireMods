@@ -277,8 +277,7 @@ Shader "Wire/Smoke"
                 }
                 // Valheim's fog is always on and exponential. No fog keyword: Unity strips those from bundles.
                 float away = max((1 - i.world.w / _ProjectionParams.y) * _ProjectionParams.z, 0);
-                float fogLit = WireGiFogFrom(around, 0);
-                c = lerp(unity_FogColor.rgb * fogLit, c, min(exp2(-away * unity_FogParams.y), 1));
+                c = lerp(unity_FogColor.rgb, c, min(exp2(-away * unity_FogParams.y), 1));
                 return float4(c, alpha);
             }
             ENDCG

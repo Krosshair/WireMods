@@ -238,19 +238,4 @@ float3 WireGiAround(float3 at, float3 valheims)
     return lerp(valheims, WireGiTinted(lerp(_WireGiSky.rgb, light, share)), _WireGiCentre.w);
 }
 
-// Fog is lit air. In an open field air gets at least half of the sky's light (the upper half; ground
-// gives some back), so from there on its fog is Valheim's, and under that it darkens in step. Never
-// brighter. Where no probe reaches, the air counts as open.
-// (from what WireGiAround already gave a point in place of valheims)
-float WireGiFogFrom(float3 around, float3 valheims)
-{
-    [branch] if (_WireGiCentre.w <= 0) return 1;
-    const float3 grey = float3(0.2126, 0.7152, 0.0722);
-    float3 light = valheims + (around - valheims) / _WireGiCentre.w; // GI's own, at any strength
-    float lit = saturate(dot(light, grey) / max(0.5 * dot(_WireGiSky.rgb, grey), 1e-4));
-    return lerp(1, lit, _WireGiCentre.w);
-}
-
-float WireGiFogLit(float3 at) { return WireGiFogFrom(WireGiAround(at, _WireGiAmbient.rgb), _WireGiAmbient.rgb); }
-
 #endif

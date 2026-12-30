@@ -194,10 +194,6 @@ namespace WiresShadows
         readonly int[] three = new int[3];
         void Set(ComputeShader to, int id, Vector3Int v) { three[0] = v.x; three[1] = v.y; three[2] = v.z; to.SetInts(id, three); }
         readonly Material apply;
-        // Valheim's fog, taken down where its air gets no light (WireFog.shader)
-        public Shader FogShader;
-        public bool Fogged; // Valheim's fog pass draws
-        Material fogging;
         public delegate void GroundRow(float[] heights, uint[] tints, int at, int count, int first, float cell, float z);
         readonly GroundRow ground;
         // A column's ground is the same for every box of probes stacked over it, so it's kept per tile of
@@ -350,7 +346,6 @@ namespace WiresShadows
             DropWalls();
             Destroy(apply);
             DropShine();
-            if (fogging) Destroy(fogging);
         }
 
         void DropShine() { if (shine) { shine.Release(); Destroy(shine); } }
@@ -1833,23 +1828,6 @@ namespace WiresShadows
             return cb;
         }
 
-        // for CameraEvent.BeforeForwardAlpha: Valheim's fog has been drawn
-        public CommandBuffer FogCommands(int width, int height_)
-        {
-            if (!fogging) fogging = new Material(FogShader);
-            var cb = new CommandBuffer { name = "Wire sky fog" };
-            int lit = Shader.PropertyToID("_WireFogLight");
-            cb.GetTemporaryRT(lit, (width + 3) / 4, (height_ + 3) / 4, 0, FilterMode.Point, RenderTextureFormat.RGHalf);
-            cb.SetGlobalTexture("_WireSkyDepth", BuiltinRenderTextureType.ResolvedDepth);
-            cb.SetRenderTarget(lit);
-            cb.DrawProcedural(Matrix4x4.identity, fogging, 0, MeshTopology.Triangles, 3);
-            cb.SetGlobalTexture("_WireFogLight", lit);
-            cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
-            cb.DrawProcedural(Matrix4x4.identity, fogging, 1, MeshTopology.Triangles, 3);
-            cb.ReleaseTemporaryRT(lit);
-            return cb;
-        }
-
         // just before the camera draws
         // The sun keeps Valheim's colour and gives up `share` of its brightness to the sky, which is
         // what lights the shade. sky: the colour it gives, any brightness. sun and direct: colour x intensity as a light holds it. skyPerUp: linear, times the sun's height.
@@ -1883,14 +1861,6 @@ namespace WiresShadows
             apply.SetMatrix("_InvViewProj", View.InverseViewProjection(camera));
             apply.SetVector("_Screen", size);
             apply.SetVector("_Ambient", (Vector4)ambient.linear);
-            if (fogging)
-            {
-                fogging.SetMatrix("_InvViewProj", View.InverseViewProjection(camera));
-                fogging.SetVector("_Screen", size);
-                fogging.SetVector("_WireFog", new Vector4(RenderSettings.fogDensity, RenderSettings.fogStartDistance, RenderSettings.fogEndDistance,
-                    RenderSettings.fogMode == FogMode.Linear ? 0f : RenderSettings.fogMode == FogMode.Exponential ? 1f : 2f));
-                fogging.SetVector("_WireFogColour", Fogged && RenderSettings.fog ? (Vector4)RenderSettings.fogColor.linear : Vector4.zero);
-            }
             Shader.SetGlobalVector("_WireGiAmbient", (Vector4)ambient.linear);
             // the rest is for the particles' shaders too (WireGi.cginc)
             // past the grid everything counts as under open sky
