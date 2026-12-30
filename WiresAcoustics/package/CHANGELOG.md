@@ -1,7 +1,6 @@
 ## 0.12.5
 
 * Fixed: Valheim's mix put a wobbling rumble on deep, long sounds (caves, portals, thunder) that isn't in the recordings. With Full detail on (Windows), it's gone.
-* Improved: when you portal or load, sound fades out and back in with the loading screen, and you arrive with the new place's acoustics. A portal's hum still carries through.
 
 ## 0.12.4
 

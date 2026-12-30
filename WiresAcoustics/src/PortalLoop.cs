@@ -64,7 +64,6 @@ namespace WiresAcoustics
         private static void Take(TeleportWorld portal, EffectFade fade, AudioSource src, ZDO exit, ZDOID exitId, Player player, Transform cam)
         {
             s_src = src;
-            Arrival.PlayThrough(src);
             s_from = fade;
             s_fromParent = src.transform.parent;
             s_fromLocal = src.transform.localPosition;
