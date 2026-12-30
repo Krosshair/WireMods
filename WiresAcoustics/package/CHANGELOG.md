@@ -1,3 +1,7 @@
+## 0.12.6
+
+* Fixed: a fine, sandy hiss over deep sounds such as windmills and caves. With Full detail on (Windows) it's gone, including what Valheim's own mix adds.
+
 ## 0.12.5
 
 * Fixed: Valheim's mix put a wobbling rumble on deep, long sounds (caves, portals, thunder) that isn't in the recordings. With Full detail on (Windows), it's gone.

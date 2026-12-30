@@ -1,5 +1,8 @@
-// Also the Master group's 25 Hz high-pass, set to the lowest it goes (10 Hz): it turns the deep end of
-// long sounds (caves, portals, thunder) into a rumble that isn't in the recordings.
+// Also the Master group's 25 Hz high-pass, taken out of the path: it turns the deep end of long sounds
+// (caves, portals, thunder) into a rumble that isn't in the recordings. Turning it down instead makes it
+// worse in another way: the lower its cutoff, the more hiss its arithmetic lays over deep sounds (at
+// 10 Hz, its setting's lowest, 11 dB more above 12 kHz). Below 2 Hz it copies the sound through
+// untouched, so the cutoff it runs on is written past the setting's limit.
 // MasterMixer fingerprint from the shipped 8d5dbad8 bundle. No graph changes:
 // adjust the existing SFX compressor and group attenuation at the engine's
 // snapshot-application boundary, before Unity publishes DSP parameters.
@@ -11,8 +14,10 @@ static std::atomic<unsigned> mixSeen{0};
 
 EXPORT void WireSetMixEnabled(int value){mixEnabled.store(value!=0,std::memory_order_release);}
 static const void* matchedMix=nullptr;
-static int highpassCut=-1,highpassQ=-1; // where the high-pass keeps its values, read from the mixer
-static constexpr float mixHighpassOff=10.f;
+static int highpassCut=-1; // where the mixer keeps the high-pass's cutoff
+static bool highpassKnown=false; // this player's high-pass is the one read below
+static constexpr float highpassSkip=1.f;
+static constexpr size_t highpassRunning=0x1EC; // the cutoff the effect itself is heading for
 static constexpr unsigned char mixOriginal[5]={0xE8,0xCA,0xF4,0xFF,0xFF};
 static constexpr unsigned char sfxGuid[16]={0xD6,0x90,0xBE,0x70,0xA8,0x0D,0x4D,0x6C,0x91,0x12,0xAD,0xDD,0x83,0x32,0x68,0x79};
 static constexpr unsigned char masterGuid[16]={0x3D,0x9E,0xCB,0xC2,0x38,0x8D,0x43,0x4A,0x8C,0xB4,0x20,0x1C,0x1E,0x21,0x51,0x46};
@@ -47,17 +52,16 @@ static bool mixFingerprint(const void* c){
  const int expected[4]={42,43,44,45};
  if(!params||memcmp(params,expected,16))return false;
  // the Master group's first effect: the high-pass (cutoff, resonance)
- highpassCut=highpassQ=-1;
+ highpassCut=-1;
  auto pass=at<int>(effects,0x18)==2?mixRelative(effects,0x20,8):nullptr;
- if(pass){int cut=at<int>(pass,0),q=at<int>(pass,4);if(cut>=0&&cut<mixValueCount&&q>=0&&q<mixValueCount){highpassCut=cut;highpassQ=q;}}
+ if(pass){int cut=at<int>(pass,0);if(cut>=0&&cut<mixValueCount)highpassCut=cut;}
  return true;
 }
 struct MixOverride {
  float* current=nullptr;
  unsigned char* changed=nullptr;
- float saved[4]{};
- unsigned char flags[4]{};
- int index[4]{},count=0;
+ float saved[3]{};
+ unsigned char flags[3]{};
  bool prepare(const void* c,void* m){
   if(!c||!m||at<int>(c,0)!=9||at<int>(c,0x18)!=20||at<uint64_t>(m,0x20)!=mixValueCount)return false;
   // Validate once per mixer lifetime; the GUID is also checked after
@@ -70,10 +74,8 @@ struct MixOverride {
      !std::isfinite(v[42])||!std::isfinite(v[43])||!std::isfinite(v[44])||!std::isfinite(v[45])||std::abs(v[42]+9.8f)>0.001f||std::abs(v[43]-10.f)>0.001f||
      std::abs(v[44]-154.f)>0.001f||std::abs(v[45]-1.6f)>0.001f)return false;
   current=v;changed=dirty;
-  float tuned[4]={std::max(-80.f,v[12]-mixHeadroomDb),mixThreshold,mixRelease,mixHighpassOff};
-  for(count=0;count<3;count++)index[count]=mixIndices[count];
-  if(highpassCut>=0&&std::abs(v[highpassCut]-25.f)<0.001f&&std::abs(v[highpassQ]-1.f)<0.001f)index[count++]=highpassCut;
-  for(int j=0;j<count;j++){int i=index[j];saved[j]=v[i];flags[j]=dirty[i];v[i]=tuned[j];dirty[i]=(v[i]!=prev[i]);}
+  const float tuned[3]={std::max(-80.f,v[12]-mixHeadroomDb),mixThreshold,mixRelease};
+  for(int j=0;j<3;j++){int i=mixIndices[j];saved[j]=v[i];flags[j]=dirty[i];v[i]=tuned[j];dirty[i]=(v[i]!=prev[i]);}
   return true;
  }
  void restore(){
@@ -81,9 +83,18 @@ struct MixOverride {
   // ApplyBlendedSnapshots has copied the actual applied values to
   // its previous-values buffer. Do not contaminate the next snapshot
   // transition with our offset, or accumulate it on every update.
-  for(int j=0;j<count;j++){int i=index[j];current[i]=saved[j];changed[i]=flags[j];}
+  for(int j=0;j<3;j++){int i=mixIndices[j];current[i]=saved[j];changed[i]=flags[j];}
  }
 };
+// Out of the path while Full detail is on; its own cutoff back when off.
+static void skipHighpass(char* effect,const void* memory,bool skip){
+ if(!highpassKnown||highpassCut<0||!mixReadable(effect,highpassRunning+4,true))return;
+ auto values=at<float*>(memory,0x30);
+ if(!values||std::abs(values[highpassCut]-25.f)>0.001f)return;
+ float* cutoff=(float*)(effect+highpassRunning);
+ if(skip){if(std::abs(*cutoff-25.f)<0.001f)*cutoff=highpassSkip;}
+ else if(*cutoff==highpassSkip)*cutoff=25.f;
+}
 static void ApplyHeadroom(void* system,const void* constant,void* memory,float delta){
  MixOverride edit;
  bool tuned=g_enabled.load(std::memory_order_acquire)&&mixEnabled.load(std::memory_order_acquire)&&edit.prepare(constant,memory);
@@ -94,6 +105,7 @@ static void ApplyHeadroom(void* system,const void* constant,void* memory,float d
  if(constant&&constant==matchedMix&&memory&&at<uint64_t>(memory,0x20)==mixValueCount){
   auto effects=at<void*>(memory,0x18);
   if(mixReadable(effects,20*0x38)){
+   skipHighpass(at<char*>(effects,0),memory,tuned);
    traceSfx.store(at<void*>(effects,10*0x38),std::memory_order_release);
    traceMaster.store(at<void*>(effects,1*0x38),std::memory_order_release);
    traceAmbient.store(at<void*>(effects,8*0x38),std::memory_order_release);
@@ -121,6 +133,10 @@ EXPORT int WireInstallMixHook(){
  if(!b)return 0;
  const unsigned char expectedApply[]={0x48,0x8B,0xC4,0xF3,0x0F,0x11,0x58,0x20,0x4C,0x89,0x40,0x18};
  if(!match(b,0xBFAB40,expectedApply,sizeof(expectedApply))||!match(b,0xBFB671,mixOriginal,5))return 0;
+ // the high-pass's processing: its entry, its "below 2 Hz, just copy" test and that 2
+ const unsigned char passEntry[]={0x33,0xC0,0x4C,0x8D,0x51,0xC8,0x48,0x85,0xC9,0x4C,0x0F,0x44,0xD0,0x49,0x8B,0xCA};
+ const unsigned char passTest[]={0x0F,0x2F,0x83,0xE8,0x01,0x00,0x00,0x77,0x64},two[]={0x00,0x00,0x00,0x40};
+ highpassKnown=match(b,0x17E1F70,passEntry,sizeof(passEntry))&&match(b,0x17E212B,passTest,sizeof(passTest))&&match(b,0x1D8CAD8,two,sizeof(two));
  auto site=b+0xBFB671;auto page=allocateNear(site);if(!page)return 0;
  unsigned char thunk[14]={0xFF,0x25,0,0,0,0};put(thunk,6,&ApplyHeadroom);
  memcpy(page,thunk,sizeof(thunk));DWORD old=0;
