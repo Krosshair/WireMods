@@ -125,7 +125,7 @@ namespace WiresSmoothUI
             List<StatusEffect> effects)
         {
             if (effects == null ||
-                !WiresSmoothUIPlugin.Enabled.Value ||
+                !WiresSmoothUIPlugin.HudEnabled.Value ||
                 !WiresSmoothUIPlugin.HidePermanentStatusEffects.Value)
                 return;
 
@@ -2208,7 +2208,7 @@ namespace WiresSmoothUI
         [HarmonyPostfix]
         private static void Postfix(Hud __instance)
         {
-            if (!WiresSmoothUIPlugin.HudEnabled.Value ||
+            if (!WiresSmoothUIPlugin.Enabled.Value ||
                 !WiresSmoothUIPlugin.DynamicStamina.Value ||
                 __instance == null ||
                 __instance.m_staminaAnimator == null)
@@ -2226,7 +2226,7 @@ namespace WiresSmoothUI
         [HarmonyPostfix]
         private static void Postfix(Hud __instance)
         {
-            if (!WiresSmoothUIPlugin.HudEnabled.Value ||
+            if (!WiresSmoothUIPlugin.Enabled.Value ||
                 !WiresSmoothUIPlugin.DynamicEitr.Value ||
                 __instance == null ||
                 __instance.m_eitrAnimator == null)
@@ -2244,7 +2244,7 @@ namespace WiresSmoothUI
         [HarmonyPostfix]
         private static void Postfix(Hud __instance)
         {
-            if (!WiresSmoothUIPlugin.HudEnabled.Value ||
+            if (!WiresSmoothUIPlugin.Enabled.Value ||
                 !WiresSmoothUIPlugin.DynamicAdrenaline.Value ||
                 __instance == null ||
                 __instance.m_adrenalineAnimator == null)

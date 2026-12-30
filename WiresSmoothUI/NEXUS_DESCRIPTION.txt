@@ -1,0 +1,71 @@
+[size=6][b]Wire's Smooth UI[/b][/size]
+
+[b]Valheim's original interface with smooth animations throughout and a fully dynamic HUD.[/b]
+
+Client side.
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresSmoothUI/images/showcase.webp[/img]
+
+[size=5][b]Animations[/b][/size]
+
+[list]
+[*][b]Inventory:[/b] Item movement, swapping, stacking, dragging and equipment changes.
+[*][b]Menus:[/b] Panel transitions, buttons, tooltips and smooth scrolling.
+[*][b]Crafting:[/b] Recipe selection, changing requirements, upgrades and crafting progress.
+[*][b]Building and cooking:[/b] Selection menus, categories and individual tiles.
+[*][b]Equipment:[/b] Equipping and unequipping progress displayed directly in the item slot.
+[*][b]Reticles:[/b] Animated aiming and reload indicators for projectile weapons.
+[*][b]Miscellaneous:[/b] Map pins, armour changes, resource bars and more.
+[/list]
+
+[size=5][b]Dynamic HUD[/b][/size]
+
+Individual HUD elements fade in and out depending on what you're doing.
+
+[list]
+[*][b]Health:[/b] Appears in combat, when opening your inventory or at 95% health and below.
+[*][b]Food:[/b] Appears in combat, in your inventory, after eating, when food becomes replaceable and during its final minute.
+[*][b]Hotbar:[/b] Appears in combat, while equipping or holding items and when cycling through slots with a controller.
+[*][b]Forsaken power:[/b] Appears in combat, in your inventory, after activation and during the final five seconds of cooldown.
+[*][b]Status effects:[/b] Appear when acquired and during their final five seconds. Permanent equipment effects are hidden by default.
+[*][b]Minimap:[/b] Appears while steering a ship.
+[*][b]Crosshair:[/b] Appears when looking at something interactable or holding tools and ranged weapons.
+[/list]
+
+Combat includes enemies sensing or targeting you.
+
+[size=5][b]HUD activator[/b][/size]
+
+Hold or toggle to reveal the HUD at any time.
+
+[list]
+[*][b]Keyboard:[/b] Backquote / tilde (left of 1).
+[*][b]Controller:[/b] Select / Create.
+[/list]
+
+Both bindings are separately configurable. You can also choose which HUD elements the activator reveals.
+
+[size=5][b]Settings[/b][/size]
+
+Animations and Dynamic HUD can be enabled independently.
+
+Individual animation toggles, speed, scale, mouse inertia, fade durations and HUD visibility conditions are configurable.
+
+Additional options include hiding damage numbers, the stealth indicator and unused crafting material slots.
+
+[size=5][b]Compatibility[/b][/size]
+
+Explicit support for:
+
+[list]
+[*]Azu Extended Player Inventory
+[*]CDEV.EquipmentSlots
+[*]My Little UI
+[*]Forge of Goodtential
+[/list]
+
+Source code: [url=https://github.com/Krosshair/WireMods/tree/main/WiresSmoothUI/src]WiresSmoothUI on GitHub[/url]
+
+Development is AI-assisted.
+
+Donations: [url=https://ko-fi.com/krosshair]ko-fi.com/krosshair[/url]

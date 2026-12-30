@@ -11,9 +11,11 @@ namespace WiresSmoothUI
     // (also its tooltip's raycast target) is turned off. Anything a mod shows
     // in a slot (Forge of Goodtential's idol/trophy names, swap buttons)
     // keeps it as it is. Level box: hidden whole (CanvasGroup), since its
-    // number sits inside it.
-    // Everything runs on the children's OnEnable/OnDisable, a slot's
-    // children changing, and the inventory opening.
+    // number sits inside it; with no station the materials move into its place.
+    // Everything runs on the children's OnEnable/OnDisable, a slot's children
+    // changing, and a slot or the box being switched on: the game can change
+    // what a slot shows while the inventory is still off, which the children
+    // don't hear about.
     internal static class EmptyMaterialSlots
     {
         internal static bool On =>
@@ -59,15 +61,11 @@ namespace WiresSmoothUI
                         group = box.gameObject.AddComponent<CanvasGroup>();
                     LevelIconWatcher w = level.gameObject.AddComponent<LevelIconWatcher>();
                     w.Box = group;
+                    w.LineUp(__instance.m_recipeRequirementList);
+                    box.gameObject.AddComponent<LevelBoxWatcher>().Icon = w;
                     w.Apply();
                 }
             }
-        }
-
-        [HarmonyPatch(typeof(InventoryGui), "Show")]
-        private static class InventoryGuiShow
-        {
-            private static void Postfix() => Refresh();
         }
     }
 
@@ -106,6 +104,7 @@ namespace WiresSmoothUI
             }
         }
 
+        private void OnEnable() => Apply();
         private void OnTransformChildrenChanged() => Apply();
     }
 
@@ -121,6 +120,22 @@ namespace WiresSmoothUI
     {
         internal CanvasGroup Box;
 
+        // The row holding the box and the material slots, and where it sits.
+        private RectTransform _row;
+        private Vector2 _home;
+        private float _boxWidth;
+
+        internal void LineUp(GameObject[] slots)
+        {
+            var box = (RectTransform)Box.transform;
+            var first = slots != null && slots.Length > 0 && slots[0] != null ? slots[0].transform as RectTransform : null;
+            if (first == null || first.parent != box.parent)
+                return;
+            _row = (RectTransform)box.parent;
+            _home = _row.anchoredPosition;
+            _boxWidth = first.anchoredPosition.x - box.anchoredPosition.x;
+        }
+
         internal void Apply()
         {
             if (Box == null)
@@ -131,9 +146,24 @@ namespace WiresSmoothUI
                 UiMotion.Cancel(Box.transform);
             Box.alpha = show ? 1f : 0f;
             Box.blocksRaycasts = show;
+
+            // Crafting from the inventory there is never a level: no gap where its box would be.
+            if (_row != null)
+            {
+                Player player = Player.m_localPlayer;
+                bool left = !show && player != null && player.GetCurrentCraftingStation() == null;
+                _row.anchoredPosition = left ? _home - new Vector2(_boxWidth, 0f) : _home;
+            }
         }
 
         private void OnEnable() => Apply();
         private void OnDisable() => Apply();
+    }
+
+    internal sealed class LevelBoxWatcher : MonoBehaviour
+    {
+        internal LevelIconWatcher Icon;
+
+        private void OnEnable() { if (Icon != null) Icon.Apply(); }
     }
 }

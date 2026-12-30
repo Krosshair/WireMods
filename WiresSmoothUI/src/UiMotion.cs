@@ -36,6 +36,8 @@ namespace WiresSmoothUI
             internal bool ScaleApplied;
             internal bool AlphaApplied;
 
+            internal Action Done;
+
             // Slide: from an offset back to rest.
             internal bool Slide;
             internal Vector3 SlideFrom;
@@ -66,6 +68,10 @@ namespace WiresSmoothUI
             Entry e = Get(t, fade);
             if (e == null)
                 return;
+
+            // Buttons already belong to the hover animation as far as size goes; they still slide and fade.
+            if (ScaledElsewhere(t))
+                startScale = 1f;
 
             if (from != Vector3.zero)
             {
@@ -99,7 +105,7 @@ namespace WiresSmoothUI
         // Scales from `start` up through `peak` and settles at its normal size.
         internal static void Pop(Transform t, float start, float peak, float duration)
         {
-            Entry e = Get(t, false);
+            Entry e = ScaledElsewhere(t) ? null : Get(t, false);
             if (e == null)
                 return;
 
@@ -112,12 +118,27 @@ namespace WiresSmoothUI
             Start(e);
         }
 
+        // A button already scaled by the hover animation (ButtonAnimationSystem) isn't scaled
+        // here too: two owners scaling one transform each take the other's change as the new
+        // rest size, and it grows a little every time (seen on the build menu's tabs).
+        private static bool ScaledElsewhere(Transform t) =>
+            t != null && t.GetComponent<ButtonMotionHook>() != null;
+
         // Runs once on the next driver frame, after the game has filled in what
         // it's about to show.
         internal static void NextFrame(Action action)
         {
             Deferred.Add(action);
             SmoothUIDriver.Wake();
+        }
+
+        // Run once what `t` is doing has ended, however it ends.
+        internal static void Then(Transform t, Action done)
+        {
+            if (t != null && Entries.TryGetValue(t, out Entry e))
+                e.Done = done;
+            else
+                done();
         }
 
         internal static void Cancel(Transform t)
@@ -270,12 +291,6 @@ namespace WiresSmoothUI
             if (t == null || !t.gameObject.activeInHierarchy)
                 return null;
 
-            // A button already scaled by the hover animation (ButtonAnimationSystem) isn't animated
-            // here too: two owners scaling one transform each take the other's change as the new
-            // rest size, and it grows a little every time (seen on the build menu's tabs).
-            if (t.GetComponent<ButtonMotionHook>() != null)
-                return null;
-
             if (!Entries.TryGetValue(t, out Entry e))
             {
                 e = new Entry
@@ -316,12 +331,17 @@ namespace WiresSmoothUI
             Active.Remove(e);
             if (!ReferenceEquals(e.Root, null))
                 Entries.Remove(e.Root);
+            e.Done?.Invoke();
+            e.Done = null;
         }
 
         internal static void RestoreAll()
         {
             foreach (Entry e in Active)
+            {
                 Restore(e);
+                e.Done?.Invoke();
+            }
             Active.Clear();
             Entries.Clear();
             Deferred.Clear();

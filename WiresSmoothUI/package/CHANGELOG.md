@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0
+- Crafting from the inventory, the materials now line up on the left, where a station would show its level.
+- Fixed: empty boxes could show among the materials in the inventory after crafting at a workbench or forge.
+- The inventory fades and grows into place when you open it, and fades out when you close it, instead of sliding in and out.
+- The trader's window eases in when it opens and its rows slide in like the recipe rows. Picking an item fades the marker onto it and pops its icon, and your coin count rolls to the new value.
+- Repairing now presses the slot of the item just repaired.
+- Closing eases out too: the trader, the pause menu and its confirmations, the texts, split, variant and sign dialogs, the pin name box and the craft progress bar. Your input comes back at once.
+- The highlight on settings tabs glides from the tab you left to the one you picked.
+- Fixed: recipe rows slide in again when the crafting panel opens or you switch Craft/Upgrade.
+- Fixed: Hide permanent equipment effects now follows the Dynamic HUD toggle instead of the animations one.
+- Fixed: with only one of the two global toggles on, the stamina, eitr and adrenaline bars could stay on screen or not appear with the activator key.
 ## 0.6.12
 - Fixed: an error in the log at startup on Valheim 1.0.31. The build menu's favourite category buttons are now picked up where the game sets them up.
 ## 0.6.11

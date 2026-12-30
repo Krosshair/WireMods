@@ -39,6 +39,7 @@ namespace WiresSmoothUI
             internal float Scale = 1f;
             internal Vector2 Sway;
             internal float Rotation;
+            internal float Tap; // time left of a press with no click behind it
             internal int ActiveIndex = -1;
         }
 
@@ -151,6 +152,17 @@ namespace WiresSmoothUI
             return state.Element != null && state.Element.m_used;
         }
 
+        // The press a click gives, for a slot something happened to (a repair). About as long as a click.
+        private const float TapTime = 0.1f;
+
+        internal static void Tap(InventoryElement element)
+        {
+            if (element == null || !WiresSmoothUIPlugin.SlotAnimations.Value || !States.TryGetValue(element, out State state))
+                return;
+            state.Tap = TapTime;
+            ActivateWithFreshBase(state);
+        }
+
         private static void ActivateWithFreshBase(State state)
         {
             if (state.ActiveIndex < 0)
@@ -238,7 +250,7 @@ namespace WiresSmoothUI
                 bool validDrop = dragging && mouse && (!element.m_used || element.m_canBeDroppedOn);
 
                 float targetScale = 1f;
-                if (state.Pressed)
+                if (state.Pressed || state.Tap > 0f)
                     targetScale = 0.965f;
                 else if (validDrop)
                     targetScale = Mathf.Max(
@@ -253,6 +265,7 @@ namespace WiresSmoothUI
                         1.2f);
 
                 state.Scale = WiresSmoothUIPlugin.Damp(state.Scale, targetScale, response);
+                state.Tap = Mathf.Max(0f, state.Tap - WiresSmoothUIPlugin.Dt);
 
                 Vector2 swayTarget = Vector2.zero;
                 float rotationTarget = 0f;
@@ -276,7 +289,7 @@ namespace WiresSmoothUI
 
                 ApplyState(state);
 
-                bool engaged = mouse || (state.Pressed && mouse) || gamepad;
+                bool engaged = mouse || (state.Pressed && mouse) || gamepad || state.Tap > 0f;
                 bool settled = Mathf.Abs(state.Scale - 1f) < 0.001f
                     && state.Sway.sqrMagnitude < 0.0005f
                     && Mathf.Abs(state.Rotation) < 0.01f;
@@ -415,6 +428,7 @@ namespace WiresSmoothUI
                 state.Hovered = false;
                 state.Pressed = false;
                 state.GamepadSelected = false;
+                state.Tap = 0f;
                 state.Scale = 1f;
                 state.Sway = Vector2.zero;
                 state.Rotation = 0f;

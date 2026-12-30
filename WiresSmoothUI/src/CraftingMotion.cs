@@ -71,8 +71,14 @@ namespace WiresSmoothUI
                     rows.Add(row.transform);
             }
 
+            SlideRows(rows, gui.m_recipeListRoot);
+        }
+
+        // A list's rows slide in from the left, one after another (the trader's list too).
+        internal static void SlideRows(List<Component> rows, Transform listRoot)
+        {
             // Only the rows you can see; the rest are scrolled away anyway.
-            ScrollRect scroll = gui.m_recipeListRoot.GetComponentInParent<ScrollRect>();
+            ScrollRect scroll = listRoot.GetComponentInParent<ScrollRect>();
             RectTransform viewport = scroll == null ? null
                 : scroll.viewport != null ? scroll.viewport : scroll.transform as RectTransform;
 

@@ -149,6 +149,18 @@ namespace WiresSmoothUI
             return maxY > Corners[0].y && minY < Corners[1].y;
         }
 
+        // Eases out too when it is switched off (CloseMotion.cs). Not for the long lists: leaving
+        // copies the panel once.
+        internal static void WatchClose(Object target)
+        {
+            Transform t = target as Transform
+                ?? (target as GameObject)?.transform
+                ?? (target as Component)?.transform;
+            PanelOpenWatcher watcher = t != null ? t.GetComponent<PanelOpenWatcher>() : null;
+            if (watcher != null)
+                watcher.Closes = true;
+        }
+
         // ownCanvas: the panel gets a canvas of its own the first time it
         // animates (only with Panels on), so its animation redraws only it.
         internal static void Watch(Object target, float startScale = 0.95f, bool scaleOnly = false,
@@ -177,11 +189,14 @@ namespace WiresSmoothUI
         internal bool ScaleOnly;
         internal bool OwnCanvas;
         internal bool Rows;
+        internal bool Closes;
         internal bool Ready;
         private int _canvas; // 0 not tried, 1 has one, -1 couldn't: don't animate
 
         private void OnEnable()
         {
+            if (Closes)
+                CloseMotion.Back(transform);
             if (!Ready || !PanelMotionSystem.On)
                 return;
             if (OwnCanvas)
@@ -201,7 +216,13 @@ namespace WiresSmoothUI
             }
         }
 
-        private void OnDisable() => UiMotion.Cancel(transform);
+        private void OnDisable()
+        {
+            UiMotion.Cancel(transform);
+            // switched off itself, not hidden along with something above it
+            if (Closes && PanelMotionSystem.On && !gameObject.activeSelf)
+                CloseMotion.Leave(transform);
+        }
     }
 
     [HarmonyPatch(typeof(InventoryGui), "Awake")]
@@ -221,6 +242,10 @@ namespace WiresSmoothUI
             PanelMotionSystem.Watch(__instance.m_variantDialog);
             PanelMotionSystem.Watch(__instance.m_splitDialog);
             PanelMotionSystem.Watch(__instance.m_craftProgressPanel);
+            PanelMotionSystem.WatchClose(__instance.m_textsDialog);
+            PanelMotionSystem.WatchClose(__instance.m_variantDialog);
+            PanelMotionSystem.WatchClose(__instance.m_splitDialog);
+            PanelMotionSystem.WatchClose(__instance.m_craftProgressPanel);
         }
     }
 
@@ -258,7 +283,11 @@ namespace WiresSmoothUI
     internal static class SmoothUIPanelTextInputPatch
     {
         [HarmonyPostfix]
-        private static void Postfix(TextInput __instance) => PanelMotionSystem.Watch(__instance.m_panel);
+        private static void Postfix(TextInput __instance)
+        {
+            PanelMotionSystem.Watch(__instance.m_panel);
+            PanelMotionSystem.WatchClose(__instance.m_panel);
+        }
     }
 
     [HarmonyPatch(typeof(Minimap), "Start")]
@@ -269,6 +298,8 @@ namespace WiresSmoothUI
         {
             PanelMotionSystem.Watch(__instance.m_largeRoot);
             PanelMotionSystem.Watch(__instance.m_nameInput);
+            // the big map itself holds every pin: too much to copy, so only the name box leaves
+            PanelMotionSystem.WatchClose(__instance.m_nameInput);
         }
     }
 
@@ -281,6 +312,11 @@ namespace WiresSmoothUI
             PanelMotionSystem.Watch(__instance.m_menuDialog);
             PanelMotionSystem.Watch(__instance.m_quitDialog);
             PanelMotionSystem.Watch(__instance.m_logoutDialog);
+            PanelMotionSystem.WatchClose(__instance.m_quitDialog);
+            PanelMotionSystem.WatchClose(__instance.m_logoutDialog);
+            // closing the pause menu switches off what holds it (opening is the dialog's own)
+            PanelMotionSystem.Watch(__instance.m_root, 1f, true);
+            PanelMotionSystem.WatchClose(__instance.m_root);
         }
     }
 
@@ -309,6 +345,9 @@ namespace WiresSmoothUI
         {
             if (index == __state || index < 0 || index >= __instance.m_tabs.Count)
                 return;
+
+            if (__state >= 0 && __state < __instance.m_tabs.Count)
+                TabGlide.From(__instance.m_tabs[__state].m_button, __instance.m_tabs[index].m_button);
 
             RectTransform page = __instance.m_tabs[index].m_page;
             // Only real pages, not a button (a tab bar can point its page at one), and not the build

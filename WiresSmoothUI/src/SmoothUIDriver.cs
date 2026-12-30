@@ -53,6 +53,8 @@ namespace WiresSmoothUI
             SmoothScrollSystem.Tick();
             EquipFillSystem.Tick();
             UiMotion.Tick();
+            InventoryMotion.Tick();
+            CloseMotion.Tick();
 
             bool busy = DragAnimationSystem.IsDragging
                 || SlotAnimationSystem.Busy
@@ -62,7 +64,9 @@ namespace WiresSmoothUI
                 || TooltipAnimationSystem.Busy
                 || SmoothScrollSystem.Busy
                 || EquipFillSystem.Busy
-                || UiMotion.Busy;
+                || UiMotion.Busy
+                || InventoryMotion.Busy
+                || CloseMotion.Busy;
 
             if (!busy)
                 enabled = false;
@@ -123,6 +127,8 @@ namespace WiresSmoothUI
             TooltipAnimationSystem.Restore();
             EquipFillSystem.RestoreAll();
             UiMotion.RestoreAll();
+            InventoryMotion.RestoreAll();
+            CloseMotion.RestoreAll();
         }
     }
 }
