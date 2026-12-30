@@ -1,3 +1,8 @@
+## 0.12.5
+
+* Fixed: Valheim's mix put a wobbling rumble on deep, long sounds (caves, portals, thunder) that isn't in the recordings. With Full detail on (Windows), it's gone.
+* Improved: when you portal or load, sound fades out and back in with the loading screen, and you arrive with the new place's acoustics. A portal's hum still carries through.
+
 ## 0.12.4
 
 * Improved: jump and fall landings are as loud as you come down: a short drop is quieter than a jump and a long fall louder, and on a ship it goes by how fast you meet the deck. Valheim's own sounds and effects, starting at the thud.

@@ -16,7 +16,7 @@ namespace WiresAcoustics
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "wire.valheim.acoustics";
-        public const string Version = "0.12.4";
+        public const string Version = "0.12.5";
         internal static ManualLogSource Log;
         internal static ConfigEntry<bool> Enabled, RoomReverb, Occlusion, Hrtf, RealDistance, FullDetail, MasterPeak;
         internal static ConfigEntry<bool> TravelTime, DopplerOn, Air, Wind, Placement, VoiceChatOn, RandomLoopPhase;
@@ -68,7 +68,7 @@ namespace WiresAcoustics
             SourceSphereRadius = Setting("Tuning", "Unshaped source sphere radius", 0f,
                 "Optional area radius in metres for otherwise unshaped world sounds. 0 (default) means an exact event point with no fabricated volume rays. One-shot/loop status is irrelevant; explicit localized events always stay points, and known emitting areas use their true cached collider bounds.",
                 new AcceptableValueRange<float>(0f, 3f), true);
-            FullDetail = Setting("Tuning", "Full detail", true, "Loud sounds don't turn the others down: the game's compressor on sound effects is off and only the final output is kept from clipping. Off: the game's own mix.", null, true);
+            FullDetail = Setting("Tuning", "Full detail", true, "Loud sounds don't turn the others down: the game's compressor on sound effects is off and only the final output is kept from clipping. Valheim's high-pass on the whole mix, which puts a rumble on deep sounds, is off too. Off: the game's own mix.", null, true);
             FullDetail.SettingChanged += (_, __) => NativeAudio.SetMixEnabled(FullDetail.Value);
             MasterPeak = Setting("Tuning", "Master peak protection", true, "Linked peak protection on the master mix: preserves ordinary levels and stereo image, limits extreme sample peaks at the master compressor output without long recovery. No extra playback latency.", null, true);
             MasterPeak.SettingChanged += (_, __) => NativeAudio.SetMasterPeak(MasterPeak.Value);

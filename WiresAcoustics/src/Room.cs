@@ -59,6 +59,11 @@ namespace WiresAcoustics
         // Known construction, terrain and door events call Invalidate().
         internal static void Invalidate() { s_roomDirty = true; }
 
+        // Somewhere new (Arrival): cast at once, and take that cast as it is, nothing carried over from
+        // where you were.
+        private static int s_casts, s_arrivalCast;
+        internal static void Arrived() { s_arrivalCast = s_casts + 1; s_roomDirty = true; s_next = 0f; }
+
         // Measured, smoothed (read by Occlusion for the per-sound reverb send).
         internal static float Enclosure;
         internal static float Closed; // how closed in from the outside's own sound (Measure)
@@ -246,6 +251,7 @@ namespace WiresAcoustics
                             Room.Invalidate();
                     }
                 }
+                Arrival.Step();
                 Run(__instance);
                 // last: the wall checks' results take what's left of the frame's budget (Frame)
                 if (Plugin.Enabled.Value && s_listener != null)
@@ -321,6 +327,7 @@ namespace WiresAcoustics
                 }
                 RayJobs.Submit(s_cmds, s_hits, 16, 1);
                 s_pending = true;
+                s_casts++;
             }
         }
 
@@ -729,13 +736,14 @@ namespace WiresAcoustics
             // A fractional change always gives a fractional response;
             // no 12% switch between two smoothing rates.
             float urgency = 1f - Mathf.Exp(-Mathf.Abs(change) / .16f);
-            float response = Mathf.Lerp(Smooth, change < 0f ? .88f : .70f, urgency);
+            bool arrival = s_casts == s_arrivalCast; // nothing to glide from
+            float response = arrival ? 1f : Mathf.Lerp(Smooth, change < 0f ? .88f : .70f, urgency);
             // The reverb through a doorway: a real tail doesn't stop when you step out, it dies away
             // over its own length (RT60). So stepping out of a space glides over that space's reverb
             // time (a small room's in a tick, a cave's over seconds). Stepping in stays quick: what
             // you hear in there from then on is that space's.
             float exitTail = 1f - Mathf.Exp(-3f * Interval / Mathf.Max(.1f, s_current.Decay));
-            float tail = change >= 0f ? response : Mathf.Lerp(Smooth, exitTail, urgency);
+            float tail = arrival || change >= 0f ? response : Mathf.Lerp(Smooth, exitTail, urgency);
             s_current = s_haveCurrent ? Params.Lerp(s_current, target, tail) : target;
             s_haveCurrent = true;
             // Room rays are event-driven and can remain unchanged for a long

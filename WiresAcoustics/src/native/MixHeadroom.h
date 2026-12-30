@@ -1,3 +1,5 @@
+// Also the Master group's 25 Hz high-pass, set to the lowest it goes (10 Hz): it turns the deep end of
+// long sounds (caves, portals, thunder) into a rumble that isn't in the recordings.
 // MasterMixer fingerprint from the shipped 8d5dbad8 bundle. No graph changes:
 // adjust the existing SFX compressor and group attenuation at the engine's
 // snapshot-application boundary, before Unity publishes DSP parameters.
@@ -9,6 +11,8 @@ static std::atomic<unsigned> mixSeen{0};
 
 EXPORT void WireSetMixEnabled(int value){mixEnabled.store(value!=0,std::memory_order_release);}
 static const void* matchedMix=nullptr;
+static int highpassCut=-1,highpassQ=-1; // where the high-pass keeps its values, read from the mixer
+static constexpr float mixHighpassOff=10.f;
 static constexpr unsigned char mixOriginal[5]={0xE8,0xCA,0xF4,0xFF,0xFF};
 static constexpr unsigned char sfxGuid[16]={0xD6,0x90,0xBE,0x70,0xA8,0x0D,0x4D,0x6C,0x91,0x12,0xAD,0xDD,0x83,0x32,0x68,0x79};
 static constexpr unsigned char masterGuid[16]={0x3D,0x9E,0xCB,0xC2,0x38,0x8D,0x43,0x4A,0x8C,0xB4,0x20,0x1C,0x1E,0x21,0x51,0x46};
@@ -41,13 +45,19 @@ static bool mixFingerprint(const void* c){
  if(at<int>(master,0)!=16||at<int>(master,4)!=0||at<int>(fx,0)!=16||at<int>(fx,4)!=6||at<int>(fx,0x18)!=4)return false;
  auto params=mixRelative(fx,0x20,16);
  const int expected[4]={42,43,44,45};
- return params&&memcmp(params,expected,16)==0;
+ if(!params||memcmp(params,expected,16))return false;
+ // the Master group's first effect: the high-pass (cutoff, resonance)
+ highpassCut=highpassQ=-1;
+ auto pass=at<int>(effects,0x18)==2?mixRelative(effects,0x20,8):nullptr;
+ if(pass){int cut=at<int>(pass,0),q=at<int>(pass,4);if(cut>=0&&cut<mixValueCount&&q>=0&&q<mixValueCount){highpassCut=cut;highpassQ=q;}}
+ return true;
 }
 struct MixOverride {
  float* current=nullptr;
  unsigned char* changed=nullptr;
- float saved[3]{};
- unsigned char flags[3]{};
+ float saved[4]{};
+ unsigned char flags[4]{};
+ int index[4]{},count=0;
  bool prepare(const void* c,void* m){
   if(!c||!m||at<int>(c,0)!=9||at<int>(c,0x18)!=20||at<uint64_t>(m,0x20)!=mixValueCount)return false;
   // Validate once per mixer lifetime; the GUID is also checked after
@@ -60,8 +70,10 @@ struct MixOverride {
      !std::isfinite(v[42])||!std::isfinite(v[43])||!std::isfinite(v[44])||!std::isfinite(v[45])||std::abs(v[42]+9.8f)>0.001f||std::abs(v[43]-10.f)>0.001f||
      std::abs(v[44]-154.f)>0.001f||std::abs(v[45]-1.6f)>0.001f)return false;
   current=v;changed=dirty;
-  const float tuned[3]={std::max(-80.f,v[12]-mixHeadroomDb),mixThreshold,mixRelease};
-  for(int j=0;j<3;j++){int i=mixIndices[j];saved[j]=v[i];flags[j]=dirty[i];v[i]=tuned[j];dirty[i]=(v[i]!=prev[i]);}
+  float tuned[4]={std::max(-80.f,v[12]-mixHeadroomDb),mixThreshold,mixRelease,mixHighpassOff};
+  for(count=0;count<3;count++)index[count]=mixIndices[count];
+  if(highpassCut>=0&&std::abs(v[highpassCut]-25.f)<0.001f&&std::abs(v[highpassQ]-1.f)<0.001f)index[count++]=highpassCut;
+  for(int j=0;j<count;j++){int i=index[j];saved[j]=v[i];flags[j]=dirty[i];v[i]=tuned[j];dirty[i]=(v[i]!=prev[i]);}
   return true;
  }
  void restore(){
@@ -69,7 +81,7 @@ struct MixOverride {
   // ApplyBlendedSnapshots has copied the actual applied values to
   // its previous-values buffer. Do not contaminate the next snapshot
   // transition with our offset, or accumulate it on every update.
-  for(int j=0;j<3;j++){int i=mixIndices[j];current[i]=saved[j];changed[i]=flags[j];}
+  for(int j=0;j<count;j++){int i=index[j];current[i]=saved[j];changed[i]=flags[j];}
  }
 };
 static void ApplyHeadroom(void* system,const void* constant,void* memory,float delta){
