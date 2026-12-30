@@ -314,6 +314,7 @@ namespace WiresShadows
             // Share their root geometry; retain the per-light batch ownership and proxy tests.
             bool outer = s_sharedGeometry;
             s_sharedGeometry = true;
+            Areas.Clear(); // what has arrived, as of this frame
             try
             {
                 foreach (Tracked t in _slots)

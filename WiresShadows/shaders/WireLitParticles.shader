@@ -80,7 +80,7 @@ Shader "Wire/LitParticles"
             float4 tSpace0 : TEXCOORD1; // tangent to world rows, world position in w
             float4 tSpace1 : TEXCOORD2;
             float4 tSpace2 : TEXCOORD3;
-            float fogDepth : TEXCOORD4;
+            float fog : TEXCOORD4;       // depth
             fixed4 color : COLOR;
             float4 screen : TEXCOORD5;  // for the scene depth; w: the particle's eye depth
             float3 sh : TEXCOORD6;      // ambient and Unity's vertex lights (main pass)
@@ -152,13 +152,14 @@ Shader "Wire/LitParticles"
             o.tSpace0 = float4(wt.x, wb.x, wn.x, wpos.x);
             o.tSpace1 = float4(wt.y, wb.y, wn.y, wpos.y);
             o.tSpace2 = float4(wt.z, wb.z, wn.z, wpos.z);
-            o.fogDepth = o.pos.w;
+            o.fog = o.pos.w;
             o.color = v.color;
             o.screen = ComputeScreenPos(o.pos);
             o.sh = 0;
             #if defined(UNITY_PASS_FORWARDBASE)
                 #ifdef LIGHTPROBE_SH
-                    if (_WireSmoke < 0.5) o.sh = WireGiSwap(wpos, ShadeSH9(float4(wn, 1)), UNITY_LIGHTMODEL_AMBIENT.rgb);
+                    // (with GI on the ambient light is read per pixel: frag)
+                    if (_WireSmoke < 0.5 && _WireGiCentre.w <= 0) o.sh = ShadeSH9(float4(wn, 1));
                 #endif
                 #ifdef VERTEXLIGHT_ON
                     // Unity's vertex lights (Shade4PointLights), less the ones the main pass lights
@@ -309,17 +310,22 @@ Shader "Wire/LitParticles"
                 c += albedo * i.sh + _EmissionColor.rgb;
                 // the mod's point lights, lit at the corners (vertBase)
                 c += albedo * i.points;
-                if (puff)
+                // GI per pixel: a card metres across crosses light and shade, and so does the fog on it
+                float fogAmount = FogAmount(i.fog), fogLit = 1;
+                if (puff || _WireGiCentre.w > 0)
                 {
+                    float3 valheims = UNITY_LIGHTMODEL_AMBIENT.rgb;
+                    float3 around = WireGiAround(wpos, valheims);
                     #ifdef LIGHTPROBE_SH
-                        c += albedo * WireGiSwap(wpos, ShadeSH9(float4(normal, 1)), UNITY_LIGHTMODEL_AMBIENT.rgb);
+                        c += albedo * max(0, ShadeSH9(float4(normal, 1)) + around - valheims);
                     #endif
-                    c += albedo * SmokeLamps(wpos, normal, i.screen);
+                    fogLit = WireGiFogFrom(around, valheims);
                 }
+                if (puff) c += albedo * SmokeLamps(wpos, normal, i.screen);
 
                 float3 dir = normalize(wpos - _WorldSpaceCameraPos);
                 float3 fogColor = lerp(unity_FogColor.rgb, pow(_SunFogColor.rgb, 2.2), saturate(dot(dir, _SunDir)));
-                return float4(lerp(c, fogColor, FogAmount(i.fogDepth)), alpha);
+                return float4(lerp(c, fogColor * fogLit, fogAmount), alpha);
             }
             ENDCG
         }

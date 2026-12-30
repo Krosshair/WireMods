@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using HarmonyLib;
 using UnityEngine;
 
@@ -119,6 +120,23 @@ namespace WiresShadows
         private static void Postfix(GameObject __result) => ShadowCache.ItemAttached(__result);
     }
 
+    // Valheim fades a lamp in and out over a second; here its steps are taken FadeSeconds long.
+    [HarmonyPatch(typeof(LightLod), "UpdateLoop", MethodType.Enumerator)]
+    internal static class LampFade
+    {
+        private static float Step() => Time.deltaTime / (Plugin.UseShader.Value ? Plugin.FadeSeconds : 1f);
+
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> code)
+        {
+            var real = AccessTools.PropertyGetter(typeof(Time), nameof(Time.deltaTime));
+            foreach (CodeInstruction i in code)
+            {
+                if (i.Calls(real)) i.operand = AccessTools.Method(typeof(LampFade), nameof(Step));
+                yield return i;
+            }
+        }
+    }
+
     [HarmonyPatch(typeof(LightLod), "Awake")]
     internal static class LightLodAwake
     {
@@ -147,6 +165,12 @@ namespace WiresShadows
         }
 
         private static void Postfix() => Sky.LightsChanged();
+    }
+
+    [HarmonyPatch(typeof(LightFlicker), "OnEnable")]
+    internal static class LightningStrikes
+    {
+        private static void Postfix(LightFlicker __instance) => Sky.Flickering(__instance);
     }
 
     [HarmonyPatch(typeof(LightLod), "OnDestroy")]

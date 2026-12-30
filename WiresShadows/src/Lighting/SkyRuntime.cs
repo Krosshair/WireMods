@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using UnityEngine;
@@ -9,7 +10,7 @@ namespace WiresShadows
     // The light grid as it runs: what stands round the player, the probes, the textures they are
     // baked into, and the pass that puts their light into the picture in place of the flat ambient.
     // Nothing here knows about Valheim, so the offline project runs this same file.
-    internal sealed class SkyRuntime : IDisposable
+    internal sealed partial class SkyRuntime : IDisposable
     {
         public const int Budget = 16;  // chunks of 512 probes a frame while something changed
         const int Chunk = 8, Slices = 4, Sweeps = 8;
@@ -36,6 +37,7 @@ namespace WiresShadows
         };
 
         readonly RenderTexture open; // which probes each cell sees (WireSkyGrid, Open)
+        readonly RenderTexture bare; // the first ring's, past the pieces that have boxes
         readonly RenderTexture[,] volumes = new RenderTexture[2, 3]; // the baked probes per colour, and room to spread them
         Vector4 size;                                           // the picture, in pixels
 
@@ -48,9 +50,9 @@ namespace WiresShadows
             public int age;                     // which model came first
             public int waiting = 2;
             public byte[] vb, ib;
-            public readonly Dictionary<(int sub, bool cut, Material material), Batch> batches = new Dictionary<(int, bool, Material), Batch>();
+            public readonly Dictionary<(int sub, bool cut, Material material, bool boxed), Batch> batches = new Dictionary<(int, bool, Material, bool), Batch>();
         }
-        sealed class Batch { public MeshData mesh; public int sub, age; public float cover; public Material material; public readonly List<Instance> instances = new List<Instance>(); public readonly List<Matrix4x4> inside = new List<Matrix4x4>(); }
+        sealed class Batch { public MeshData mesh; public int sub, age; public float cover; public bool rock, boxed; public Material material; public readonly List<Instance> instances = new List<Instance>(); public readonly List<Matrix4x4> inside = new List<Matrix4x4>(); }
         sealed class Instance { public Matrix4x4 matrix; public Bounds bounds; public Batch batch; public int at; public Patch patch; public int spot; }
         // What stands in the world by where it stands, so filling a box only looks at what is near it.
         // The bounds hold everything in the patch, however far it reaches out of it.
@@ -81,7 +83,7 @@ namespace WiresShadows
             i.patch = null;
         }
 
-        internal sealed class Thing { internal readonly List<object> instances = new List<object>(); internal int Signature; }
+        internal sealed class Thing { internal readonly List<object> instances = new List<object>(); internal int Signature; internal BoxShape[] boxes; }
 
         readonly Dictionary<Mesh, MeshData> meshes = new Dictionary<Mesh, MeshData>();
         readonly Dictionary<Material, float> covers = new Dictionary<Material, float>();
@@ -95,10 +97,12 @@ namespace WiresShadows
         // the four sizes of cached shadow cubes, asked at each use as they are swapped for bigger ones
         public Func<int, Texture> MapPool;
         readonly ComputeBuffer hits;          // what each probe's rays hit
+        // the colour of the leaves or panes round each probe, and what each kept ray's way was left with
+        readonly ComputeBuffer passColour, hitTint;
 
         // the lights that move: their own light at the probes, what that bounces, and the boxes
         // (first probe, size) it was last worked out in
-        readonly ComputeBuffer movedLight, movedBounce;
+        readonly ComputeBuffer movedLight, movedBounce, flashLight, flashBounce;
         ComputeBuffer movedLights, movedJobs;
         List<Vector3Int>[] movedBoxes = { new List<Vector3Int>(), new List<Vector3Int>() }, movedWas = { new List<Vector3Int>(), new List<Vector3Int>() };
         readonly List<Vector4> movers = new List<Vector4>(), unshadowed = new List<Vector4>();
@@ -106,6 +110,8 @@ namespace WiresShadows
         bool shifted;
         // chunk passes still to be traced since a change in the world
         int tracing;
+        bool strayed;      // the windows have moved since everything was last traced where they are
+        float movedAt;
         // Filling cells is work for both processors, so it is shared out over frames by columns of
         // probes. A column asked for again before its turn is only widened, never queued twice.
         const int Tile = 16;
@@ -114,6 +120,7 @@ namespace WiresShadows
         readonly Queue<(int level, int x, int z)> fillOrder = new Queue<(int, int, int)>();
         bool jumped;                    // the window holds nothing yet: no probe is solved until it's filled
         int[] retrace;                  // passes left that must cast a chunk's rays anew
+        int[] turns;                    // a far ring's chunk: turns that have come round to it
         bool show;
         // What the sun and sky are now, and as they were when the texture was last made. The probes hold
         // what comes of a sun and a sky of one, so a new colour, a cloud or the evening only makes the
@@ -172,13 +179,13 @@ namespace WiresShadows
             static int Of(string name) => Shader.PropertyToID(name);
             static int[] Of(params string[] names) => Array.ConvertAll(names, Shader.PropertyToID);
             public static readonly int Lo = Of("_Lo"), Span = Of("_Span"), Size = Of("_Size"), First = Of("_First"), Cell = Of("_Cell"), Total = Of("_Total"), Base = Of("_Base"),
-                Cells = Of("_Cells"), Density = Of("_Density"), Paint = Of("_Paint"), Per = Of("_Per"), PaintFirst = Of("_PaintFirst"), PaintSize = Of("_PaintSize"), Tints = Of("_Tints"), Heights = Of("_Heights"),
-                Verts = Of("_Verts"), Tris = Of("_Tris"), Matrices = Of("_Matrices"), List = Of("_List"), TriFirst = Of("_TriFirst"), TriCount = Of("_TriCount"), VertFirst = Of("_VertFirst"), Cover = Of("_Cover"), Colour = Of("_Colour"),
+                Cells = Of("_Cells"), Density = Of("_Density"), Tint = Of("_Tint"), Paint = Of("_Paint"), Per = Of("_Per"), PaintFirst = Of("_PaintFirst"), PaintSize = Of("_PaintSize"), Tints = Of("_Tints"), Heights = Of("_Heights"),
+                Verts = Of("_Verts"), Tris = Of("_Tris"), Matrices = Of("_Matrices"), List = Of("_List"), TriFirst = Of("_TriFirst"), TriCount = Of("_TriCount"), VertFirst = Of("_VertFirst"), Cover = Of("_Cover"), Colour = Of("_Colour"), Kind = Of("_Kind"),
                 CellLo = Of("_CellLo"), CellSize = Of("_CellSize"), ProbeLo = Of("_ProbeLo"), ProbeCount = Of("_ProbeCount"), Voxels = Of("_Voxels"), Leaves = Of("_Leaves"), Spot = Of("_Spot"), SpotOut = Of("_SpotOut"),
                 Lights = Of("_Lights"), LightCount = Of("_LightCount"), Maps = Of("_Maps"), Mapped = Of("_Mapped"), InverseSquare = Of("_WireInverseSquare"), Ambient = Of("_Ambient"), Sun = Of("_Sun"), SunUp = Of("_SunUp"), SunOnly = Of("_SunOnly"), ToSun = Of("_ToSun"), Water = Of("_Water"),
-                Level = Of("_Level"), Jobs = Of("_Jobs"), JobList = Of("_JobList"), Slice = Of("_Slice"), Fresh = Of("_Fresh"), Cached = Of("_Cached"), In = Of("_In"), Out = Of("_Out"), Hits = Of("_Hits"), Parts = Of("_Parts"), Direct = Of("_Direct"), DirectOut = Of("_DirectOut"),
-                Moved = Of("_Moved"), Moving = Of("_Moving"), MovedLight = Of("_MovedLight"), MovedOut = Of("_MovedOut"), BakeSize = Of("_BakeSize"), BakeLo = Of("_BakeLo"), BakeSpan = Of("_BakeSpan"),
-                Open = Of("_Open"), Sees = Of("_Sees"), Part = Of("_Part"), PartLo = Of("_PartLo"), PartHi = Of("_PartHi"), BoxLo = Of("_BoxLo"), Reach = Of("_Reach"), ReachOut = Of("_ReachOut"), Near = Of("_Near"), Live = Of("_Live"), CloudCentre = Of("_WireCloudCentre"), CloudOffset = Of("_CloudOffset"), CloudAt = Of("_CloudAt"), CloudSeen = Of("_CloudSeen");
+                Level = Of("_Level"), Jobs = Of("_Jobs"), JobList = Of("_JobList"), Slice = Of("_Slice"), Fresh = Of("_Fresh"), Cached = Of("_Cached"), In = Of("_In"), Out = Of("_Out"), Hits = Of("_Hits"), HitTint = Of("_HitTint"), Parts = Of("_Parts"), Direct = Of("_Direct"), DirectOut = Of("_DirectOut"),
+                Moved = Of("_Moved"), Moving = Of("_Moving"), MovedLight = Of("_MovedLight"), MovedOut = Of("_MovedOut"), Struck = Of("_Struck"), FlashBounce = Of("_FlashBounce"), FlashNow = Of("_FlashNow"), BakeSize = Of("_BakeSize"), BakeLo = Of("_BakeLo"), BakeSpan = Of("_BakeSpan"),
+                Open = Of("_Open"), OpenBare = Of("_OpenBare"), Sees = Of("_Sees"), Part = Of("_Part"), PartLo = Of("_PartLo"), PartHi = Of("_PartHi"), BoxLo = Of("_BoxLo"), Reach = Of("_Reach"), ReachOut = Of("_ReachOut"), Near = Of("_Near"), Live = Of("_Live"), CloudCentre = Of("_WireCloudCentre"), CloudOffset = Of("_CloudOffset"), CloudAt = Of("_CloudAt"), CloudSeen = Of("_CloudSeen");
             public static readonly int[] Pool = Of("_Pool0", "_Pool1", "_Pool2", "_Pool3"), Pools = Of("_WireGiPool0", "_WireGiPool1", "_WireGiPool2", "_WireGiPool3"), BakeTo = Of("_BakeR", "_BakeG", "_BakeB"), Baked = Of("_BakedR", "_BakedG", "_BakedB"),
                 CloudTextures = Of("_WireCloudTex", "_WireCloudRainTex", "_WireCloudRefractTex"),
                 CloudVectors = Of("_WireCloudCentre", "_WireCloudRadii", "_WireCloudClear", "_WireCloudRain", "_WireCloudRefract", "_CloudOffset", "_Time");
@@ -187,6 +194,10 @@ namespace WiresShadows
         readonly int[] three = new int[3];
         void Set(ComputeShader to, int id, Vector3Int v) { three[0] = v.x; three[1] = v.y; three[2] = v.z; to.SetInts(id, three); }
         readonly Material apply;
+        // Valheim's fog, taken down where its air gets no light (WireFog.shader)
+        public Shader FogShader;
+        public bool Fogged; // Valheim's fog pass draws
+        Material fogging;
         public delegate void GroundRow(float[] heights, uint[] tints, int at, int count, int first, float cell, float z);
         readonly GroundRow ground;
         // A column's ground is the same for every box of probes stacked over it, so it's kept per tile of
@@ -230,7 +241,7 @@ namespace WiresShadows
         readonly HashSet<(Vector3Int, int, bool)> waiting = new HashSet<(Vector3Int, int, bool)>();
         Dictionary<int, Vector4> shining = new Dictionary<int, Vector4>(), shone = new Dictionary<int, Vector4>();
 
-        public bool Idle => later.Count == 0 && fillOrder.Count == 0 && entered.Count == 0 && soon.Count == 0 && owing == 0 && dirty.Count == 0;
+        public bool Idle => WallsIdle && !strayed && later.Count == 0 && fillOrder.Count == 0 && entered.Count == 0 && soon.Count == 0 && owing == 0 && dirty.Count == 0;
 
         public SkyRuntime(ComputeShader grid, ComputeShader filler, Shader apply, GroundRow ground)
         {
@@ -258,6 +269,9 @@ namespace WiresShadows
             spare = new ComputeBuffer(total * 3, HeldSize);
             direct = new ComputeBuffer(total * 3, 16);
             seen = new ComputeBuffer(total * 3 * (Slices + 1), HeldSize);
+            // cleared: probes read their neighbours' here, and new buffers hold whatever the memory last did
+            var none = new Stored[total];
+            for (int i = 0; i < 3 * (Slices + 1); i++) seen.SetData(none, 0, i * total, total);
             paint = new ComputeBuffer(total, 4);
             paint.SetData(new uint[total]);
             lights = new ComputeBuffer(2, 16);
@@ -274,7 +288,16 @@ namespace WiresShadows
             movedBounce = new ComputeBuffer(total * 3, 16);
             movedLight.SetData(new Vector4[total * 3]);
             movedBounce.SetData(new Vector4[total * 3]);
+            flashLight = new ComputeBuffer(total * 3, 16);
+            flashBounce = new ComputeBuffer(total * 3, 16);
+            flashBounce.SetData(new Vector4[total * 3]);
             hits = new ComputeBuffer(total * 128, 4);
+            passColour = new ComputeBuffer(total, 4);
+            passColour.SetData(new uint[total]);
+            hitTint = new ComputeBuffer(total * 32, 4); // a byte a ray
+            var white = new uint[total];
+            for (int i = 0; i < white.Length; i++) white[i] = uint.MaxValue;
+            for (int i = 0; i < 32; i++) hitTint.SetData(white, 0, i * total, total);
             spots = new ComputeBuffer(total, 4);
             spots.SetData(new uint[total]);
             voxels.SetData(new uint[words]);
@@ -286,7 +309,9 @@ namespace WiresShadows
                         for (int x = 0; x < levels[i].count.x; x += Chunk)
                             chunks.Add((i, new Vector3Int(x, y, z)));
             owe = new int[chunks.Count];
+            rushed = new int[chunks.Count];
             retrace = new int[chunks.Count];
+            turns = new int[chunks.Count];
             turn = new int[chunks.Count];
             relit = new byte[chunks.Count];
             jobs = new ComputeBuffer(chunks.Count * 4, 12);
@@ -303,6 +328,10 @@ namespace WiresShadows
                 { dimension = TextureDimension.Tex3D, volumeDepth = cube.z * levels.Length, enableRandomWrite = true })
             { filterMode = FilterMode.Point };
             open.Create();
+            bare = new RenderTexture(new RenderTextureDescriptor(cube.x, cube.y, UnityEngine.Experimental.Rendering.GraphicsFormat.R8_UInt, 0)
+                { dimension = TextureDimension.Tex3D, volumeDepth = cube.z, enableRandomWrite = true })
+            { filterMode = FilterMode.Point };
+            bare.Create();
         }
 
         public void Dispose()
@@ -313,23 +342,34 @@ namespace WiresShadows
             foreach (var m in meshes.Values) { m.dead = true; m.verts?.Release(); m.tris?.Release(); }
             meshes.Clear();
             patches.Clear();
-            foreach (var b in new[] { reach, near, live, voxels, leaves, probes, spare, seen, jobs, spots, matrices, order, heights, paint, direct, lights, tints, hits, movedLight, movedBounce, movedLights, movedJobs, maps }) b?.Release();
+            foreach (var b in new[] { reach, near, live, voxels, leaves, probes, spare, seen, jobs, spots, matrices, order, heights, paint, direct, lights, tints, hits, passColour, hitTint, movedLight, movedBounce, flashLight, flashBounce, movedLights, movedJobs, maps }) b?.Release();
             Destroy(noMap);
             foreach (var t in volumes) if (t) { t.Release(); Destroy(t); }
             if (open) { open.Release(); Destroy(open); }
+            if (bare) { bare.Release(); Destroy(bare); }
+            DropWalls();
             Destroy(apply);
+            DropShine();
+            if (fogging) Destroy(fogging);
         }
+
+        void DropShine() { if (shine) { shine.Release(); Destroy(shine); } }
 
         static void Destroy(UnityEngine.Object o)
         {
             if (Application.isPlaying) UnityEngine.Object.Destroy(o); else UnityEngine.Object.DestroyImmediate(o);
         }
 
+        RenderTexture shine; // what the reflections are multiplied by, written by the light pass
+
         // ---- things ----
         // natural: a tree, bush or rock rather than a building piece, so cut-out parts are leaves
-        public Thing Add(IReadOnlyList<MeshRenderer> renderers, bool natural)
+        // boxes: a building piece's colliders, if they are all boxes; surfaces test the light against them
+        public Thing Add(IReadOnlyList<MeshRenderer> renderers, bool natural, BoxShape[] boxes = null)
         {
             var thing = new Thing { Signature = Signature(renderers) };
+            bool hasBoxes = boxes != null && boxes.Length > 0;
+            if (hasBoxes) BoxesCame(thing, boxes);
             foreach (var r in renderers)
             {
                 var filter = r.GetComponent<MeshFilter>();
@@ -341,13 +381,16 @@ namespace WiresShadows
                 for (int sub = 0; sub < Mathf.Min(materials.Length, mesh.subMeshCount); sub++)
                 {
                     var m = materials[sub];
-                    // see-through materials block nothing
-                    if (!m || m.renderQueue >= 3000 || mesh.GetTopology(sub) != MeshTopology.Triangles) continue;
+                    // glass (crystal walls, a lantern's panes) blocks nothing and gives what passes its colour;
+                    // other see-through materials do nothing
+                    bool pane = m && !natural && m.renderQueue >= 3000 && m.shader.name == "Standard";
+                    if (!m || (m.renderQueue >= 3000 && !pane) || mesh.GetTopology(sub) != MeshTopology.Triangles) continue;
                     bool cut = natural && m.mainTexture && (m.shader.name == "Custom/Vegetation" || m.renderQueue >= 2450 || m.IsKeywordEnabled("_ALPHATEST_ON"));
-                    float cover = cut ? Cover(m) : 0f;
+                    float cover = pane ? 0.5f : cut ? Cover(m) : 0f; // a pane is drawn with both its faces
+                    cut |= pane;
                     ReadColour(m);
-                    if (!data.batches.TryGetValue((sub, cut, m), out var batch))
-                        data.batches[(sub, cut, m)] = batch = new Batch { mesh = data, sub = sub, cover = cover, material = m, age = data.batches.Count };
+                    if (!data.batches.TryGetValue((sub, cut, m, hasBoxes), out var batch))
+                        data.batches[(sub, cut, m, hasBoxes)] = batch = new Batch { mesh = data, sub = sub, cover = cover, material = m, boxed = hasBoxes, rock = m.shader.name == "Custom/StaticRock", age = data.batches.Count };
                     // from the transform: a renderer just created still says where it was made
                     var matrix = r.transform.localToWorldMatrix;
                     var instance = new Instance { matrix = matrix, bounds = Around(matrix, mesh.bounds), batch = batch, at = batch.instances.Count };
@@ -370,6 +413,7 @@ namespace WiresShadows
         public void Remove(Thing thing)
         {
             if (disposed || thing == null) return;
+            BoxesWent(thing);
             foreach (Instance i in thing.instances)
             {
                 var list = i.batch.instances;
@@ -464,43 +508,91 @@ namespace WiresShadows
             });
         }
 
+        // Unpacking a big model takes milliseconds, so it's done off the main thread. There its bytes are only copied
+        // (those handed over by Shared are batching's own) and, once unpacked, uploaded. A thread of its own: on the
+        // pool it would hold up the ground's Parallel.For, which the main thread waits for.
+        readonly ConcurrentQueue<Action> toUnpack = new ConcurrentQueue<Action>();
+        readonly ConcurrentQueue<(MeshData data, Vector3[] verts, Vector3Int[] tris)> unpacked =
+            new ConcurrentQueue<(MeshData, Vector3[], Vector3Int[])>();
+        Task unpacker;
+
+        void Unpacking()
+        {
+            if (unpacker != null && !unpacker.IsCompleted) return;
+            unpacker?.GetAwaiter().GetResult(); // (a fault is thrown here, not lost)
+            unpacker = Task.Factory.StartNew(() => { while (toUnpack.TryDequeue(out var one)) one(); }, TaskCreationOptions.LongRunning);
+        }
+
+
         void Build(Mesh mesh, MeshData data, Geometry shape)
         {
-            var verts = new Vector3[mesh.vertexCount];
+            int vertices = mesh.vertexCount, stride = shape.Stride, total = 0, end = 0;
             bool half = mesh.GetVertexAttributeFormat(VertexAttribute.Position) == VertexAttributeFormat.Float16;
+            bool wide = mesh.indexFormat == IndexFormat.UInt32;
+            var parts = new SubMeshDescriptor[mesh.subMeshCount];
+            data.first = new int[parts.Length];
+            data.count = new int[parts.Length];
+            for (int s = 0; s < parts.Length; s++)
+            {
+                parts[s] = mesh.GetSubMesh(s);
+                data.first[s] = total;
+                if (parts[s].topology != MeshTopology.Triangles) continue;
+                total += data.count[s] = parts[s].indexCount / 3;
+                end = Mathf.Max(end, parts[s].indexStart + parts[s].indexCount);
+            }
+            data.vb = data.ib = null;
+            if (total == 0) { data.dead = true; return; }
+            var v = new byte[(vertices - 1) * stride + (half ? 6 : 12)];
+            Buffer.BlockCopy(shape.Vertices, shape.VertexAt, v, 0, v.Length);
+            var indices = new byte[end * (wide ? 4 : 2)];
+            Buffer.BlockCopy(shape.Indices, shape.IndexAt, indices, 0, indices.Length);
+            toUnpack.Enqueue(() =>
+            {
+                var (verts, tris) = Unpack(v, stride, half, indices, wide, parts, total);
+                unpacked.Enqueue((data, verts, tris));
+            });
+            Unpacking();
+        }
+
+        static (Vector3[], Vector3Int[]) Unpack(byte[] v, int stride, bool half, byte[] indices, bool wide, SubMeshDescriptor[] parts, int total)
+        {
+            var verts = new Vector3[(v.Length - (half ? 6 : 12)) / stride + 1];
             for (int i = 0; i < verts.Length; i++)
             {
-                int at = shape.VertexAt + i * shape.Stride;
-                byte[] v = shape.Vertices;
+                int at = i * stride;
                 verts[i] = half
                     ? new Vector3(Mathf.HalfToFloat(BitConverter.ToUInt16(v, at)), Mathf.HalfToFloat(BitConverter.ToUInt16(v, at + 2)), Mathf.HalfToFloat(BitConverter.ToUInt16(v, at + 4)))
                     : new Vector3(BitConverter.ToSingle(v, at), BitConverter.ToSingle(v, at + 4), BitConverter.ToSingle(v, at + 8));
             }
-            bool wide = mesh.indexFormat == IndexFormat.UInt32;
-            var tris = new List<Vector3Int>();
-            data.first = new int[mesh.subMeshCount];
-            data.count = new int[mesh.subMeshCount];
-            for (int s = 0; s < mesh.subMeshCount; s++)
+            var tris = new Vector3Int[total];
+            int n = 0;
+            foreach (var part in parts)
             {
-                var part = mesh.GetSubMesh(s);
-                data.first[s] = tris.Count;
                 if (part.topology != MeshTopology.Triangles) continue;
                 for (int i = part.indexStart; i + 2 < part.indexStart + part.indexCount; i += 3)
                 {
-                    int Index(int k) => (wide ? (int)BitConverter.ToUInt32(shape.Indices, shape.IndexAt + k * 4) : BitConverter.ToUInt16(shape.Indices, shape.IndexAt + k * 2)) + part.baseVertex;
-                    tris.Add(new Vector3Int(Index(i), Index(i + 1), Index(i + 2)));
+                    int Index(int k) => (wide ? (int)BitConverter.ToUInt32(indices, k * 4) : BitConverter.ToUInt16(indices, k * 2)) + part.baseVertex;
+                    tris[n++] = new Vector3Int(Index(i), Index(i + 1), Index(i + 2));
                 }
-                data.count[s] = tris.Count - data.first[s];
             }
-            data.vb = data.ib = null;
-            if (tris.Count == 0) { data.dead = true; return; }
-            data.verts = new ComputeBuffer(verts.Length, 12);
-            data.verts.SetData(verts);
-            data.tris = new ComputeBuffer(tris.Count, 12);
-            data.tris.SetData(tris);
-            data.ready = true;
-            foreach (var batch in data.batches.Values)
-                foreach (var i in batch.instances) Dirty(i.bounds);
+            return (verts, tris);
+        }
+
+        void Unpacked()
+        {
+            if (!toUnpack.IsEmpty) Unpacking(); // (one queued as the thread was ending)
+            while (unpacked.TryDequeue(out var done))
+            {
+                var (data, verts, tris) = done;
+                if (data.dead) continue;
+                data.verts = new ComputeBuffer(verts.Length, 12);
+                data.verts.SetData(verts);
+                data.tris = new ComputeBuffer(tris.Length, 12);
+                data.tris.SetData(tris);
+                data.ready = true;
+                foreach (var batch in data.batches.Values)
+                    foreach (var instance in batch.instances) Dirty(instance.bounds);
+            }
         }
 
         // The share of a material's texture that isn't cut away, as the grid wants it: 0 for solid. The
@@ -723,6 +815,7 @@ namespace WiresShadows
         // the chunks of both grids this box touches, to be lit and passed round again
         void Owe(Bounds box, bool light = true)
         {
+            if (light) focus = box.center;
             for (int k = 0; k < chunks.Count; k++)
             {
                 var (level, offset) = chunks[k];
@@ -738,8 +831,29 @@ namespace WiresShadows
         void Owe(int k, int light = 2)
         {
             if (owe[k] == 0) owing++;
-            owe[k] = Sweeps;
+            // light 0: a neighbour taking on a strip that has just come in. Two sets of rays are enough for
+            // that (all is traced again after stopping), and more kept every walking frame full
+            owe[k] = light > 0 ? Sweeps : Mathf.Max(owe[k], Slices / 2);
             relit[k] = (byte)Mathf.Max(relit[k], light);
+            // something was built, broken, lit or put out: in the nearest ring, where you see it, these go
+            // first, all four sets of rays at once. Further out they're next in the normal round.
+            if (light < 2 || chunks[k].level != 0) return;
+            if (rushed[k] == 0) rush.Add(k);
+            rushed[k] = Slices;
+            resort = true;
+        }
+
+        // the chunks a change touched, the nearest to it last so it is the next taken
+        readonly List<int> rush = new List<int>();
+        int[] rushed;
+        bool resort;
+        Vector3 focus;
+
+        float FromFocus(int k)
+        {
+            var (level, offset) = chunks[k];
+            var l = levels[level];
+            return (((Vector3)(l.lo + offset) + Vector3.one * (Chunk / 2)) * l.spacing - focus).sqrMagnitude;
         }
 
         void OweAll(int light = 2)
@@ -821,33 +935,79 @@ namespace WiresShadows
                 Over(kMoveBounce, v, boxes);
             }
             return any;
+        }
 
-            void Over(int k, int level, List<Vector3Int> boxes)
+        // one bounce of lights outside the grid (the moving ones, or lightning) over some chunks of a ring
+        void Over(int k, int level, List<Vector3Int> boxes, bool flash = false)
+        {
+            int n = boxes.Count / 2;
+            for (int b = 0; b < boxes.Count; b += 2) Mark(level, boxes[b], boxes[b + 1]);
+            if (movedJobs.count < boxes.Count) Grow(ref movedJobs, boxes.Count, 12);
+            movedJobs.SetData(boxes);
+            Bind(k);
+            grid.SetInt(Id.Level, level);
+            grid.SetInt(Id.Jobs, n);
+            grid.SetBuffer(k, Id.JobList, movedJobs);
+            grid.SetBuffer(k, Id.Lights, movedLights);
+            grid.SetInt(Id.LightCount, flash ? 0 : movers.Count / 2);
+            grid.SetInt(Id.Mapped, 0); // a moving light's map trails it
+            grid.SetInt(Id.SunUp, flash ? 1 : 0);
+            if (flash) grid.SetVector(Id.ToSun, toFlash);
+            grid.SetInt(Id.Struck, flash ? 1 : 0);
+            grid.SetInt(Id.Moved, 1);
+            var source = flash ? flashLight : movedLight;
+            grid.SetBuffer(k, Id.DirectOut, source);
+            grid.SetBuffer(k, Id.Direct, source);
+            grid.SetBuffer(k, Id.In, probes);
+            grid.SetBuffer(k, Id.Hits, hits);
+            grid.SetBuffer(k, Id.HitTint, hitTint);
+            grid.SetBuffer(k, Id.MovedLight, source);
+            grid.SetBuffer(k, Id.MovedOut, flash ? flashBounce : movedBounce);
+            // a group a probe for the rays, 512 to a row; else 64 probes a group
+            if (k == kMoveBounce) grid.Dispatch(k, 512, n, 1);
+            else grid.Dispatch(k, n * 8, 1, 1);
+            grid.SetInt(Id.Moved, 0);
+            grid.SetInt(Id.Struck, 0);
+        }
+
+        // Lightning is a second sun for a couple of seconds, and it lights up the sky as well. The
+        // sky's part each probe already holds; the bolt's bounce is worked out once, as it strikes,
+        // at unit strength; after that the flicker and fade only scale it, so they show at once.
+        Vector3 toFlash;
+        Color flashNow, flashShown;
+        bool struck;
+
+        public void Strike(Vector3 toFlash) { this.toFlash = toFlash.normalized; struck = true; }
+
+        public void Flashing(Color now) => flashNow = now.linear;
+
+        // whether the texture has to be made again for the flash
+        bool Flash()
+        {
+            if (struck)
             {
-                int n = boxes.Count / 2;
-                for (int b = 0; b < boxes.Count; b += 2) Mark(level, boxes[b], boxes[b + 1]);
-                if (movedJobs.count < boxes.Count) Grow(ref movedJobs, boxes.Count, 12);
-                movedJobs.SetData(boxes);
-                Bind(k);
-                grid.SetInt(Id.Level, level);
-                grid.SetInt(Id.Jobs, n);
-                grid.SetBuffer(k, Id.JobList, movedJobs);
-                grid.SetBuffer(k, Id.Lights, movedLights);
-                grid.SetInt(Id.LightCount, movers.Count / 2);
-                grid.SetInt(Id.Mapped, 0); // a moving light's map trails it
-                grid.SetInt(Id.SunUp, 0);
-                grid.SetInt(Id.Moved, 1);
-                grid.SetBuffer(k, Id.DirectOut, movedLight);
-                grid.SetBuffer(k, Id.Direct, movedLight);
-                grid.SetBuffer(k, Id.In, probes);
-                grid.SetBuffer(k, Id.Hits, hits);
-                grid.SetBuffer(k, Id.MovedLight, movedLight);
-                grid.SetBuffer(k, Id.MovedOut, movedBounce);
-                // a group a probe for the rays, 512 to a row; else 64 probes a group
-                if (k == kMoveBounce) grid.Dispatch(k, 512, n, 1);
-                else grid.Dispatch(k, n * 8, 1, 1);
-                grid.SetInt(Id.Moved, 0);
+                struck = false;
+                var boxes = new List<Vector3Int>();
+                for (int v = 0; v < 2; v++) // the rings the moving lights bounce in
+                {
+                    var l = levels[v];
+                    boxes.Clear();
+                    for (int z = 0; z < l.count.z; z += Chunk)
+                        for (int y = 0; y < l.count.y; y += Chunk)
+                            for (int x = 0; x < l.count.x; x += Chunk)
+                            {
+                                boxes.Add(l.lo + new Vector3Int(x, y, z));
+                                boxes.Add(Vector3Int.one * Chunk);
+                            }
+                    Over(kLight, v, boxes, true);
+                    Over(kMoveBounce, v, boxes, true);
+                }
+                flashShown = new Color(-1f, -1f, -1f); // the next test redraws whatever it shines
             }
+            if (flashShown.r >= 0f && !Differs(flashNow, flashShown)) return false;
+            flashShown = flashNow;
+            for (int i = 0; i < levels.Length; i++) baked[i] = false; // the sky lights every ring
+            return true;
         }
 
         // to a quarter metre and a sixteenth, so a flicker doesn't count as a change
@@ -894,6 +1054,7 @@ namespace WiresShadows
         // carry the bounce round on what they found
         void Retrace()
         {
+            focus = centre; // all of it, nearest you first
             OweAll();
             tracing = chunks.Count * Slices;
         }
@@ -915,9 +1076,12 @@ namespace WiresShadows
         // screen is up), so everything owed is filled at once, not a share a frame.
         public bool Hold, Hidden;
         public float Water = -1e9f;     // the sea's height; far below everything when there's none
+        // how far a probe's rays run before they take what the probes there hold
+        public float RayFar = 12f;
 
         public void Tick(Vector3 player)
         {
+            Unpacked();
             Move(player);
             Clouds(player);
             Relight();
@@ -945,14 +1109,20 @@ namespace WiresShadows
             }
             // the texture is only made again when something in it may have changed
             FillSome();
-            bool stepped = !jumped && Step(Budget) && show;
+            // What was kept while the window moved was traced with it elsewhere, its rays ending at the old
+            // edges: how a place looked depended on the way there. After a second in one spot (longer than
+            // any walk takes to cross a metre) all of it is traced again from where it now is.
+            if (strayed && Time.realtimeSinceStartup - movedAt > 1f && later.Count == 0 && fillOrder.Count == 0) { strayed = false; Retrace(); }
+            bool stepped = !jumped && (Hidden ? Settle() : Step(Budget) && show);
             bool moved = Bounce(stepped || shifted);
             shifted = false;
             // after a jump the texture is made of open sky at once, not left showing the old place
             NearLamps();
             bool recoloured = Recoloured();
             if (flickered) baked[0] = baked[1] = false;
-            if (recoloured || flickered || stepped || moved || (jumped && bakedAt[0] != levels[0].lo)) Bake();
+            Walls();
+            bool flashed = Flash();
+            if (recoloured || flickered || flashed || stepped || moved || (jumped && bakedAt[0] != levels[0].lo)) Bake();
             flickered = false;
         }
 
@@ -960,6 +1130,7 @@ namespace WiresShadows
         readonly Vector3Int[] changedLo = new Vector3Int[4], changedHi = new Vector3Int[4], bakedAt = new Vector3Int[4];
         readonly bool[] changed = new bool[4], baked = new bool[4];
         bool made; // the textures have been made once
+        float madeAt = -1f; // when it first showed: it comes in from there, not all at once
 
         void Mark(int level, Vector3Int lo, Vector3Int span)
         {
@@ -996,6 +1167,8 @@ namespace WiresShadows
                 }
                 grid.SetBuffer(kBake, Id.In, probes);
                 grid.SetBuffer(kBake, Id.Moving, movedBounce);
+                grid.SetBuffer(kBake, Id.FlashBounce, flashBounce);
+                grid.SetVector(Id.FlashNow, (Vector4)flashShown);
                 grid.SetBuffer(kBake, Id.Reach, reach);
                 grid.SetBuffer(kBake, Id.Near, near);
                 grid.SetBuffer(kBake, Id.Live, live);
@@ -1053,9 +1226,13 @@ namespace WiresShadows
             if (fillOrder.Count == 0) jumped = false;
         }
 
-        // what can see into this box casts its rays again
+        // what can see into this box casts its rays again. Not while you move: things arrive all the time
+        // then, the probes right around a change are still done at once (Soon), and all of it is traced
+        // again once you stand (Tick, strayed)
         void Retrace(Bounds box)
         {
+            if (!Hidden && Time.realtimeSinceStartup - movedAt <= 1f) { strayed = true; return; }
+            focus = box.center;
             box.Expand(2f * RayLength);
             for (int k = 0; k < chunks.Count; k++)
             {
@@ -1102,6 +1279,7 @@ namespace WiresShadows
                 if (moved && !all) continue; // the next frame's
                 moved = true;
                 if (!all) lastMoved = i;
+                strayed = true; movedAt = Time.realtimeSinceStartup;
                 if (i == 0) shifted = true; // the moving lights are worked out again in the new window
                 var old = all ? lo + l.count * 2 : l.lo;
                 l.lo = lo;
@@ -1303,6 +1481,7 @@ namespace WiresShadows
             filler.SetBuffer(kEmpty, Id.Density, leaves);
             filler.SetBuffer(kEmpty, Id.Paint, paint);
             Dispatch(kEmpty, 0, (long)span.x * span.y * span.z);
+            filler.SetBuffer(kLeaf, Id.Tint, passColour);
             Draw(kLeaf, true, Id.Density, leaves);
 
             Box(lo, cells, l.cells, l.firstWord, l.cell);
@@ -1359,6 +1538,7 @@ namespace WiresShadows
             grid.SetInt(Id.Level, level);
             Set(grid, Id.BoxLo, a);
             grid.SetTexture(kOpen, Id.Open, open);
+            grid.SetTexture(kOpen, Id.OpenBare, bare);
             grid.Dispatch(kOpen, groups.x, groups.y, groups.z);
         }
 
@@ -1391,8 +1571,18 @@ namespace WiresShadows
                 filler.SetBuffer(k, Id.Tris, data.tris);
                 filler.SetInt(Id.TriFirst, data.first[b.sub]);
                 filler.SetInt(Id.TriCount, count);
-                if (leafy) filler.SetFloat(Id.Cover, b.cover);
-                else filler.SetInt(Id.Colour, unchecked((int)colours[b.material]));
+                if (leafy)
+                {
+                    filler.SetFloat(Id.Cover, b.cover);
+                    int pane = b.material && b.material.renderQueue >= 3000 ? 1 << 24 : 0;
+                    filler.SetInt(Id.Colour, unchecked((int)(colours[b.material] & 0xffffffu)) | pane);
+                }
+                else
+                {
+                    filler.SetInt(Id.Colour, unchecked((int)colours[b.material]));
+                    // 1: a piece with boxes, which the surfaces test for themselves
+                    filler.SetInt(Id.Kind, b.boxed && !b.rock ? 1 : 3);
+                }
                 Dispatch(k, (long)at * count, (long)n * count); // its own stretch of the matrices
             }
         }
@@ -1412,16 +1602,19 @@ namespace WiresShadows
             }
             grid.SetVectorArray(Id.CellLo, cellLo);
             grid.SetVectorArray(Id.CellSize, cellSize);
+            grid.SetFloat("_RayFar", RayFar);
             grid.SetVectorArray(Id.ProbeLo, probeLo);
             grid.SetVectorArray(Id.ProbeCount, probeCount);
             grid.SetBuffer(k, Id.Voxels, voxels);
             grid.SetBuffer(k, Id.Leaves, leaves);
+            grid.SetBuffer(k, Id.Tint, passColour);
             grid.SetBuffer(k, Id.Spot, spots);
             grid.SetBuffer(k, Id.Paint, paint);
             grid.SetBuffer(k, Id.Lights, lights);
             grid.SetInt(Id.LightCount, lightCount);
             if (k == kLight) grid.SetBuffer(k, Id.ReachOut, reach);
             grid.SetInt(Id.Part, 0);
+            grid.SetInt(Id.Struck, 0);
             if (k == kProbes || k == kMoveBounce) grid.SetTexture(k, Id.Sees, open);
             grid.SetBuffer(k, Id.Maps, maps);
             grid.SetInt(Id.Mapped, 1);
@@ -1439,6 +1632,16 @@ namespace WiresShadows
         }
 
         readonly Dictionary<(int level, int slice, bool fresh, bool cached, int lit, bool passing), List<Vector3Int>> groups = new Dictionary<(int, int, bool, bool, int, bool), List<Vector3Int>>();
+
+        // Nobody can see: every round that is owed, now. A round builds on the one before, so each
+        // takes what is owed once.
+        bool Settle()
+        {
+            bool any = false;
+            while (entered.Count > 0 || soon.Count > 0 || owing > 0)
+                any |= Step(entered.Count + soon.Count + Mathf.Max(1, owing)) && show;
+            return any;
+        }
 
         // One frame's share, in chunks of 512 probes: the ones that just came in first, then round
         // the window. Chunks wanting the same treatment go in one dispatch.
@@ -1483,23 +1686,43 @@ namespace WiresShadows
                     show = true;
                     continue;
                 }
-                while (owe[cursor] == 0) cursor = (cursor + 1) % chunks.Count;
-                var c = chunks[cursor];
+                // what a change touched first, nearest first; the rest round and round
+                bool urgent = rush.Count > 0;
+                if (urgent && resort) { rush.Sort((a, b) => FromFocus(b).CompareTo(FromFocus(a))); resort = false; }
+                if (!urgent) while (owe[cursor] == 0) cursor = (cursor + 1) % chunks.Count;
+                int k = urgent ? rush[rush.Count - 1] : cursor;
+                var c = chunks[k];
+                // the rings further out settle slowly: they take every other turn, their
+                // place in the frame's share left empty otherwise, so the first ring is no slower for it
+                if (!urgent && c.level > 0 && !Hidden && turns[k]++ % 2 != 0)
+                {
+                    int after = (cursor + 1) % chunks.Count;
+                    while (owe[after] == 0) after = (after + 1) % chunks.Count;
+                    if (after <= cursor) show = true;
+                    cursor = after;
+                    continue;
+                }
                 // the ray set moves on by one each time round
-                int set = turn[cursor]++ % Slices;
-                int lit = relit[cursor];
-                bool cached = tracing == 0 && retrace[cursor] == 0;
+                int set = turn[k]++ % Slices;
+                int lit = relit[k];
+                bool cached = tracing == 0 && retrace[k] == 0;
                 Vector3Int at = levels[c.level].lo + c.offset, size = Vector3Int.one * Chunk;
                 bool passing = !cached && tracing == 0;
                 if (tracing == 0) KeepOut(c.level, set, ref at, ref size);
                 if (size.x > 0 && size.y > 0 && size.z > 0) Add(c.level, set, false, cached, lit, at, size, passing);
-                relit[cursor] = 0;
+                relit[k] = 0;
                 if (cached && ++remembered % Remembered != 0) budget++;
-                if (retrace[cursor] > 0) { retrace[cursor]--; show = true; }
+                if (retrace[k] > 0) { retrace[k]--; show = true; }
                 // a change in the world is shown as it comes in; a change in the light once a round
                 if (tracing > 0) { tracing--; show = true; }
-                if (--owe[cursor] == 0) owing--;
+                if (--owe[k] == 0) owing--;
                 if (wide > 0) wide--;
+                if (urgent)
+                {
+                    if (--rushed[k] == 0 || owe[k] == 0) { rushed[k] = 0; rush.RemoveAt(rush.Count - 1); }
+                    show = true;
+                    continue;
+                }
                 int next = (cursor + 1) % chunks.Count;
                 while (owing > 0 && owe[next] == 0) next = (next + 1) % chunks.Count;
                 if (next <= cursor || owing == 0) show = true;
@@ -1542,7 +1765,7 @@ namespace WiresShadows
                     grid.SetBuffer(k, Id.JobList, jobs);
                     grid.SetBuffer(k, Id.In, k == kProbes ? probes : spare);
                     grid.SetBuffer(k, Id.Out, k == kProbes ? spare : probes);
-                    if (k == kProbes) { grid.SetInt(Id.Cached, g.Key.cached ? 1 : 0); grid.SetInt(Id.Part, g.Key.passing ? 1 : 0); grid.SetVector(Id.PartLo, changedBox.min); grid.SetVector(Id.PartHi, changedBox.max); grid.SetBuffer(k, Id.Hits, hits); grid.SetBuffer(k, Id.Parts, seen); grid.SetBuffer(k, Id.Direct, direct); }
+                    if (k == kProbes) { grid.SetInt(Id.Cached, g.Key.cached ? 1 : 0); grid.SetInt(Id.Part, g.Key.passing ? 1 : 0); grid.SetVector(Id.PartLo, changedBox.min); grid.SetVector(Id.PartHi, changedBox.max); grid.SetBuffer(k, Id.Hits, hits); grid.SetBuffer(k, Id.HitTint, hitTint); grid.SetBuffer(k, Id.Parts, seen); grid.SetBuffer(k, Id.Direct, direct); }
                     // the rays: a group a probe, 512 to a row
                     if (k == kProbes) grid.Dispatch(k, 512, n, 1);
                     else grid.Dispatch(k, n * 8, 1, 1);
@@ -1579,7 +1802,13 @@ namespace WiresShadows
             cb.SetGlobalTexture("_WireSkyDepth", BuiltinRenderTextureType.ResolvedDepth);
             cb.SetGlobalTexture("_WireSkyNormal", BuiltinRenderTextureType.GBuffer2);
             cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
-            for (int p = 0; p < 2; p++) cb.DrawProcedural(Matrix4x4.identity, apply, p, MeshTopology.Triangles, 3);
+            DropShine();
+            shine = new RenderTexture(width, height_, 0, RenderTextureFormat.RHalf) { enableRandomWrite = true, filterMode = FilterMode.Point };
+            shine.Create();
+            cb.SetRandomWriteTarget(1, shine);
+            cb.DrawProcedural(Matrix4x4.identity, apply, 0, MeshTopology.Triangles, 3);
+            cb.ClearRandomWriteTargets();
+            cb.DrawProcedural(Matrix4x4.identity, apply, 1, MeshTopology.Triangles, 3);
             size = new Vector4(width, height_, 0, 0);
             return cb;
         }
@@ -1590,8 +1819,27 @@ namespace WiresShadows
             var cb = new CommandBuffer { name = "Wire sky shine" };
             cb.SetGlobalTexture("_WireSkyDepth", BuiltinRenderTextureType.ResolvedDepth);
             cb.SetGlobalTexture("_WireSkyNormal", BuiltinRenderTextureType.GBuffer2);
+            cb.SetGlobalTexture("_WireSkyShine", shine);
+            cb.SetGlobalFloat("_WireShineCut", 1f); // for Object SSR (WireScreenReflections.shader)
             cb.SetRenderTarget(BuiltinRenderTextureType.Reflections);
             cb.DrawProcedural(Matrix4x4.identity, apply, 2, MeshTopology.Triangles, 3);
+            return cb;
+        }
+
+        // for CameraEvent.BeforeForwardAlpha: Valheim's fog has been drawn
+        public CommandBuffer FogCommands(int width, int height_)
+        {
+            if (!fogging) fogging = new Material(FogShader);
+            var cb = new CommandBuffer { name = "Wire sky fog" };
+            int lit = Shader.PropertyToID("_WireFogLight");
+            cb.GetTemporaryRT(lit, (width + 3) / 4, (height_ + 3) / 4, 0, FilterMode.Point, RenderTextureFormat.RGHalf);
+            cb.SetGlobalTexture("_WireSkyDepth", BuiltinRenderTextureType.ResolvedDepth);
+            cb.SetRenderTarget(lit);
+            cb.DrawProcedural(Matrix4x4.identity, fogging, 0, MeshTopology.Triangles, 3);
+            cb.SetGlobalTexture("_WireFogLight", lit);
+            cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
+            cb.DrawProcedural(Matrix4x4.identity, fogging, 1, MeshTopology.Triangles, 3);
+            cb.ReleaseTemporaryRT(lit);
             return cb;
         }
 
@@ -1628,6 +1876,14 @@ namespace WiresShadows
             apply.SetMatrix("_InvViewProj", View.InverseViewProjection(camera));
             apply.SetVector("_Screen", size);
             apply.SetVector("_Ambient", (Vector4)ambient.linear);
+            if (fogging)
+            {
+                fogging.SetMatrix("_InvViewProj", View.InverseViewProjection(camera));
+                fogging.SetVector("_Screen", size);
+                fogging.SetVector("_WireFog", new Vector4(RenderSettings.fogDensity, RenderSettings.fogStartDistance, RenderSettings.fogEndDistance,
+                    RenderSettings.fogMode == FogMode.Linear ? 0f : RenderSettings.fogMode == FogMode.Exponential ? 1f : 2f));
+                fogging.SetVector("_WireFogColour", Fogged && RenderSettings.fog ? (Vector4)RenderSettings.fogColor.linear : Vector4.zero);
+            }
             Shader.SetGlobalVector("_WireGiAmbient", (Vector4)ambient.linear);
             // the rest is for the particles' shaders too (WireGi.cginc)
             // past the grid everything counts as under open sky
@@ -1636,6 +1892,7 @@ namespace WiresShadows
             Shader.SetGlobalTexture("_WireGiG", volumes[0, 1]);
             Shader.SetGlobalTexture("_WireGiB", volumes[0, 2]);
             Shader.SetGlobalTexture("_WireGiOpen", open);
+            ShowWalls();
             // fire light on smoke is blocked by the cached shadow cubes too (WireSmoke.shader)
             Shader.SetGlobalBuffer("_WireGiMaps", maps);
             Shader.SetGlobalInt("_WireGiLampCount", lightCount);
@@ -1649,7 +1906,9 @@ namespace WiresShadows
             for (int i = 0; i < levels.Length; i++) { Vector3 at = (Vector3)bakedAt[i] * levels[i].spacing; rings[i] = new Vector4(at.x, at.y, at.z, levels[i].spacing); }
             Shader.SetGlobalVectorArray("_WireGiRings", rings);
             // (an empty texture is black: until they are made, Valheim's own light)
-            Shader.SetGlobalVector("_WireGiCentre", new Vector4(centre.x, centre.y, centre.z, made ? strength : 0f));
+            if (made && madeAt < 0f) madeAt = Time.unscaledTime;
+            float come = made ? Mathf.Clamp01((Time.unscaledTime - madeAt) / Plugin.FadeSeconds) : 0f;
+            Shader.SetGlobalVector("_WireGiCentre", new Vector4(centre.x, centre.y, centre.z, strength * come));
         }
     }
 }

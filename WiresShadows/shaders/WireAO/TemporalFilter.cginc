@@ -447,7 +447,10 @@ void GetTemporalFilter( const float2 aScreenPos,
 
 		#if defined( VARIANCE_CLIPPING )
 		#if defined( OUTOFRANGE_COMPENSATION )
-		clampedAcc = lerp( clampedAcc, cAcc, accOutOfRange );
+		// (Wire) A history far off this frame is kept only where the depth round the pixel breaks up
+		// (grass, leaves), which is what it steadies. On unbroken ground it was the darkening of
+		// whatever had moved on, trailing after it.
+		clampedAcc = lerp( clampedAcc, cAcc, accOutOfRange * ( 1.0 - depthVariance ) );
 		#endif
 		#endif
 
@@ -476,7 +479,7 @@ void GetTemporalFilter( const float2 aScreenPos,
 		const half finalLerp = min( saturate( prev_N - disocclusion ), 0.96 );
 		#endif
 
-		half new_ao = lerp( cM, lerp( clampedAcc, cAcc, _AO_TemporalCurveAdj ), finalLerp );
+		half new_ao = lerp( cM, lerp( clampedAcc, cAcc, _AO_TemporalCurveAdj * ( 1.0 - depthVariance ) ), finalLerp );
 
 		#if defined( OUTOFRANGE_ENDCOMPENSATION )
 		half outOfRangeCompensation = saturate( abs( new_ao - cAcc ) * ( 0.3 + _AO_TemporalMotionSensibility ) );

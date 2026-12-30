@@ -277,17 +277,26 @@ namespace WiresShadows
             return false;
         }
 
+        // The question stays where it is and ours is asked on top of the answer: other mods rewrite the
+        // same question (SteadyFrame) and give up if it's gone. First in line, so it's there for them.
+        internal static bool SeenToo(Renderer r, bool already) => already || Seen(r);
+
         [HarmonyPatch(typeof(Destructible), nameof(Destructible.CreateFragments))]
         private static class Chunks
         {
+            [HarmonyPriority(Priority.VeryHigh)]
             private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> code)
             {
                 System.Reflection.MethodInfo visible = AccessTools.PropertyGetter(typeof(Renderer), nameof(Renderer.isVisible));
-                System.Reflection.MethodInfo seen = AccessTools.Method(typeof(Instancing), nameof(Seen));
+                System.Reflection.MethodInfo too = AccessTools.Method(typeof(Instancing), nameof(SeenToo));
                 foreach (CodeInstruction c in code)
                 {
-                    if (c.Calls(visible)) { c.opcode = System.Reflection.Emit.OpCodes.Call; c.operand = seen; }
+                    if (!c.Calls(visible)) { yield return c; continue; }
+                    var again = new CodeInstruction(System.Reflection.Emit.OpCodes.Dup);
+                    again.MoveLabelsFrom(c);
+                    yield return again;
                     yield return c;
+                    yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Call, too);
                 }
             }
         }

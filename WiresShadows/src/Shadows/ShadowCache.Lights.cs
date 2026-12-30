@@ -277,8 +277,7 @@ namespace WiresShadows
                 return;
             }
             // Its map is there from the first lit frame. LightLod grows the
-            // light's range over a second, at the same rate as it fades its
-            // shadows in: these start where the range is. A light switched off
+            // light's range as it fades it in: these start where the range is. A light switched off
             // and on again keeps its full range (LightLod's loop stops while
             // it's off), so it snaps on, shadows included.
             bool snapFromLoading = ScreenOpaque();

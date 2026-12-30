@@ -371,6 +371,9 @@ Shader "Hidden/WireAOApply"
 
 		// 17 => APPLY DEFERRED (LOG) Combine from Temporal
 		Pass { CGPROGRAM DeferredOutput frag( v2f_in IN ) { return ApplyDeferredCombineFromTemporal( IN, true ); } ENDCG }
+
+		// 18 => the history at half size, in place of Amplify's own pass (AmbientOcclusion.cs)
+		Pass { CGPROGRAM half4 frag( v2f_in IN ) : SV_Target { return Temporal( IN, false ); } ENDCG }
 	}
 
 	///////////////////////////////////////////////////////////////////////////////////////
@@ -444,6 +447,9 @@ Shader "Hidden/WireAOApply"
 
 		// 17 => APPLY DEFERRED (LOG) Combine from Temporal
 		Pass { CGPROGRAM DeferredOutput frag( v2f_in IN ) { return ApplyDeferredCombineFromTemporal( IN, true ); } ENDCG }
+
+		// 18 => the history at half size, in place of Amplify's own pass (AmbientOcclusion.cs)
+		Pass { CGPROGRAM half4 frag( v2f_in IN ) : SV_Target { return Temporal( IN, false ); } ENDCG }
 	}
 
 	Fallback Off

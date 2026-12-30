@@ -379,6 +379,7 @@ namespace WiresShadows
 
             t.Interact = false;
             t.Face = -1;
+            t.WaitSince = -1f;
             if (ReuseKept(t, slot))
             {
                 t.Instant = false;

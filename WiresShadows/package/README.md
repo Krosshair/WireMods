@@ -81,6 +81,8 @@ Features can also be configured individually, with tooltips explaining their vis
 
 Contact shadow and AO licenses are included in the DLL.
 
+Source code: [WiresShadows on GitHub](https://github.com/Krosshair/WireMods/tree/main/WiresShadows/src)
+
 Development is AI-assisted.
 
 Donations: [ko-fi.com/krosshair](https://ko-fi.com/krosshair)

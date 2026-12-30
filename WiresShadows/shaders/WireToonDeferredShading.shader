@@ -63,12 +63,14 @@ Shader "Hidden/WireToonDeferredShading"
                 float2 a = (xz - _CloudOffset.xz * 2500) * _WireCloudClear.x + wobble;
                 float2 b = (xz - _CloudOffset.xz * 1731) * _WireCloudClear.x + wobble;
                 float alpha = saturate(tex2Dlod(_WireCloudTex, float4(a, 0, 0)).a * tex2Dlod(_WireCloudTex, float4(b, 0, 0)).a * _WireCloudClear.y);
+                // Valheim draws the rain layer solid long before it is thick (in the Ashlands the whole sky), so under
+                // it the sun is held back as far as the layer is thick, not as far as it is drawn
                 [branch] if (_WireCloudRain.y > 0)
                 {
                     a = (xz - _CloudOffset.xz * 2500) * _WireCloudRain.x + wobble;
                     b = (xz - _CloudOffset.xz * 1731) * _WireCloudRain.x + wobble;
-                    float rain = saturate(tex2Dlod(_WireCloudRainTex, float4(a, 0, 0)).a * tex2Dlod(_WireCloudRainTex, float4(b, 0, 0)).a * _WireCloudRain.y);
-                    alpha = lerp(alpha, 1, rain);
+                    float thick = tex2Dlod(_WireCloudRainTex, float4(a, 0, 0)).a * tex2Dlod(_WireCloudRainTex, float4(b, 0, 0)).a;
+                    alpha = lerp(alpha, thick, saturate(_WireCloudRain.y));
                 }
                 return alpha;
             }
@@ -86,7 +88,9 @@ Shader "Hidden/WireToonDeferredShading"
                 float2 at = wpos.xz + toSun.xz * t;
                 // the dome's rim fades out, as its mesh coordinates do (0.4 to 0.5 from their middle)
                 float rim = 0.5 * length((at - _WireCloudCentre.xz) / _WireCloudRadii.x);
-                return 1 - WireCloudAlpha(at) * (1 - smoothstep(0.4, 0.5, rim));
+                float held = WireCloudAlpha(at) * (1 - smoothstep(0.4, 0.5, rim));
+                // vapour, not a wall: a thin cloud holds back a quarter of that, a thick one half
+                return 1 - held * lerp(0.25, 0.5, held);
             }
 
             // the falloff copy (frag), while the mod is taking it

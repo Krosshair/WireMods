@@ -120,6 +120,7 @@ namespace WiresShadows.Reflections
             s_near.filterMode = FilterMode.Trilinear;
             s_keep = new CommandBuffer { name = "Wire's reflections: probes" };
             s_keep.Blit(BuiltinRenderTextureType.Reflections, s_probe);
+            s_keep.SetGlobalFloat("_WireShineCut", 0f); // GI's pass, after this one, sets it
 
             var cb = s_draw = new CommandBuffer { name = "Wire's reflections" };
             cb.SetGlobalVector("_WireFull", Size(s_width, s_height));
@@ -137,6 +138,7 @@ namespace WiresShadows.Reflections
             cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
             cb.DrawProcedural(Matrix4x4.identity, s_mat, 13, MeshTopology.Triangles, 3);
             cam.AddCommandBuffer(CameraEvent.AfterReflections, s_keep);
+            Sky.ShineLast(); // our copy is of the sheen before GI cuts it
             // After every light, other mods' added ones included.
             cam.AddCommandBuffer(CameraEvent.BeforeSkybox, s_draw);
         }
@@ -146,9 +148,6 @@ namespace WiresShadows.Reflections
             Water.Detach();
             Detach();
         }
-
-        // Whether this camera has the pass that puts what's round each solid spot in place of the probes' light.
-        internal static bool Replaces(Camera cam) => s_draw != null && s_cam == cam && Settings.ObjectTrace.Value;
 
         private static void Detach()
         {

@@ -18,6 +18,9 @@ namespace WiresShadows
 
         private static void Disturb() { s_idle = false; s_disturbed = true; }
 
+        // nothing kept from before counts: the next removal goes through everything
+        internal static void LookAfresh() { s_scene = null; s_more = false; }
+
         private static void SectorChanged(ZoneSystem.SectorIndex index)
         {
             if (!s_idle) { s_disturbed = true; return; }
@@ -46,23 +49,39 @@ namespace WiresShadows
                 if (Plugin.UseShader.Value && s_idle && __instance == s_scene && ZoneSystem.GetZone(ZNet.instance.GetReferencePosition()) == s_zone &&
                     ZNet.instance.GetSyncedSimulationDistance().Equals(s_distance)) return false;
                 s_idle = s_disturbed = s_looked = false;
+                s_listed = Changed.Count; // the lists are made next
                 return true;
             }
 
             private static void Postfix(bool __runOriginal)
             {
-                if (__runOriginal) s_idle = s_ready && s_looked && s_waiting == 0 && !s_more && !s_disturbed;
+                if (__runOriginal) s_idle = s_ready && s_looked && s_waiting == 0 && !s_more && !s_disturbed && Changed.Count == 0;
             }
         }
 
         [HarmonyPatch(typeof(ZDOMan), nameof(ZDOMan.AddToSector))]
-        private static class Added { private static void Postfix(ZoneSystem.SectorIndex sectorIndex) => SectorChanged(sectorIndex); }
+        private static class Added { private static void Postfix(ZDO zdo, ZoneSystem.SectorIndex sectorIndex) { MayLeave(zdo); SectorChanged(sectorIndex); } }
 
         [HarmonyPatch(typeof(ZDOMan), nameof(ZDOMan.RemoveFromSector))]
         private static class Taken { private static void Postfix(ZoneSystem.SectorIndex sectorIndex) => SectorChanged(sectorIndex); }
 
         [HarmonyPatch(typeof(ZDO), nameof(ZDO.SetDistant))]
-        private static class ShownFurther { private static void Postfix() => Disturb(); }
+        private static class ShownFurther { private static void Postfix(ZDO __instance) { MayLeave(__instance); Disturb(); } }
+
+        // as another player's change to it comes in
+        [HarmonyPatch(typeof(ZDO), nameof(ZDO.Deserialize))]
+        private static class Told
+        {
+            private static void Prefix(ZDO __instance, out bool __state) => __state = __instance.Distant;
+            private static void Postfix(ZDO __instance, bool __state)
+            {
+                if (__instance.Distant != __state) { MayLeave(__instance); Disturb(); }
+            }
+        }
+
+        // one made here can be out of range already
+        [HarmonyPatch(typeof(ZNetScene), nameof(ZNetScene.AddInstance))]
+        private static class Appeared { private static void Postfix(ZDO zdo) { MayLeave(zdo); Disturb(); } }
 
         // its object is gone, the ZDO may still be there: made again
         [HarmonyPatch(typeof(ZNetView), nameof(ZNetView.ResetZDO))]
@@ -82,13 +101,15 @@ namespace WiresShadows
                 s_idle = false;
                 s_ready = Ours(typeof(ZNetScene), "CreateDestroyObjects") && Ours(typeof(ZNetScene), "CreateObjects") &&
                     Ours(typeof(ZNetScene), "RemoveObjects") && Ours(typeof(ZDOMan), "AddToSector") && Ours(typeof(ZDOMan), "RemoveFromSector") &&
-                    Ours(typeof(ZDO), "SetDistant") && Ours(typeof(ZNetView), "ResetZDO");
+                    Ours(typeof(ZDO), "SetDistant") && Ours(typeof(ZNetView), "ResetZDO") && Ours(typeof(ZDO), "Deserialize") &&
+                    Ours(typeof(ZNetScene), "AddInstance");
                 // something here changed with a Valheim update: Community Patch's stay on
                 s_ours = s_ready;
                 if (!s_ready) { Plugin.Log.LogWarning("Object loading isn't what this mod expects: every check is made, as Valheim does."); return; }
                 if (Plugin.UseShader.Value) TurnOffVcp();
                 // a mod that decides itself what stays loaded, for reasons that can't be seen here
-                s_ready = !Others(typeof(ZNetScene), "CreateDestroyObjects") && !Others(typeof(ZDOMan), "FindSectorObjects");
+                s_ready = !Others(typeof(ZNetScene), "CreateDestroyObjects") && !Others(typeof(ZDOMan), "FindSectorObjects") &&
+                    !Others(typeof(ZNetScene), "RemoveObjects");
             }
         }
 

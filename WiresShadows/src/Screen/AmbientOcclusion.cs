@@ -1,4 +1,6 @@
+using System.Collections.Generic;
 using System.Reflection;
+using System.Reflection.Emit;
 using AmplifyOcclusion;
 using HarmonyLib;
 using UnityEngine;
@@ -80,6 +82,32 @@ namespace WiresShadows
                 if (!On || cb == null) return;
                 cb.SetGlobalFloat(DirectionsId, 0f);
                 cb.SetGlobalFloat(OffsetsId, 0f);
+            }
+        }
+
+        // With GI on the history is worked out at half size by a pass of the game's own occlusion shader.
+        // Ours has that pass too (18), with its filter that leaves no trail behind what moves.
+        private static readonly FieldInfo OcclusionMat = AccessTools.Field(typeof(AmplifyOcclusionEffect), "m_occlusionMat");
+
+        private static bool OurHistory => On && BounceShader != null && ApplyMat.GetValue(null) is Material m && m && m.shader == BounceShader;
+        private static Material HistoryMaterial() => (Material)(OurHistory ? ApplyMat : OcclusionMat).GetValue(null);
+        private static int HistoryPass() => OurHistory ? 18 : 37;
+
+        [HarmonyPatch(typeof(AmplifyOcclusionEffect), "commandBuffer_FillApplyDeferred")]
+        private static class History
+        {
+            private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> code)
+            {
+                foreach (CodeInstruction i in code)
+                {
+                    string ours = i.LoadsField(OcclusionMat) ? nameof(HistoryMaterial) : i.LoadsConstant(37) ? nameof(HistoryPass) : null;
+                    if (ours != null)
+                    {
+                        i.opcode = OpCodes.Call;
+                        i.operand = AccessTools.Method(typeof(AmbientOcclusion), ours);
+                    }
+                    yield return i;
+                }
             }
         }
 

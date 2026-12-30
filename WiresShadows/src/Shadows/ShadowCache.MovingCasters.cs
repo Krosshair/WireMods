@@ -455,13 +455,13 @@ namespace WiresShadows
             _framePending = true;
         }
 
-        // New shadows fade in over a second, like vanilla's LightLod does.
+        // New shadows fade in as quickly as their lamps (Hooks.cs, LampFade).
         private void Update()
         {
             if (_wakeAtFrame != 0 && Time.frameCount >= _wakeAtFrame) { _wakeAtFrame = 0; WakeRenders(); }
             KeepWalls();
             foreach (Tracked t in _slots)
-                if (t != null && t.Ready && t.Fade < 1f) t.Fade = Mathf.Min(1f, t.Fade + Time.deltaTime);
+                if (t != null && t.Ready && t.Fade < 1f) t.Fade = Mathf.Min(1f, t.Fade + Time.deltaTime / Plugin.FadeSeconds);
         }
 
         // Moving casters drawn straight into the map, no camera: only their

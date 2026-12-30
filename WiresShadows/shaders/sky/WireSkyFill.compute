@@ -13,11 +13,13 @@ StructuredBuffer<uint> _List;       // the things of this mesh that reach into t
 StructuredBuffer<float> _Heights;   // ground height per cell column of the box
 RWStructuredBuffer<uint> _Cells;    // 2 bits a cell: air, piece, ground
 RWStructuredBuffer<uint> _Density;  // leaf area per cubic metre, x 65536
+RWStructuredBuffer<uint> _Tint;     // the colour of those leaves or panes, top byte 1: a pane
 
 // The colour of what stands there, a probe's worth of cells at a time (sRGB RGBA8), for bounce light
 RWStructuredBuffer<uint> _Paint;
 StructuredBuffer<uint> _Tints;      // ground colour per cell column of the box
 uint _Colour;
+uint _Kind;                         // 1 built, 3 rock (ground is 2)
 int _Per, _PaintFirst;              // cells a probe, and the level's first probe
 int3 _PaintSize;                    // probes in the window
 
@@ -105,7 +107,7 @@ void Solid(uint3 id : SV_DispatchThreadID)
                 if (abs(dot(normal, p)) > wide) continue;
                 if (!Edge(q - p, p, q, r) || !Edge(r - q, p, q, r) || !Edge(p - r, p, q, r)) continue;
                 uint f = Flat(int3(x, y, z));
-                InterlockedOr(_Cells[_First + (f >> 4)], 1u << ((f & 15) * 2));
+                InterlockedOr(_Cells[_First + (f >> 4)], _Kind << ((f & 15) * 2));
                 _Paint[PaintAt(int3(x, y, z))] = _Colour;
             }
 }
@@ -150,6 +152,6 @@ void Leaf(uint3 id : SV_DispatchThreadID)
                 if (upper == 1 && w == n - u - 1) continue;
                 float k = upper == 1 ? 2.0 / 3 : 1.0 / 3;
                 int3 q = (int3)floor((a + (b - a) * ((u + k) / n) + (c - a) * ((w + k) / n)) / _Cell);
-                if (all(q >= _Lo) && all(q < _Lo + _Span)) InterlockedAdd(_Density[_First + Flat(q)], add);
+                if (all(q >= _Lo) && all(q < _Lo + _Span)) { InterlockedAdd(_Density[_First + Flat(q)], add); _Tint[_First + Flat(q)] = _Colour; }
             }
 }

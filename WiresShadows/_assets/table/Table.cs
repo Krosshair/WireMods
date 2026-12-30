@@ -79,8 +79,8 @@ public static class Table
         {
             new Row("Better point light shadows", "-3 ms", -3, "+10"),
             new Row("Instancing and indirect rendering", "-3 ms", -3, "0", 100),
-            new Row("Water SSR, with water in view", "+0.7 to 2.6 ms", 1.65f, "+8", 7), // his own rating
-            new Row("Global illumination", "+0.2 ms\n+0.9 while walking", .55f, "+9"),
+            new Row("Water SSR, with water in view", "+0.7 to 2.6 ms", 1.65f, "+8", 10), // his own rating
+            new Row("Global illumination", "+0.2 to 0.5 ms\n+1 while running", .8f, "+9", 9), // his own rating
             new Row("Screen space contact shadows", "+0.25 to 0.4 ms", .325f, "+6"),
             new Row("Depth-based refraction", "+0.2 ms", .2f, "+5"),
             new Row("Object SSR", "+0.1 ms", .1f, "+4"),
@@ -88,9 +88,9 @@ public static class Table
             new Row("Cloud shadows", "+0.05 ms", .05f, "+7"),
             new Row("Caustics", "+0.06 ms", .06f, "+9"),
             new Row("Coloured GTAO", "+0.09 ms", .09f, "+5"),
-            new Row("Burley diffuse", "+0.04 ms", .04f, "+6"),
-            new Row("Inverse-square falloff", "+0.03 ms", .03f, "subjective"),
-            new Row("Remove toon ramp", "+0.08 ms", .08f, "subjective"),
+            new Row("Burley diffuse", "<0.01 ms", .01f, "+6"),
+            new Row("Inverse-square falloff", "0 ms", 0f, "subjective"),
+            new Row("Remove toon ramp", "0 ms", 0f, "subjective"),
             new Row("Rain streak variation", "+0.03 ms", .03f, "+3"),
             new Row("Flicker culling", "-0.07 ms", -.07f, "0"),
         };
@@ -110,9 +110,9 @@ public static class Table
             float gain = Mathf.Max(0, row.Impact) + Mathf.Max(0, -time), loss = Mathf.Max(0, -row.Impact) + Mathf.Max(0, time);
             row.Worth = Mathf.Round(10 * gain / (gain + loss));
         }
-        // most worth it first
-        rows = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.ThenBy(System.Linq.Enumerable.ThenByDescending(
-            System.Linq.Enumerable.ThenBy(System.Linq.Enumerable.OrderByDescending(rows, r => r.Worth), r => r.Ms >= 0), r => r.Impact), r => r.Ms));
+        // most worth it first, and of equals the cheaper
+        rows = System.Linq.Enumerable.ToArray(System.Linq.Enumerable.ThenByDescending(System.Linq.Enumerable.ThenBy(
+            System.Linq.Enumerable.ThenBy(System.Linq.Enumerable.OrderByDescending(rows, r => r.Worth), r => r.Ms >= 0), r => r.Ms), r => r.Impact));
 
         float[] heights = new float[rows.Length];
         float table = Title + 26 + Margin;

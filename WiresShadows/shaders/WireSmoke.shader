@@ -197,8 +197,8 @@ Shader "Wire/Smoke"
                 float3 ambient = 0;
                 if (!GEOM_TYPE_BRANCH_DETAIL)
                     ambient = _Lux_AmbientMode == 0 ? UNITY_LIGHTMODEL_AMBIENT.rgb : _Lux_AmbientMode == 1 ? LuxThreeColours(v.normal) : LuxSH(v.normal);
-                // GI's own is added per pixel on a puff, here at the corners on the rest
-                o.ambient.rgb = lights + (puff ? ambient * (1 - _WireGiCentre.w) : WireGiAround(world, ambient));
+                // GI's own is added per pixel: a card metres across crosses light and shade
+                o.ambient.rgb = lights + ambient * (1 - _WireGiCentre.w);
                 o.ambient.w = 1;
                 #if !(defined(GEOM_TYPE_FROND) && defined(GEOM_TYPE_MESH))
                     if (!puff) o.ambient.w = WireSunShadow(world);
@@ -265,8 +265,9 @@ Shader "Wire/Smoke"
                 #endif
 
                 c += colour * i.ambient.rgb;
-                // per pixel: a puff's corners can stick out through a roof into the open
-                if (_WireSmoke > 0.5) c += colour * WireGiAround(i.world.xyz, 0);
+                // per pixel: a card's corners can stick out through a roof into the open
+                float3 around = WireGiAround(i.world.xyz, 0);
+                c += colour * around;
                 if (GEOM_TYPE_BRANCH_DETAIL)
                     c += colour * (_Lux_AmbientMode == 1 ? LuxThreeColours(n) : LuxSH(n)) * (1 - _WireGiCentre.w);
                 if (_EMISSION)
@@ -276,7 +277,8 @@ Shader "Wire/Smoke"
                 }
                 // Valheim's fog is always on and exponential. No fog keyword: Unity strips those from bundles.
                 float away = max((1 - i.world.w / _ProjectionParams.y) * _ProjectionParams.z, 0);
-                c = lerp(unity_FogColor.rgb, c, min(exp2(-away * unity_FogParams.y), 1));
+                float fogLit = WireGiFogFrom(around, 0);
+                c = lerp(unity_FogColor.rgb * fogLit, c, min(exp2(-away * unity_FogParams.y), 1));
                 return float4(c, alpha);
             }
             ENDCG

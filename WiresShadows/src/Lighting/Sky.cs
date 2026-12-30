@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using HarmonyLib;
 using UnityEngine;
+using UnityEngine.PostProcessing;
 using UnityEngine.Rendering;
 
 namespace WiresShadows
@@ -19,7 +20,7 @@ namespace WiresShadows
         private static Vector2 s_zoneFrom;
 
         private static ComputeShader s_grid, s_fill;
-        private static Shader s_apply;
+        private static Shader s_apply, s_fogged;
         private static SkyRuntime s_run;
         private static Driver s_driver;
         private static readonly List<ZNetView> s_new = new List<ZNetView>();
@@ -58,7 +59,8 @@ namespace WiresShadows
         private static readonly AccessTools.FieldRef<Heightmap, bool> Distant = AccessTools.FieldRefAccess<Heightmap, bool>("m_isDistantLod");
 
         private static Camera s_camera;
-        private static CommandBuffer s_pass, s_shine;
+        private static CommandBuffer s_pass, s_shine, s_fog;
+        private static PostProcessingBehaviour s_post; // draws Valheim's fog
         private static int s_width, s_height;
 
         // Valheim lets a fifth of the sun and moon through their shadows, to stand in for bounced
@@ -144,8 +146,9 @@ namespace WiresShadows
                     else if (cs.name == "WireSkyFill") s_fill = cs;
                 foreach (Shader s in bundle.LoadAllAssets<Shader>())
                     if (s.name == "Hidden/WireSkyApply") s_apply = s;
+                    else if (s.name == "Hidden/WireFog") s_fogged = s;
             }
-            return s_grid != null && s_fill != null && s_apply != null && s_apply.isSupported;
+            return s_grid != null && s_fill != null && s_apply != null && s_apply.isSupported && s_fogged != null && s_fogged.isSupported;
         }
 
         private static void Start()
@@ -155,7 +158,7 @@ namespace WiresShadows
                 Plugin.Log.LogError("Improved GI: shaders not found or not supported. Valheim's ambient light stays.");
                 return;
             }
-            s_run = new SkyRuntime(s_grid, s_fill, s_apply, GroundRow) { MapPool = ShadowCache.MapPool, Shared = Instancing.Shape };
+            s_run = new SkyRuntime(s_grid, s_fill, s_apply, GroundRow) { MapPool = ShadowCache.MapPool, Shared = Instancing.Shape, FogShader = s_fogged };
             s_nextLights = 0f;
             // what is already standing
             foreach (Heightmap map in UnityEngine.Object.FindObjectsByType<Heightmap>(FindObjectsSortMode.None)) GroundChanged(map);
@@ -269,7 +272,7 @@ namespace WiresShadows
 
         private static void GroundChanged(Heightmap map)
         {
-            if (s_run == null || map == null || Distant(map)) return;
+            if (s_run == null || map == null || !map.gameObject.activeInHierarchy || Distant(map)) return;
             List<float> heights = Heights(map);
             int n = map.m_width + 1;
             if (heights == null || heights.Count < n * n) return;
@@ -280,7 +283,7 @@ namespace WiresShadows
             if (GroundColour.Draw(mesh.sharedMesh, renderer.sharedMaterial, map.transform.localToWorldMatrix, now.At, now.Width * now.Scale, colours =>
                 {
                     s_drawing--;
-                    if (run != s_run || map == null || colours == null) return; // GI went off, or the zone is gone
+                    if (run != s_run || map == null || !map.gameObject.activeInHierarchy || colours == null) return; // GI went off, or the zone is gone
                     now.Colours = colours;
                     GroundReady(now);
                 })) s_drawing++;
@@ -357,6 +360,7 @@ namespace WiresShadows
         private static readonly List<MeshRenderer> s_renderers = new List<MeshRenderer>();
         private static readonly List<MeshRenderer> s_kept = new List<MeshRenderer>();
         private static readonly List<bool> s_groupOn = new List<bool>();
+        private static readonly List<bool> s_groupFull = new List<bool>();
 
         internal static bool Running => s_run != null;
         private static readonly List<LODGroup> s_groups = new List<LODGroup>();
@@ -374,12 +378,24 @@ namespace WiresShadows
         }
 
         // Of each LOD group the simplest level that's still a model: GI's cubes are no finer than 25 cm.
+        // See-through things in full: a crystal wall's simple model is a solid cube.
+        // Rocks in full: a big cliff's simple model bulges more than that past the drawn one, which then
+        // lies inside the rock, in black patches. They have few triangles either way.
         // False: a model isn't the one the list was made from.
         private static bool Keep(Parts.Recipe recipe, bool check)
         {
             s_kept.Clear();
             s_groupOn.Clear();
             foreach (LODGroup group in s_groups) s_groupOn.Add(group.gameObject.activeInHierarchy);
+            s_groupFull.Clear();
+            for (int g = 0; g < s_groups.Count; g++) s_groupFull.Add(false);
+            for (int i = 0; i < s_renderers.Count; i++)
+            {
+                Material m = recipe.In[i] != null ? s_renderers[i].sharedMaterial : null;
+                if (!m || !m.shader || (m.renderQueue < 3000 && Reflections.Util.NameOf(m.shader) != "Custom/StaticRock")) continue;
+                foreach ((int group, int mask) in recipe.In[i])
+                    if ((mask & 1) != 0) s_groupFull[group] = true;
+            }
             for (int i = 0; i < s_renderers.Count; i++)
             {
                 MeshRenderer r = s_renderers[i];
@@ -388,10 +404,32 @@ namespace WiresShadows
                 bool other = false;
                 if (recipe.In[i] != null)
                     foreach ((int group, int mask) in recipe.In[i])
-                        if (s_groupOn[group]) other = (mask & (1 << recipe.Simplest[group])) == 0;
+                        if (s_groupOn[group]) other = (mask & (1 << (s_groupFull[group] ? 0 : recipe.Simplest[group]))) == 0;
                 if (!other) s_kept.Add(r);
             }
             return true;
+        }
+
+        private static readonly List<Collider> s_colliders = new List<Collider>();
+        private static readonly List<SkyRuntime.BoxShape> s_boxes = new List<SkyRuntime.BoxShape>();
+
+        // A building piece's colliders as boxes, mesh ones filled with boxes (SkyRuntime.Fill); none unless
+        // every solid collider gives them. What can be walked through (garlands, rugs) is no wall.
+        private static SkyRuntime.BoxShape[] Boxes(GameObject go, bool natural)
+        {
+            if (natural) return null;
+            int nonsolid = LayerMask.NameToLayer("piece_nonsolid");
+            go.GetComponentsInChildren(false, s_colliders);
+            s_boxes.Clear();
+            foreach (Collider c in s_colliders)
+            {
+                if (!c.enabled || c.isTrigger || c.gameObject.layer == nonsolid) continue;
+                if (c is BoxCollider box) s_boxes.Add(SkyRuntime.BoxOf(box.transform, box.center, box.size));
+                else if (c is MeshCollider shaped && SkyRuntime.Fill(shaped.sharedMesh, shaped.transform.lossyScale) is (Vector3 centre, Vector3 size)[] parts)
+                    foreach (var part in parts) s_boxes.Add(SkyRuntime.BoxOf(shaped.transform, part.centre, part.size));
+                else return null;
+            }
+            return s_boxes.ToArray();
         }
 
         private static void Track(ZNetView view)
@@ -407,7 +445,7 @@ namespace WiresShadows
             }
             var t = go.AddComponent<SkyThing>();
             t.Natural = !go.GetComponent<Piece>();
-            t.Thing = s_run.Add(Renderers(go, Parts.TypeOf(view)), t.Natural);
+            t.Thing = s_run.Add(Renderers(go, Parts.TypeOf(view)), t.Natural, Boxes(go, t.Natural));
             // the point lights it carries, lit or not just now
             foreach (Light light in go.GetComponentsInChildren<Light>(true)) Holds(t, light);
             if (t.Lights.Count > 0) { s_lit.Add(t); s_nextLights = 0f; }
@@ -429,6 +467,8 @@ namespace WiresShadows
         private static MenuScene s_menu;
         private static bool s_menuNew;
         private static float s_menuWater;
+        private static Transform s_menuShot;
+        private static GameObject s_menuThing;
 
         [HarmonyPatch(typeof(MenuScene), "Awake")]
         private static class MenuLoaded
@@ -440,8 +480,14 @@ namespace WiresShadows
         {
             s_menuNew = false;
             s_menuWater = -1e9f;
+            if (s_menuThing) UnityEngine.Object.Destroy(s_menuThing);
             if (s_menu == null) return;
-            var go = new GameObject("WireSky menu");
+            // the ground anew: scenery hidden in the menu leaves its own behind, in squares of another size
+            foreach (Ground g in s_ground.Values) ZoneChanged(g, s_zone);
+            s_ground.Clear();
+            s_run.GroundMoved();
+            foreach (Heightmap map in UnityEngine.Object.FindObjectsByType<Heightmap>(FindObjectsSortMode.None)) GroundChanged(map);
+            var go = s_menuThing = new GameObject("WireSky menu");
             UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(go, s_menu.gameObject.scene); // goes when the menu does
             var t = go.AddComponent<SkyThing>();
             t.Natural = true;
@@ -453,12 +499,33 @@ namespace WiresShadows
                     string shader = r.sharedMaterial && r.sharedMaterial.shader ? Reflections.Util.NameOf(r.sharedMaterial.shader) : "";
                     if (shader == "Custom/Water") s_menuWater = r.transform.position.y;
                     // the ground is read from its heights, and the clouds stand round everything
-                    else if (shader != "Custom/SkyObject" && !r.GetComponentInParent<Heightmap>() && !r.GetComponentInParent<Character>()) all.Add(r);
+                    else if (shader != "Custom/SkyObject" && shader != "Custom/Clouds" && !r.GetComponentInParent<Heightmap>() && !r.GetComponentInParent<Character>()) all.Add(r);
                 }
                 foreach (Light light in root.GetComponentsInChildren<Light>(true)) Holds(t, light);
             }
             t.Thing = s_run.Add(all, true);
             if (t.Lights.Count > 0) { s_lit.Add(t); s_nextLights = 0f; }
+        }
+
+        // Lightning: a flickering light with no place, only a direction, that isn't the sun or moon.
+        // Its direction is set after it wakes, so it is taken up at the end of the frame.
+        private static Light s_flash;
+        private static bool s_struck;
+
+        internal static void Flickering(LightFlicker flicker)
+        {
+            Light light = flicker.GetComponent<Light>();
+            if (light == null || light.type != LightType.Directional || light == Sun) return;
+            s_flash = light;
+            s_struck = true;
+        }
+
+        private static void Flash()
+        {
+            bool lit = s_flash != null && s_flash.isActiveAndEnabled;
+            if (s_struck && lit) s_run.Strike(-s_flash.transform.forward);
+            s_struck = false;
+            s_run.Flashing(lit ? s_flash.color * s_flash.intensity : Color.black);
         }
 
         // the sun or moon, Valheim's ambient colour, and the point lights that are on round the player
@@ -511,6 +578,15 @@ namespace WiresShadows
         // what SkyRuntime.Lighting takes about a light's shadow cube
         private static void Map(Light light, List<Vector4> into)
         {
+            // A spot in a dungeon or cave is Valheim's daylight from outside: a hole in the roof, the way
+            // out. The grid lets it fill its cone with nothing in its way (tier -2: WireSkyGrid, Light).
+            if (light.type == LightType.Spot && Character.InInterior(light.transform.position))
+            {
+                Vector3 way = light.transform.forward;
+                into.Add(new Vector4(way.x, way.y, way.z, Mathf.Cos(0.5f * light.spotAngle * Mathf.Deg2Rad)));
+                into.Add(new Vector4(0f, -2f, 0f, 0f));
+                return;
+            }
             bool has = ShadowCache.MapOf(light, out Vector3 center, out float range, out int tier, out int cube, out int stamp);
             into.Add(has ? new Vector4(center.x, center.y, center.z, 1f / Mathf.Max(0.01f, range)) : Vector4.zero);
             into.Add(has ? new Vector4(cube, tier, stamp, 0f) : new Vector4(0f, -1f, 0f, 0f));
@@ -554,10 +630,17 @@ namespace WiresShadows
         {
             if (t == null || t.Thing == null) return;
             List<MeshRenderer> renderers = Renderers(t.gameObject, Parts.TypeOf(t.GetComponent<ZNetView>()));
+            // rooms and ruins that have come in since bring lamps of their own
+            if (t.Again)
+            {
+                foreach (Light light in t.GetComponentsInChildren<Light>(true))
+                    if (!t.Lights.Contains(light)) Holds(t, light);
+                if (t.Lights.Count > 0) { s_lit.Add(t); s_nextLights = 0f; }
+            }
             if (!t.Again && SkyRuntime.Signature(renderers) == t.Thing.Signature) return;
             t.Again = false;
             s_run.Remove(t.Thing);
-            t.Thing = s_run.Add(renderers, t.Natural);
+            t.Thing = s_run.Add(renderers, t.Natural, Boxes(t.gameObject, t.Natural));
         }
 
         internal static void Changed(Component c)
@@ -635,6 +718,9 @@ namespace WiresShadows
                         try { Read(t); } catch (System.Exception e) { Plugin.Log.LogError(e); }
                     s_changed.Clear();
                 }
+                // a mod can build the menu's scenery anew (MenuScenes): the camera's marker moves with it
+                Transform shot = s_menu != null && FejdStartup.instance != null ? FejdStartup.instance.m_cameraMarkerMain : null;
+                if (shot != s_menuShot) { s_menuShot = shot; s_menuNew = true; }
                 if (s_menuNew) TrackMenu();
                 if (s_doors.Count > 0) Doors();
                 Player player = Player.m_localPlayer;
@@ -645,6 +731,7 @@ namespace WiresShadows
                 SkyTone.Frame(camera, Sun);
                 Lighting(at);
                 Movers(at);
+                Flash();
                 s_run.Water = ZoneSystem.instance ? ZoneSystem.instance.m_waterLevel : s_menu != null ? s_menuWater : -1e9f;
                 s_run.Hidden = ShadowCache.ScreenOpaque(); // Shadows finishes its maps behind it too
                 // behind the loading screen the ground's colours are waited for, so it's filled once
@@ -683,25 +770,29 @@ namespace WiresShadows
             s_height = camera.pixelHeight;
             s_pass = s_run.Commands(s_width, s_height);
             camera.AddCommandBuffer(CameraEvent.BeforeReflections, s_pass);
+            // after the fog, before anything see-through: that takes its own fog as it is drawn
+            s_post = camera.GetComponent<PostProcessingBehaviour>();
+            s_fog = s_run.FogCommands(s_width, s_height);
+            camera.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, s_fog);
             Shine();
             AmbientOcclusion.ForGI(camera);
         }
 
-        // The sky's shine in the reflections buffer. Not while the water's reflections are on: their pass over the
-        // solid surfaces takes the probes' light out again, shaded or not, and puts what's round each spot there.
+        // The sky's shine in the reflections buffer, shut out where its light doesn't come. The water's reflections
+        // pass, over solid surfaces, puts what's round each spot there as bright as it finds that buffer.
         private static void Shine()
         {
-            bool wanted = !Reflections.Reflect.Replaces(s_camera);
-            if (wanted == (s_shine != null)) return;
-            if (wanted)
-            {
-                s_shine = s_run.ShineCommands();
-                s_camera.AddCommandBuffer(CameraEvent.AfterReflections, s_shine);
-                return;
-            }
+            if (s_shine != null) return;
+            s_shine = s_run.ShineCommands();
+            s_camera.AddCommandBuffer(CameraEvent.AfterReflections, s_shine);
+        }
+
+        // behind whatever else was put at that point since
+        internal static void ShineLast()
+        {
+            if (s_shine == null || s_camera == null) return;
             s_camera.RemoveCommandBuffer(CameraEvent.AfterReflections, s_shine);
-            s_shine.Release();
-            s_shine = null;
+            s_camera.AddCommandBuffer(CameraEvent.AfterReflections, s_shine);
         }
 
         private static void Detach()
@@ -714,7 +805,10 @@ namespace WiresShadows
             {
                 s_camera.RemoveCommandBuffer(CameraEvent.BeforeReflections, s_pass);
                 if (s_shine != null) s_camera.RemoveCommandBuffer(CameraEvent.AfterReflections, s_shine);
+                s_camera.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, s_fog);
             }
+            s_fog.Release();
+            s_fog = null;
             s_shine?.Release();
             s_shine = null;
             s_pass.Release();
@@ -724,7 +818,9 @@ namespace WiresShadows
 
         private static void PreRender(Camera camera)
         {
-            if (camera == s_camera && s_run != null) s_run.Frame(camera, RenderSettings.ambientLight, 1f, SkyLight);
+            if (camera != s_camera || s_run == null) return;
+            s_run.Fogged = s_post && s_post.enabled && s_post.profile && s_post.profile.fog.enabled;
+            s_run.Frame(camera, RenderSettings.ambientLight, 1f, SkyLight);
         }
 
         // ---- what changes ----

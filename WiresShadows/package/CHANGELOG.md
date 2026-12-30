@@ -1,3 +1,20 @@
+## 1.1.0
+
+* Added: with global illumination on, lightning lights up rooms through their openings.
+* Added: with it on, light coming through leaves takes on their colour.
+* Changed: global illumination is reworked: cleaner, quicker to show building and lights, and it fades in.
+* Changed: with it on, dungeons and caves are readable, daylight through cave roofs and exits lights what is around it, fog is only as bright as the light where it is, and mist is lit across its surface.
+* Changed: cloud shadows are much lighter, and under overcast and rain skies they follow how thick the cloud is, which lets sun through in the Ashlands.
+* Fixed: with global illumination on, stutters when something new comes into view.
+* Changed: with it on, dark places are tinted toward Valheim's bluish shade rather than painted over with it, so coloured light still shows there.
+* Changed: with it on, while you move, a change's effect further off shows once you stand still.
+* Changed: lamps and their shadows fade in and out in 0.15 seconds.
+* Fixed: shadows and global illumination are ready when the loading screen lifts, and far lamps have shadows without you walking up.
+* Fixed: with global illumination on, the light at cave and dungeon exits, lamps in dungeon rooms, and Object SSR in closed rooms.
+* Fixed: with global illumination on, crystal walls let light through.
+* Fixed: with global illumination on, dark patches on floors, and MenuScenes' menu scenes are lit correctly.
+* Fixed: ambient occlusion trails behind moving things, and errors with SteadyFrame 1.5.0.
+
 ## 1.0.0
 
 * New: global illumination (off by default): light and colour bounce off surfaces, and smoke, mist, rain and snow are lit by it.
@@ -172,7 +189,7 @@
 * Performance: lights of passing effects (a boss's fire, spells, death and summoning effects) no longer get cached shadows. Each drew a whole shadow map the moment it appeared, for something gone in seconds. The Dverger staff's fire keeps Valheim's shadows.
 * Performance: less repeated work each frame. Flicker culling reads the camera and your position once for all lights instead of once for each, lights in one pass drops lights you cannot see before reading the rest of them, and each light position is read once instead of three times. Small, not measured.
 * Fixed: chopped trees and mined or broken rocks left their shadows behind in the light of nearby fires, and a felled log could leave one in mid-air.
-* Fixed: turning Enabled off left rain, snow and mist on the mod's shader, without the light of nearby fires. 
+* Fixed: turning Enabled off left rain, snow and mist on the mod's shader, without the light of nearby fires.
 * Fixed: the Improved AO description said it runs at full resolution. It runs at the resolution Valheim uses.
 * README and setting texts reworded, and the README shows one image per feature with what to look for.
 

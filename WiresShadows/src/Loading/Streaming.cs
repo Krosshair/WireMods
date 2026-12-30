@@ -23,10 +23,70 @@ namespace WiresShadows
 
         // ---- leaving
 
-        // Things leave range when you go to another zone. Between that and the last of them gone, what's
-        // over a round's share is put on the list of what stays, so whichever code does the removing
-        // (Valheim's, or a mod's in its place) leaves it for a later round. Nothing is remembered: what
-        // is back in range by then stays.
+        // Valheim goes through everything loaded at every look for what's out of range. Something can
+        // only be that after you changed zone, or if it moved, appeared or stopped being distant since:
+        // here everything is gone through once per zone, and those few as they come.
+        private static readonly List<ZDO> Changed = new List<ZDO>();
+        private static readonly Queue<ZDO> Leaving = new Queue<ZDO>(); // out of range, not taken away yet
+        // how many of the changes were there when this look's lists were made: one that comes while its
+        // objects are being made can leave something the lists still have, so it waits for the next
+        private static int s_listed;
+
+        private static void MayLeave(ZDO zdo)
+        {
+            if (s_ready && zdo.Created && Plugin.UseShader.Value) Changed.Add(zdo);
+        }
+
+        // false: another mod has a say in what stays loaded, so Valheim's removal (or its) runs
+        internal static bool Unload(ZNetScene scene, List<ZDO> near, List<ZDO> distant)
+        {
+            if (!s_ready || ZNet.instance == null) return false;
+            Vector2s zone = ZoneSystem.GetZone(ZNet.instance.GetReferencePosition());
+            SimulationDistance distance = ZNet.instance.GetSyncedSimulationDistance();
+            bool all = scene != s_scene || zone != s_zone || !distance.Equals(s_distance);
+            if (!all && s_listed == 0 && Leaving.Count == 0) return true;
+            s_scene = scene; s_zone = zone; s_distance = distance;
+
+            // Valheim's mark is the frame's last 8 bits: what's asked about is cleared first, or an old
+            // mark can pass for this one
+            Dictionary<ZDO, ZNetView> there = Instances(scene);
+            byte mark = (byte)(Time.frameCount & 0xFF), other = (byte)(mark + 1);
+            if (all) { Leaving.Clear(); foreach (ZDO zdo in there.Keys) zdo.TempRemoveEarmark = other; }
+            for (int i = 0; i < s_listed; i++) Changed[i].TempRemoveEarmark = other;
+            foreach (ZDO zdo in Leaving) zdo.TempRemoveEarmark = other;
+            foreach (ZDO zdo in near) zdo.TempRemoveEarmark = mark;
+            foreach (ZDO zdo in distant) zdo.TempRemoveEarmark = mark;
+            if (all)
+                foreach (ZDO zdo in there.Keys) { if (zdo.TempRemoveEarmark != mark) Leaving.Enqueue(zdo); }
+            else
+                for (int i = 0; i < s_listed; i++)
+                    if (Changed[i].TempRemoveEarmark != mark && there.ContainsKey(Changed[i])) Leaving.Enqueue(Changed[i]);
+            Changed.RemoveRange(0, s_listed);
+            s_listed = 0;
+
+            if (Leaving.Count > 0) ShadowCache.LightsStaying(mark);
+            int now = Math.Max(Leaving.Count / Part, InLoadingScreen(scene) ? LeastLoading : Least);
+            while (now > 0 && Leaving.Count > 0)
+            {
+                ZDO zdo = Leaving.Dequeue();
+                if (zdo.TempRemoveEarmark == mark || !there.TryGetValue(zdo, out ZNetView view)) continue; // back, or gone
+                if (view != null)
+                {
+                    // as ZNetScene.RemoveObjects
+                    if (view.GetZDO() != null) view.ResetZDO(); // (one without would throw)
+                    UnityEngine.Object.Destroy(view.gameObject);
+                    if (!zdo.Persistent && zdo.IsOwner()) ZDOMan.instance.DestroyZDO(zdo);
+                    now--;
+                }
+                there.Remove(zdo);
+            }
+            s_more = Leaving.Count > 0;
+            return true;
+        }
+
+        // With another mod's say: between you changing zone and the last of what left gone, what's over a
+        // round's share is put on the list of what stays, so whichever code does the removing leaves it
+        // for a later round. Nothing is remembered: what is back in range by then stays.
         private static readonly List<ZDO> Out = new List<ZDO>();
         private static ZNetScene s_scene;
         private static Vector2s s_zone;
@@ -40,14 +100,9 @@ namespace WiresShadows
             if (ZNet.instance == null) return 0;
             Vector2s zone = ZoneSystem.GetZone(ZNet.instance.GetReferencePosition());
             SimulationDistance distance = ZNet.instance.GetSyncedSimulationDistance();
-            bool same = !s_more && scene == s_scene && zone == s_zone && distance.Equals(s_distance);
-            byte mark = (byte)(Time.frameCount & 0xFF); // as RemoveObjects marks what's in range, right after this
-            // Only the frame's last 8 bits: something out of range could still have the same mark from long
-            // ago, and stay until the next look. There may be none for a while after this one (SkipLook).
-            if (!same || s_waiting == 0)
-                foreach (ZDO there in Instances(scene).Keys) there.TempRemoveEarmark = (byte)(mark + 1);
-            if (same) return 0;
+            if (!s_more && scene == s_scene && zone == s_zone && distance.Equals(s_distance)) return 0;
             s_scene = scene; s_zone = zone; s_distance = distance;
+            byte mark = (byte)(Time.frameCount & 0xFF); // as RemoveObjects marks what's in range, right after this
 
             foreach (ZDO zdo in near) zdo.TempRemoveEarmark = mark;
             foreach (ZDO zdo in distant) zdo.TempRemoveEarmark = mark;
@@ -162,7 +217,7 @@ namespace WiresShadows
         [HarmonyPatch(typeof(ZNetScene), nameof(ZNetScene.Shutdown))]
         private static class Closed
         {
-            private static void Postfix() { Forget(); s_more = s_idle = false; s_scene = null; }
+            private static void Postfix() { Forget(); Changed.Clear(); Leaving.Clear(); s_listed = 0; s_more = s_idle = false; s_scene = null; }
         }
     }
 
@@ -178,11 +233,15 @@ namespace WiresShadows
         internal static bool IsUnloading(Component c) =>
             !ReferenceEquals(c, null) && Unloaded.Contains(c);
 
-        private static void Prefix(ZNetScene __instance, List<ZDO> currentNearObjects, List<ZDO> currentDistantObjects, out int __state)
+        private static bool Prefix(ZNetScene __instance, List<ZDO> currentNearObjects, List<ZDO> currentDistantObjects, out int __state)
         {
             if (Unloaded.Count > 0) Unloaded.Clear();
             s_removing = true;
-            __state = Plugin.UseShader.Value ? Streaming.HoldBack(__instance, currentNearObjects, currentDistantObjects) : 0;
+            __state = 0;
+            if (!Plugin.UseShader.Value) { Streaming.LookAfresh(); return true; }
+            if (Streaming.Unload(__instance, currentNearObjects, currentDistantObjects)) return false;
+            __state = Streaming.HoldBack(__instance, currentNearObjects, currentDistantObjects);
+            return true;
         }
 
         private static void Finalizer(List<ZDO> currentDistantObjects, int __state)

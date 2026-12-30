@@ -20,7 +20,7 @@ namespace WiresShadows
     {
         public const string Guid = "wire.valheim.shadows";
         public const string Name = "Wire's Shadows";
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
 
         private const string BundleResource = "wiresshadows.bundle"; // the shaders, built into the DLL
 
@@ -35,6 +35,8 @@ namespace WiresShadows
         internal static bool BenchNoMoving = false;
         // How near a light has to be for a shadow map, and a moving thing for its shadows.
         internal const float LightDistance = 150f, MovingDistance = 60f;
+        // How long a lamp and its shadows take to fade in or out (Valheim's: a second).
+        internal const float FadeSeconds = 0.15f;
 
         internal static ConfigEntry<bool> ImprovedGI;
         internal static ConfigEntry<bool> ModAO;

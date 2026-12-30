@@ -37,12 +37,23 @@ namespace WiresShadows
         private static void All()
         {
             s_seen.Clear();
-            foreach (Material m in Resources.FindObjectsOfTypeAll<Material>()) Take(m);
+            foreach (ParticleSystemRenderer r in Resources.FindObjectsOfTypeAll<ParticleSystemRenderer>()) Take(r);
+            foreach (Smoke puff in Resources.FindObjectsOfTypeAll<Smoke>()) Take(puff.GetComponent<Renderer>());
+            foreach (Material m in Resources.FindObjectsOfTypeAll<Material>()) Take(m, false);
         }
 
-        private static void Take(Material m)
+        private static void Take(Renderer r)
         {
-            if (m == null || !s_seen.Add(m.GetInstanceID())) return;
+            if (r == null) return;
+            bool particle = r is ParticleSystemRenderer || r.GetComponent<Smoke>() != null;
+            r.GetSharedMaterials(s_materials);
+            foreach (Material m in s_materials) Take(m, particle);
+        }
+
+        // particle: the material was found on a particle system or a puff of smoke
+        private static void Take(Material m, bool particle)
+        {
+            if (m == null || s_seen.Contains(m.GetInstanceID())) return;
             Shader theirs = m.shader;
             if (theirs == null) return;
             if (!s_ours.TryGetValue(theirs, out Shader ours))
@@ -56,6 +67,10 @@ namespace WiresShadows
                 if (ours != null && !ours.isSupported) ours = null;
                 s_ours[theirs] = ours;
             }
+            // Custom/LitParticles is also on plain meshes, like the sheet of daylight at a dungeon's way
+            // out. That is a picture of outside, not something in the air: it stays Valheim's.
+            if (ours == ShadowCache.LitParticlesShader && !particle) return; // not noted: particles may bring it later
+            s_seen.Add(m.GetInstanceID());
             if (ours == null) return;
             // rocks, splinters and leaves are drawn with the world and have its light
             if (ours == Splash && m.renderQueue <= 2500) return;
@@ -114,11 +129,7 @@ namespace WiresShadows
         {
             if (!s_on || at == null) return;
             at.GetComponentsInChildren(true, s_renderers);
-            foreach (Renderer r in s_renderers)
-            {
-                r.GetSharedMaterials(s_materials);
-                foreach (Material m in s_materials) Take(m);
-            }
+            foreach (Renderer r in s_renderers) Take(r);
             s_renderers.Clear();
             s_materials.Clear();
         }

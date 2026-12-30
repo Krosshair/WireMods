@@ -169,6 +169,9 @@ Shader "Hidden/WireScreenReflections"
     }
 
     #include "WireWalk.cginc"
+    Texture2D<float> _WireSkyShine;  // how much of the sheen GI leaves, per pixel (WireSkyApply.shader)
+    float _WireShineCut;             // 1 while it does
+    float SheenLeft(int2 p) { return _WireShineCut > 0 ? _WireSkyShine.Load(int3(p, 0)) : 1; }
     float3 WorldNormal(int2 p) { return normalize(_CameraGBufferTexture2.Load(int3(p, 0)).xyz * 2 - 1); }
     // The water's shape and ripples (pass 5).
     sampler2D _WireWaves;            // the water's ripple normal map
@@ -213,8 +216,9 @@ Shader "Hidden/WireScreenReflections"
         {
             a = (xz - _CloudOffset.xz * 2500) * _WireCloudRain.x + wobble;
             b = (xz - _CloudOffset.xz * 1731) * _WireCloudRain.x + wobble;
-            float rain = saturate(tex2Dlod(_WireCloudRainTex, float4(a, 0, 0)).a * tex2Dlod(_WireCloudRainTex, float4(b, 0, 0)).a * _WireCloudRain.y);
-            alpha = lerp(alpha, 1, rain);
+            // under the rain layer, its thickness (WireToonDeferredShading.shader)
+            float thick = tex2Dlod(_WireCloudRainTex, float4(a, 0, 0)).a * tex2Dlod(_WireCloudRainTex, float4(b, 0, 0)).a;
+            alpha = lerp(alpha, thick, saturate(_WireCloudRain.y));
         }
         return alpha;
     }
@@ -881,7 +885,7 @@ Shader "Hidden/WireScreenReflections"
                         // 4 of the 16 pixels under this one, evenly spread
                         int2 q = min(int2(pos.xy) * 4 + int2(x, y) * 2 + 1, int2(_WireFull.xy) - 1);
                         if (EyeAt(q) >= _ProjectionParams.z) continue;
-                        float3 c = max(_WireColour.Load(int3(q, 0)).rgb - _WireProbe.Load(int3(q, 0)).rgb, 0);
+                        float3 c = max(_WireColour.Load(int3(q, 0)).rgb - _WireProbe.Load(int3(q, 0)).rgb * SheenLeft(q), 0);
                         sum += float4(c, 1) / (1 + Luma(c));
                     }
                 return sum / 4;
@@ -905,6 +909,7 @@ Shader "Hidden/WireScreenReflections"
                 // (without a sky yet, Valheim's probe stays)
                 if (eye >= _ProjectionParams.z) return 0;
                 float3 probe = _WireProbe.Load(int3(full, 0)).rgb;
+                float left = SheenLeft(full);
                 float4 g0 = _CameraGBufferTexture0.Load(int3(full, 0));
                 float4 g1 = _CameraGBufferTexture1.Load(int3(full, 0));
                 float3 nw = WorldNormal(full);
@@ -916,9 +921,12 @@ Shader "Hidden/WireScreenReflections"
                 float grazing = saturate(smooth + max(max(g1.r, g1.g), g1.b));
                 float3 fresnel = lerp(g1.rgb, grazing.xxx, pow(1 - saturate(dot(nw, toEye)), 5));
                 float3 shows = fresnel * g0.a / (r2 * r2 + 1);
-                // the colour from round the spot, as bright as what Valheim put there
+                // The colour from round the spot. Where the sky's sheen gets in, as bright as what Valheim put there; where GI
+                // shuts it out, what is round the spot reflects at its own brightness instead, no brighter than that.
                 float3 round = Round(uv, eye) * shows;
-                return float4((round * (Luma(probe) / max(Luma(round), 1e-6)) - probe) * _WireLustreStrength.x, 0);
+                float sky = Luma(probe);
+                float bright = lerp(min(Luma(round), sky), sky, left);
+                return float4((round * (bright / max(Luma(round), 1e-6)) - probe * left) * _WireLustreStrength.x, 0);
             }
             ENDCG
         }

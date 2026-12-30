@@ -12,6 +12,7 @@ Shader "Hidden/WireSkyApply"
 
         CGINCLUDE
         #include "UnityCG.cginc"
+        #define WIRE_GI_WALLS
         #include "WireGi.cginc"
         Texture2D _CameraGBufferTexture0;
         Texture2D<float> _WireSkyDepth;
@@ -20,6 +21,10 @@ Shader "Hidden/WireSkyApply"
         float4 _Screen;          // pixels
         float4 _Ambient;
         float _WireMultiBounce;  // Multi-bounce AO is on
+        // how far the sky's shine comes through at each pixel: worked out with the light, off the same probes
+        // and wall checks, and put on the reflections by the last pass
+        RWTexture2D<float> _WireSkyShineOut : register(u1);
+        Texture2D<float> _WireSkyShine;
 
         float4 vert(uint id : SV_VertexID) : SV_Position
         {
@@ -34,18 +39,45 @@ Shader "Hidden/WireSkyApply"
             return _WireMultiBounce > 0.5 ? max(v, ((v * a + b) * v + c) * v) : v;
         }
 
+        float3 World(int2 p, float d)
+        {
+            float4 w = mul(_InvViewProj, float4((p + 0.5) / _Screen.xy * 2 - 1, d, 1));
+            return w.xyz / w.w;
+        }
+
+        // The way off the surface as it is built, from the depth beside it (on each axis the neighbour on
+        // the same face). The stored normal carries the normal map's tilt, and stepping off along that
+        // walks the lookup up into a ledge or a tread, where only dark probes are.
+        float3 Built(int2 p, float3 at)
+        {
+            float3 side[2];
+            for (int i = 0; i < 2; i++)
+            {
+                int2 step = i == 0 ? int2(1, 0) : int2(0, 1);
+                float3 a = World(p + step, _WireSkyDepth.Load(int3(p + step, 0))) - at;
+                float3 b = at - World(p - step, _WireSkyDepth.Load(int3(p - step, 0)));
+                side[i] = dot(a, a) < dot(b, b) ? a : b;
+            }
+            float3 n = normalize(cross(side[0], side[1]));
+            return dot(n, _WorldSpaceCameraPos - at) < 0 ? -n : n;
+        }
+
         float3 Change(float4 at)
         {
             int3 p = int3(at.xy, 0);
             float d = _WireSkyDepth.Load(p);
-            if (d <= 0) return 0;
+            if (d <= 0) { _WireSkyShineOut[p.xy] = 1; return 0; }
             float4 world = mul(_InvViewProj, float4(at.xy / _Screen.xy * 2 - 1, d, 1));
             float3 surfaceAt = world.xyz / world.w;
             float3 n = normalize(_WireSkyNormal.Load(p).xyz * 2 - 1);
-            float3 light;
-            float share = WireGiArrives(surfaceAt, n, n, light);
-            light = lerp(_WireGiSky.rgb, share > 0 ? light : 0, share);
+            float3 m = reflect(normalize(surfaceAt - _WorldSpaceCameraPos), n);
+            float3 light, mirrored;
+            float share = WireGiArrives(surfaceAt, Built(p.xy, surfaceAt), n, m, light, mirrored);
             const float3 grey = float3(0.2126, 0.7152, 0.0722);
+            // under an open sky all the shine, in a shut room next to none
+            float shine = saturate(dot(mirrored, grey) / max(dot(_Ambient.rgb, grey), 1e-4));
+            _WireSkyShineOut[p.xy] = share > 0 ? lerp(1, shine, share * _WireGiCentre.w) : 1;
+            light = lerp(_WireGiSky.rgb, share > 0 ? light : 0, share);
             float4 surface = _CameraGBufferTexture0.Load(p);
             float3 ambient = surface.rgb * surface.a * _Ambient.rgb;
             // tinted (WireGi.cginc) but the surface as bright as before: weighed after its own colour, or brown
@@ -89,22 +121,7 @@ Shader "Hidden/WireSkyApply"
             #pragma fragment frag
             #pragma target 4.5
 
-            float4 frag(float4 at : SV_Position) : SV_Target
-            {
-                int3 p = int3(at.xy, 0);
-                float d = _WireSkyDepth.Load(p);
-                if (d <= 0) return 1;
-                float4 world = mul(_InvViewProj, float4(at.xy / _Screen.xy * 2 - 1, d, 1));
-                float3 surfaceAt = world.xyz / world.w;
-                float3 n = normalize(_WireSkyNormal.Load(p).xyz * 2 - 1);
-                float3 m = reflect(normalize(surfaceAt - _WorldSpaceCameraPos), n);
-                float3 light;
-                float share = WireGiArrives(surfaceAt, n, m, light);
-                if (share <= 0) return 1;
-                const float3 grey = float3(0.2126, 0.7152, 0.0722);
-                float seen = saturate(dot(light, grey) / max(dot(_Ambient.rgb, grey), 1e-4));
-                return lerp(1, seen, share * _WireGiCentre.w);
-            }
+            float4 frag(float4 at : SV_Position) : SV_Target { return _WireSkyShine.Load(int3(at.xy, 0)).xxxx; }
             ENDCG
         }
     }
