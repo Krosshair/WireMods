@@ -144,15 +144,13 @@ namespace WiresNativeCursorSupport
                 ? CallWindowProc(s_previous, hwnd, msg, wp, lp)
                 : DefWindowProc(hwnd, msg, wp, lp);
 
-            // Unity/Proton can replace the native cursor while processing mouse
-            // input without issuing WM_SETCURSOR. Restore ours after the game's
-            // window procedure, but only when the handle actually changed.
-            // This runs on mouse input events, not every rendered frame.
+            // Unity puts the game's cursor back on every mouse move, focused or not (also
+            // without a WM_SETCURSOR, e.g. under Proton). Restore ours after its window
+            // procedure, only when the handle actually changed.
             if (s_hooked && s_enabled && hwnd == s_hwnd &&
                 (msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP ||
                  msg == WM_RBUTTONUP || msg == WM_MBUTTONUP || msg == WM_XBUTTONUP) &&
-                Cursor.visible && Cursor.lockState != CursorLockMode.Locked &&
-                GetForegroundWindow() == hwnd)
+                Cursor.visible && Cursor.lockState != CursorLockMode.Locked)
             {
                 IntPtr handle = s_handles[(int)s_kind];
                 if (handle == IntPtr.Zero) handle = s_handles[0];
@@ -203,7 +201,6 @@ namespace WiresNativeCursorSupport
         [DllImport("user32.dll")] private static extern bool DestroyCursor(IntPtr cursor);
         [DllImport("user32.dll")] private static extern IntPtr SetCursor(IntPtr cursor);
         [DllImport("user32.dll")] private static extern IntPtr GetCursor();
-        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr CallWindowProc(IntPtr old, IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr DefWindowProc(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]

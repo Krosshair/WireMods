@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.4.6
+- Fixed: Valheim's cursor showed when the mouse was over the game window while another window had focus.
+
 ## 0.4.5
 - Fixed: the cursor could remain visible when Valheim hides it on native Linux.
 
