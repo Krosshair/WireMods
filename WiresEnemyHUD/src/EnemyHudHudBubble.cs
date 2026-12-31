@@ -93,6 +93,15 @@ namespace EnemyHudRework
                 else _hudBubbleFast = bar;
                 PrepareBubbleFill(bar);
             }
+            // The gray trail waits and drains like your health bar's yellow one
+            // (the eitr bar's own starts sooner and runs twice as fast).
+            if (_hudBubbleSlow != null && hud.m_healthBarSlow != null)
+            {
+                _hudBubbleSlow.m_smoothDrain = hud.m_healthBarSlow.m_smoothDrain;
+                _hudBubbleSlow.m_smoothFill = hud.m_healthBarSlow.m_smoothFill;
+                _hudBubbleSlow.m_smoothSpeed = hud.m_healthBarSlow.m_smoothSpeed;
+                _hudBubbleSlow.m_changeDelay = hud.m_healthBarSlow.m_changeDelay;
+            }
             _hudBubbleLength = -1f;
             _hudBubble = rect;
             SetLength(length);

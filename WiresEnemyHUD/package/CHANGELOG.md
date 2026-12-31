@@ -1,3 +1,6 @@
+## 1.1.1
+- The gray trail behind bubble bars now behaves just like the yellow one behind the health bar.
+
 ## 1.1.0
 - New, off by default: Parry prediction, under Hit predictions. Just before a hit your parry would hold, the attacker's stagger bar fills, gray, or blue with High contrast. It takes your shield or weapon, blocking skill, stagger and stamina into account. Bosses and archers' arrows get no cue.
 

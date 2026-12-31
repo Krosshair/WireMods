@@ -363,7 +363,7 @@ namespace EnemyHudRework
                 if (b.Fast == null) { UnityEngine.Object.Destroy(root); return null; }
                 if (!b.Fast.gameObject.activeSelf) b.Fast.gameObject.SetActive(true);
                 b.Fast.SetColor(BubbleColor);
-                if (b.Slow != null) b.Slow.SetColor(BubbleTrail);
+                if (b.Slow != null) SetBarColor(b.Slow, BubbleTrail);
                 b.Frame = Child(b.Rect, "darken");
                 EnemyHudReworkPlugin.Capture(b.Frame, out b.FrameOriginal);
                 root.SetActive(false);
