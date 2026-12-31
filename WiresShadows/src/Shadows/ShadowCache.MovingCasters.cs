@@ -34,6 +34,7 @@ namespace WiresShadows
         {
             AfterLeaving();
             SearchRead(); // last frame's worker-thread search (ShadowCache.Jobs)
+            AfterArrivals();
             if (s_newLights.Count > 0) LightsTogether();
             LateUpdateWork();
             if (_active) SearchSchedule();
@@ -42,7 +43,7 @@ namespace WiresShadows
         private void LateUpdateWork()
         {
             // Turning the camera brings other lights on screen: re-rank the
-            // slots now instead of at the next 1 s Reassign.
+            // slots.
             Camera view = Utils.GetMainCamera();
             bool reassignedForTurn = false;
             if (_active && view != null && Time.time >= _nextTurnReassign && Vector3.Dot(view.transform.forward, _lastForward) < TurnDot && !Loading())
@@ -65,7 +66,8 @@ namespace WiresShadows
                 bool activation = _activationReassign;
                 _activationReassign = false;
                 if (reassignedForTurn) _reassignSoon = false;
-                else if (_active && (activation || loading || TeleportStreaming() || Time.time >= _nextTurnReassign))
+                // (also while off: this is what switches it on. No camera yet: asked again next frame)
+                else if (view != null && (activation || loading || TeleportStreaming() || Time.time >= _nextTurnReassign))
                 {
                     _reassignSoon = false;
                     _nextTurnReassign = Time.time + 0.25f;
@@ -149,13 +151,8 @@ namespace WiresShadows
                 }
             }
 
-            if (Time.frameCount % 60 == 0)
-            {
-                Items.RemoveAll(it => it == null);
-                ReviewResting();
-                CleanupDroppedItems();
-                ReviewFarItems(main.transform.position);
-            }
+            if (Stirred.Count > 0) ReviewStirred();
+            if (FarItems.Count > 0 && FarMayBeNear(main.transform.position)) ReviewFarItems(main.transform.position);
             Vector3 cameraPosition = main.transform.position;
             // what moving shadows are judged by: you (your character), not where the camera points
             Vector3 focus = Player.m_localPlayer != null ? Player.m_localPlayer.transform.position : cameraPosition;
@@ -508,6 +505,7 @@ namespace WiresShadows
                 // what was broken is gone (Unity removes it before drawing).
                 FindChanges();
                 if (s_additions.Count > 0) DrawAdditions();
+                if (_unseen && cam.worldToCameraMatrix != _unseenFrom) Turned(cam);
                 if (s_redrawNow) { s_redrawNow = false; RedrawNow(); }
             }
             finally

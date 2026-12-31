@@ -31,9 +31,11 @@ namespace WiresShadows
         private static int s_drawing; // zones whose ground colours are on their way back
         private static readonly HashSet<SkyThing> s_lit = new HashSet<SkyThing>();
         private static readonly List<Vector4> s_points = new List<Vector4>();
-        private static float s_nextLights;
-        private const float Look = 1f; // seconds between looks round the lights and see-through things
-        private static float s_nextLook; // the see-through things
+        // the lamps are read again only when told one has changed, or you've gone far enough that one without
+        // a distance of its own could be in or out of GI's reach
+        private static bool s_relamp = true;
+        private static Vector3 s_lampsFrom;
+        private static float s_lampsRoom;
         // The lamps in s_points, and the colour each is handed to the bounced light at: the most it
         // has shone, so that dimming, flicker and changes of colour need no ray cast again (w: the bit
         // a probe marks it by, its own for 32 lamps in a row).
@@ -164,7 +166,7 @@ namespace WiresShadows
                 return;
             }
             s_run = new SkyRuntime(s_grid, s_fill, s_apply, GroundRow) { MapPool = ShadowCache.MapPool, Shared = Instancing.Shape };
-            s_nextLights = 0f;
+            s_relamp = true;
             // what is already standing
             foreach (Heightmap map in UnityEngine.Object.FindObjectsByType<Heightmap>(FindObjectsSortMode.None)) GroundChanged(map);
             foreach (ZNetView view in UnityEngine.Object.FindObjectsByType<ZNetView>(FindObjectsSortMode.None)) s_new.Add(view);
@@ -470,7 +472,7 @@ namespace WiresShadows
             }
             // the point lights it carries, lit or not just now
             foreach (Light light in go.GetComponentsInChildren<Light>(true)) Holds(t, light);
-            if (t.Lights.Count > 0) { s_lit.Add(t); s_nextLights = 0f; }
+            if (t.Lights.Count > 0) { s_lit.Add(t); s_relamp = true; }
         }
 
         private static void Holds(SkyThing t, Light light)
@@ -526,7 +528,7 @@ namespace WiresShadows
                 foreach (Light light in root.GetComponentsInChildren<Light>(true)) Holds(t, light);
             }
             t.Thing = s_run.Add(all, true);
-            if (t.Lights.Count > 0) { s_lit.Add(t); s_nextLights = 0f; }
+            if (t.Lights.Count > 0) { s_lit.Add(t); s_relamp = true; }
         }
 
         // Lightning: a flickering light with no place, only a direction, that isn't the sun or moon.
@@ -553,17 +555,13 @@ namespace WiresShadows
         // the sun or moon, Valheim's ambient colour, and the point lights that are on round the player
         private static void Lighting(Vector3 player)
         {
-            // (on their own clock: a lamp switching asks for the lights again, not for these)
-            if (Time.time >= s_nextLook)
+            if (GiClear.Wanted(s_run.Idle) && Utils.GetMainCamera() is Camera eye) GiClear.Ask(eye.transform.position);
+            bool read = s_relamp || (player - s_lampsFrom).sqrMagnitude > s_lampsRoom * s_lampsRoom;
+            if (read)
             {
-                s_nextLook = Time.time + Look;
-                Camera view = Utils.GetMainCamera();
-                if (view != null) GiClear.Ask(view.transform.position);
-            }
-            else if (GiClear.Fresh && Utils.GetMainCamera() is Camera eye) GiClear.Ask(eye.transform.position);
-            if (Time.time >= s_nextLights)
-            {
-                s_nextLights = Time.time + Look;
+                s_relamp = false;
+                s_lampsFrom = player;
+                s_lampsRoom = float.MaxValue;
                 s_points.Clear();
                 s_maps.Clear();
                 s_lamps.Clear();
@@ -571,6 +569,8 @@ namespace WiresShadows
                     foreach (Light light in t.Lights)
                     {
                         int had = s_points.Count;
+                        if (light && light.isActiveAndEnabled)
+                            s_lampsRoom = Mathf.Min(s_lampsRoom, Mathf.Abs(Vector3.Distance(light.transform.position, player) - (48f + ShadowCache.FullRange(light))));
                         Point(light, player, s_points);
                         if (s_points.Count == had) continue;
                         Map(light, s_maps);
@@ -590,7 +590,7 @@ namespace WiresShadows
             }
             Light sun = Sun;
             s_run.SkyPerUp = s_skyPerUp;
-            s_run.Lighting(SkyLight, sun ? sun.color * sun.intensity : Color.black, sun ? -sun.transform.forward : Vector3.up, s_points, s_maps);
+            s_run.Lighting(SkyLight, sun ? sun.color * sun.intensity : Color.black, sun ? -sun.transform.forward : Vector3.up, s_points, s_maps, !read);
             // what each shines this frame, flicker and all, and where its shadow cube is
             s_now.Clear();
             s_mapsNow.Clear();
@@ -601,6 +601,8 @@ namespace WiresShadows
                 bool on = light && light.isActiveAndEnabled;
                 s_now.Add(on ? (Vector4)(light.color * light.intensity).linear : Vector4.zero);
                 Map(light, s_mapsNow);
+                // its shadow map came, went or was drawn anew: lit by it from the next frame
+                if (s_mapsNow[2 * i] != s_maps[2 * i] || s_mapsNow[2 * i + 1] != s_maps[2 * i + 1]) s_relamp = true;
                 // Valheim grows a lamp's range as it lights it (s_points: two a lamp, its full range first)
                 float full = s_points[2 * i].w;
                 if (on && light.range < full && ShadowCache.ComingOn(light, player)) come = Mathf.Min(come, light.range / full);
@@ -673,7 +675,7 @@ namespace WiresShadows
             {
                 foreach (Light light in t.GetComponentsInChildren<Light>(true))
                     if (!t.Lights.Contains(light)) Holds(t, light);
-                if (t.Lights.Count > 0) { s_lit.Add(t); s_nextLights = 0f; }
+                if (t.Lights.Count > 0) { s_lit.Add(t); s_relamp = true; }
             }
             if (!t.Again && SkyRuntime.Signature(renderers) == t.Thing.Signature) return;
             t.Again = false;
@@ -691,7 +693,7 @@ namespace WiresShadows
             if (t != null) s_changed.Add(t);
         }
 
-        internal static void LightsChanged() => s_nextLights = 0f;
+        internal static void LightsChanged() => s_relamp = true;
 
         // A ruin's or a camp's walls are loaded in the background and can land under an object that
         // was already read, empty: read it again. One not read yet takes them when it is.
@@ -720,8 +722,8 @@ namespace WiresShadows
         // a fire lit or put out is read the same frame, not at the next look round
         internal sealed class LightWatch : MonoBehaviour
         {
-            private void OnEnable() => s_nextLights = 0f;
-            private void OnDisable() => s_nextLights = 0f;
+            private void OnEnable() => s_relamp = true;
+            private void OnDisable() => s_relamp = true;
         }
 
         internal sealed class SkyThing : MonoBehaviour
@@ -739,6 +741,7 @@ namespace WiresShadows
                 if (s_run != null && TryGetComponent(out MineRock5 _) && TryGetComponent(out MeshFilter filter) && filter.sharedMesh)
                     s_run.Forget(filter.sharedMesh);
                 s_lit.Remove(this);
+                s_relamp = true;
                 s_afloat.Remove(this);
             }
         }
@@ -835,20 +838,20 @@ namespace WiresShadows
             AmbientOcclusion.ForGI(camera);
         }
 
-        // The sky's shine in the reflections buffer, shut out where its light doesn't come. The water's reflections
-        // pass, over solid surfaces, puts what's round each spot there as bright as it finds that buffer.
+        // The sky's shine in the reflections buffer, shut out where its light doesn't come.
         private static void Shine()
         {
+            // with Valheim's probes off there is no sheen to shut out
+            if (Reflections.Probes.AreOff)
+            {
+                if (s_shine == null) return;
+                s_camera.RemoveCommandBuffer(CameraEvent.AfterReflections, s_shine);
+                s_shine.Release();
+                s_shine = null;
+                return;
+            }
             if (s_shine != null) return;
             s_shine = s_run.ShineCommands();
-            s_camera.AddCommandBuffer(CameraEvent.AfterReflections, s_shine);
-        }
-
-        // behind whatever else was put at that point since
-        internal static void ShineLast()
-        {
-            if (s_shine == null || s_camera == null) return;
-            s_camera.RemoveCommandBuffer(CameraEvent.AfterReflections, s_shine);
             s_camera.AddCommandBuffer(CameraEvent.AfterReflections, s_shine);
         }
 

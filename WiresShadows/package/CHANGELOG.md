@@ -1,3 +1,18 @@
+## 1.2.0
+
+* Fixed: flames, glows, smoke and splashes on pieces and ships no longer pop in as you walk up: they show as far as the thing they belong to does (the artisan table's blue glow, hearths, braziers, furnaces).
+* Fixed: lamps come on as you reach their distance, not up to a second later.
+* Fixed: with global illumination on, bounced light from a lamp, portal or glowing item follows it at once, not up to a second later.
+* Fixed: a dropped item's shadow follows it as soon as something moves it, not up to a second later.
+* Changed: with global illumination on, bounced light stays as it is when you walk and stop: a spot looks the same however you got there, and what comes into reach is worked out a little at a time as you walk, not all at once when you stop.
+* Fixed: turning to a lamp after building or breaking something near it no longer shows its old shadow for a moment.
+* Changed: a lamp's shadow is made ready shortly before the lamp switches on, not long in advance, which saves video memory and work.
+* Changed: with reflections on, water hidden behind ground or walls is no longer drawn in full, so it costs less.
+* Changed: lamps you can't see have their shadows redrawn when you look at them.
+* Changed: the mod no longer keeps re-checking lamps, items and the sky on a timer: it reacts when something happens.
+* Fixed: an error about smoke in the log at startup.
+* Changed: with reflections on, Valheim's reflection probes no longer run. With Object SSR, surfaces reflect what's round them on screen at its own brightness, not at the sky's; water reflects the live sky and what's on screen.
+
 ## 1.1.5
 
 * Changed: with global illumination on, building pieces and rocks take its light by the shape they're built in, without their textures' bumps.

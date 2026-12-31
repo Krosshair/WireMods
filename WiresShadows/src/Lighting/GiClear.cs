@@ -9,7 +9,8 @@ namespace WiresShadows
     // Global illumination on see-through models: crystal, water, waterfalls, force fields. Unity draws
     // them after the light buffer is done, lit by Valheim's one ambient colour, so they stayed that
     // bright in a dark room. Each is handed GI's light where it is in place of that colour, read off
-    // the probes when GI looks round its lights.
+    // the probes when that light can have changed: one appears or moves, GI finishes working something in,
+    // or Valheim takes its sky reflection anew.
     internal static class GiClear
     {
         private static readonly HashSet<Renderer> s_clear = new HashSet<Renderer>();
@@ -20,11 +21,31 @@ namespace WiresShadows
         private static readonly List<Material> s_materials = new List<Material>();
         private static MaterialPropertyBlock s_block;
         private static readonly GiPoints s_points = new GiPoints();
-        private static bool s_on, s_fresh;
+        private static bool s_on, s_due = true, s_working;
+        // the ones that walk or fly, and where each was last lit
+        private static readonly List<Renderer> s_moving = new List<Renderer>();
+        private static readonly List<Vector3> s_litAt = new List<Vector3>();
+        private const float Spacing = 1f; // metres between GI's closest probes
         private static readonly List<Renderer> s_gone = new List<Renderer>();
 
-        // something see-through has just appeared: it wants its light now, not at the next look
-        internal static bool Fresh => s_fresh && s_points.Free;
+        internal static void Due() => s_due = true;
+
+        // Whether to ask now. (What moves is followed as it moves: a probe's spacing is where its light changes.)
+        internal static bool Wanted(bool giIdle)
+        {
+            if (giIdle && s_working) s_due = true;
+            s_working = !giIdle;
+            for (int i = s_moving.Count - 1; i >= 0; i--)
+            {
+                Renderer r = s_moving[i];
+                if (!r) { s_moving.RemoveAt(i); s_litAt.RemoveAt(i); continue; }
+                Vector3 at = r.transform.position;
+                if ((at - s_litAt[i]).sqrMagnitude < Spacing * Spacing) continue;
+                s_litAt[i] = at;
+                s_due = true;
+            }
+            return s_due && s_points.Free;
+        }
 
         // What is only spawned to be seen (shards, bursts, a frost shield) is known to nothing else.
         [HarmonyPatch(typeof(EffectList), nameof(EffectList.Create))]
@@ -54,17 +75,20 @@ namespace WiresShadows
         // What walks, flies or bursts: ghosts, spectres, shards of crystal.
         internal static void TakeMoving(GameObject go)
         {
-            foreach (Renderer r in go.GetComponentsInChildren<Renderer>(true)) Take(r);
+            foreach (Renderer r in go.GetComponentsInChildren<Renderer>(true))
+                if (Take(r)) { s_moving.Add(r); s_litAt.Add(r.transform.position); }
             s_materials.Clear();
         }
 
-        private static void Take(Renderer r)
+        private static bool Take(Renderer r)
         {
             r.GetSharedMaterials(s_materials);
             bool clear = s_materials.Count > 0;
             foreach (Material m in s_materials)
                 if (!m || !m.shader || m.renderQueue <= 2500 || !Lit(m.shader)) { clear = false; break; }
-            if (clear && s_clear.Add(r)) s_fresh = true;
+            if (!clear || !s_clear.Add(r)) return false;
+            s_due = true;
+            return true;
         }
 
         private static bool Lit(Shader shader)
@@ -84,7 +108,7 @@ namespace WiresShadows
         {
             s_on = true;
             if (s_clear.Count == 0 || !s_points.Free) return;
-            s_fresh = false;
+            s_due = false;
             s_asked.Clear();
             s_at.Clear();
             s_clear.RemoveWhere(r => !r);
@@ -125,6 +149,7 @@ namespace WiresShadows
         internal static void GiveBack()
         {
             s_on = false;
+            s_due = true;
             if (s_was.Count == 0) return;
             foreach (KeyValuePair<Renderer, LightProbeUsage> kv in s_was)
                 if (kv.Key) kv.Key.lightProbeUsage = kv.Value;
@@ -135,6 +160,8 @@ namespace WiresShadows
         {
             GiveBack();
             s_clear.Clear();
+            s_moving.Clear();
+            s_litAt.Clear();
             s_asked.Clear();
             s_points.Release();
         }

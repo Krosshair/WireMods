@@ -15,9 +15,9 @@ namespace WiresShadows.Reflections
 
         internal static void Bind(Plugin p)
         {
-            On = p.Setting(Section, "Reflections", false, "The switch for the reflection settings below. Off, reflections are Valheim's, and nothing below costs anything.");
+            On = p.Setting(Section, "Reflections", false, "The switch for the reflection settings below. On, Valheim's reflection probes stop rendering and these take their place. Off, reflections are Valheim's, and nothing below costs anything.");
             WaterTrace = p.Setting(Section, "Water SSR", true, "Screen space reflections on water: the sea, lakes, forge coolers and bathtubs reflect what is on screen sharply.\n\nThis option DECREASES GPU performance and has a MAJOR improvement to visuals.");
-            ObjectTrace = p.Setting(Section, "Object SSR", true, "Screen space reflections on everything else: what surfaces reflect takes its colour from what is round them on screen, as bright as before.\n\nThis option VERY SLIGHTLY DECREASES GPU performance and has a MODERATE improvement to visuals.");
+            ObjectTrace = p.Setting(Section, "Object SSR", true, "Screen space reflections on everything else: surfaces reflect what is round them on screen.\n\nThis option VERY SLIGHTLY DECREASES GPU performance and has a MODERATE improvement to visuals.");
             Live = p.Setting(Section, "Real-time water sky reflection", true, "The sky, clouds and Yggdrasil in the water as they are right now.\n\nThis option VERY SLIGHTLY DECREASES GPU performance and has a MODERATE improvement to visuals.");
             Specular = p.Setting(Section, "Better celestial specular reflection", true,
                 "In Valheim the sun or moon being occluded (by an object, a cloud, whatever) doesn't dim its specular reflection, so it shows even in shade. On: it only shows where their light reaches the water.\n\nThis option MIGHT VERY SLIGHTLY DECREASE GPU performance and has a SIGNIFICANT improvement to visuals.");

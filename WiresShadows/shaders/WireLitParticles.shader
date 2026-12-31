@@ -55,13 +55,7 @@ Shader "Wire/LitParticles"
         StructuredBuffer<float4> _WireLitPos, _WireLitColor;
         float _WireLitCount;
         sampler2D _WireAtten;
-        // Reuse the existing opaque tiled-light candidate list where it is
-        // complete. The tile boxes are conservative and do NOT use opaque
-        // depth, so they also cover transparent weather fragments.
-        StructuredBuffer<uint> _WireTileLights;
-        float _WireLitTileMode, _WireLitTilesX;
         float _WireLitShadowed; // 1: a light's colour w is its shadow map's slot
-        float _WireSmoke;       // 1: a puff of fire smoke (GiParticles)
 
         struct appdata
         {
@@ -158,12 +152,9 @@ Shader "Wire/LitParticles"
             o.sh = 0;
             #if defined(UNITY_PASS_FORWARDBASE)
                 #ifdef LIGHTPROBE_SH
-                    // GI at the corners; fire smoke's puffs read it per pixel (frag)
-                    if (_WireSmoke < 0.5)
-                    {
-                        float3 valheims = UNITY_LIGHTMODEL_AMBIENT.rgb;
-                        o.sh = max(0, ShadeSH9(float4(wn, 1)) + WireGiAround(wpos, 0, valheims) - valheims);
-                    }
+                    // GI at the corners
+                    float3 valheims = UNITY_LIGHTMODEL_AMBIENT.rgb;
+                    o.sh = max(0, ShadeSH9(float4(wn, 1)) + WireGiAround(wpos, 0, valheims) - valheims);
                 #endif
                 #ifdef VERTEXLIGHT_ON
                     // Unity's vertex lights (Shade4PointLights), less the ones the main pass lights
@@ -181,7 +172,7 @@ Shader "Wire/LitParticles"
                 // so lighting its 4 corners and blending across looks the same as lighting each pixel,
                 // and the loop runs 4 times per particle instead of once per pixel of heavy overdraw.
                 // The facing term uses the particle's own normal (no normal map at a corner).
-                int n = _WireSmoke > 0.5 ? 0 : (int)_WireLitCount; // smoke takes them per pixel
+                int n = (int)_WireLitCount;
                 [loop]
                 for (int j = 0; j < n; j++)
                 {
@@ -244,40 +235,6 @@ Shader "Wire/LitParticles"
             return albedo * color * lerp(1, ndl, _LightNormalFactor);
         }
 
-        // Every lamp and fire on a pixel of smoke: the tile's list where there is one, each light's
-        // falloff and facing as at the corners, blocked by the shadow map it has for the walls.
-        float3 SmokeLamps(float3 wpos, float3 normal, float4 screen)
-        {
-            float3 sum = 0;
-            uint n = (uint)_WireLitCount, tile = 0;
-            bool listed = false;
-            if (_WireLitTileMode > 0.5)
-            {
-                uint2 px = (uint2)(saturate(screen.xy / screen.w) * (_ScreenParams.xy - 1));
-                tile = ((px.y / 16) * (uint)_WireLitTilesX + px.x / 16) * 64;
-                uint held = _WireTileLights[tile];
-                if (held <= 63) { n = held; listed = true; }
-            }
-            [loop] for (uint k = 0; k < n; k++)
-            {
-                uint l = k;
-                if (listed) l = _WireTileLights[tile + 1 + k];
-                float4 pr = _WireLitPos[l];
-                float3 to = pr.xyz - wpos;
-                float at = dot(to, to) * pr.w;
-                if (at >= 1) continue;
-                float fall = tex2Dlod(_WireAtten, float4(at, at, 0, 0)).r;
-                [branch] if (_WireInverseSquare > 0) fall = lerp(fall, WireInverseSquare(at, pr.w), _WireInverseSquare);
-                float3 dir = normalize(to);
-                float part = fall * lerp(1, max(0, dot(normal, dir)), _LightNormalFactor);
-                float4 colour = _WireLitColor[l];
-                int slot = _WireLitShadowed > 0.5 ? (int)colour.w : -1;
-                [branch] if (slot >= 0 && part > 0) part *= SmokeSeen(slot, wpos, pr.xyz);
-                sum += colour.rgb * part;
-            }
-            return sum;
-        }
-
         // the game's fog: Unity's density and linear fog, the larger, toward its colour tinted to the sun
         float FogAmount(float depth)
         {
@@ -308,22 +265,12 @@ Shader "Wire/LitParticles"
                 Surface(i, albedo, alpha, normal);
                 float3 wpos = float3(i.tSpace0.w, i.tSpace1.w, i.tSpace2.w);
                 float atten = UnitySampleBakedOcclusion(float2(0, 0), wpos);
-                bool puff = _WireSmoke > 0.5;
                 if (_WireGiCentre.w > 0) atten *= WireSunShadow(wpos); // rain under a roof too
                 float3 c = Light(albedo, normal, _WorldSpaceLightPos0.xyz, _LightColor0.rgb * atten);
                 c += albedo * i.sh + _EmissionColor.rgb;
                 // the mod's point lights, lit at the corners (vertBase)
                 c += albedo * i.points;
                 float fogAmount = FogAmount(i.fog);
-                if (puff)
-                {
-                    float3 valheims = UNITY_LIGHTMODEL_AMBIENT.rgb;
-                    float3 around = WireGiAround(wpos, 0, valheims);
-                    #ifdef LIGHTPROBE_SH
-                        c += albedo * max(0, ShadeSH9(float4(normal, 1)) + around - valheims);
-                    #endif
-                }
-                if (puff) c += albedo * SmokeLamps(wpos, normal, i.screen);
 
                 float3 dir = normalize(wpos - _WorldSpaceCameraPos);
                 float3 fogColor = lerp(unity_FogColor.rgb, pow(_SunFogColor.rgb, 2.2), saturate(dot(dir, _SunDir)));

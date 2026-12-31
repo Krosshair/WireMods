@@ -86,19 +86,6 @@ namespace WiresShadows
             m.renderQueue = queue;
         }
 
-        // Each puff of fire smoke is a card metres across on its own object: told so, our particle
-        // shader lights it per pixel. Valheim's shader reads past it.
-        [HarmonyPatch(typeof(Smoke), "Awake")]
-        private static class SmokePuffs
-        {
-            private static readonly int PuffId = Shader.PropertyToID("_WireSmoke");
-            private static void Postfix(MeshRenderer ___m_mr, MaterialPropertyBlock ___m_propertyBlock)
-            {
-                ___m_propertyBlock.SetFloat(PuffId, 1f);
-                ___m_mr.SetPropertyBlock(___m_propertyBlock);
-            }
-        }
-
         // The sun's shadow map, kept for the particle shaders that take its shadow per pixel.
         [HarmonyPatch(typeof(EnvMan), "Awake")]
         private static class SunMap

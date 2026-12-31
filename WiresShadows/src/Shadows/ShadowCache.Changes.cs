@@ -359,6 +359,7 @@ namespace WiresShadows
                 else if (hasBounds) affected.Encapsulate(damage); else { affected = damage; hasBounds = true; }
                 if (s_change != ChangeKind.Swapped) damage = affected;
             }
+            if (hasBounds && s_change != ChangeKind.Swapped) StirAround(affected);
             // Kept maps and lights in use take the same affected extent.
             Vector3 changeCenter = hasBounds ? affected.center : position;
             float extent = hasBounds ? affected.extents.magnitude : 0f;

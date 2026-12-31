@@ -17,7 +17,8 @@ namespace WiresShadows
             range = t.NativeCacheRange;
             tier = (int)c._mapTier[sl];
             cube = (int)c._mapCube[sl];
-            stamp = t.MapStamp;
+            if (t.DirtyFaces == 0 && t.Face < 0) t.ToldStamp = t.MapStamp; // (told once all its sides are drawn)
+            stamp = t.ToldStamp;
             return true;
         }
 

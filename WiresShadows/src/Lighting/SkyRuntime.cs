@@ -26,6 +26,9 @@ namespace WiresShadows
             public Vector3Int count, cells, lo;
             public int per, firstWord, firstProbe;
             public int Probes => count.x * count.y * count.z;
+            // the world is held this many probes past them on every side: a ray's length (WireSkyGrid, Trace)
+            public int pad, firstData;
+            public Vector3Int data, dataLo;
         }
 
         public const float FinestCell = 0.25f;
@@ -113,7 +116,10 @@ namespace WiresShadows
         readonly List<Vector4> movers = new List<Vector4>(), unshadowed = new List<Vector4>();
         int moversHash, moversShown;
         bool shifted;
-        bool strayed;      // the windows have moved since everything was last traced where they are
+        // The windows have moved: rays may have ended at their old edges, so chunks are traced again from where
+        // they now are. The turns each still has to take, and how many chunks have any.
+        int[] stale;
+        int staleLeft;
         float movedAt;
         // Filling cells is work for both processors, so it is shared out over frames by columns of
         // probes. A column asked for again before its turn is only widened, never queued twice.
@@ -169,6 +175,7 @@ namespace WiresShadows
             });
         }
         Vector3 toSunNow = Vector3.up, toSunLit;
+        float squareRead;
         int lightCount, lightsNow, lightsLit;
         // the turn of the sun that moves a shadow by one probe across half the window (1 m in 32 m)
         static readonly float SunStep = Mathf.Cos(Mathf.Atan2(1f, 32f));
@@ -202,7 +209,7 @@ namespace WiresShadows
         // A column's ground is the same for every box of probes stacked over it, so it's kept per tile of
         // each level's window until the ground changes: 3 tiles reach across a window of 2.
         sealed class Columns { public (int, int, int, int) of; public int ground = -1; public float[] heights = new float[0]; public uint[] tints = new uint[0]; }
-        const int Across = 3;
+        const int Across = 5; // tiles the widest ring's world can reach across
         readonly Columns[] kept = new Columns[4 * Across * Across];
         int groundNow;
         public void GroundMoved() => groundNow++;
@@ -240,7 +247,7 @@ namespace WiresShadows
         readonly HashSet<(Vector3Int, int, bool)> waiting = new HashSet<(Vector3Int, int, bool)>();
         Dictionary<int, Vector4> shining = new Dictionary<int, Vector4>(), shone = new Dictionary<int, Vector4>();
 
-        public bool Idle => WallsIdle && !strayed && later.Count == 0 && fillOrder.Count == 0 && entered.Count == 0 && soon.Count == 0 && owing == 0 && dirty.Count == 0;
+        public bool Idle => WallsIdle && staleLeft == 0 && later.Count == 0 && fillOrder.Count == 0 && entered.Count == 0 && soon.Count == 0 && owing == 0 && dirty.Count == 0;
 
         public SkyRuntime(ComputeShader grid, ComputeShader filler, Shader apply, GroundRow ground)
         {
@@ -252,18 +259,23 @@ namespace WiresShadows
             kClouds = grid.FindKernel("Clouds");
             kClear = filler.FindKernel("Clear"); kEmpty = filler.FindKernel("Empty"); kSolid = filler.FindKernel("Solid"); kGround = filler.FindKernel("Ground"); kLeaf = filler.FindKernel("Leaf");
             this.ground = ground;
-            int words = 0, total = 0;
+            int words = 0, total = 0, held = 0;
             foreach (var l in levels)
             {
                 l.per = Mathf.RoundToInt(l.spacing / l.cell);
-                l.cells = l.count * l.per;
+                // (the coarsest has nothing coarser to hand the sun's longer way on to)
+                l.pad = Mathf.CeilToInt((l == levels[levels.Length - 1] ? RayLength : RayFar) / l.spacing);
+                l.data = l.count + Vector3Int.one * (2 * l.pad);
+                l.cells = l.data * l.per;
                 l.firstWord = words;
                 l.firstProbe = total;
+                l.firstData = held;
                 words += (l.cells.x * l.cells.y * l.cells.z + 15) / 16;
                 total += l.Probes;
+                held += l.data.x * l.data.y * l.data.z;
             }
             voxels = new ComputeBuffer(words, 4);
-            leaves = new ComputeBuffer(total, 4);
+            leaves = new ComputeBuffer(held, 4);
             probes = new ComputeBuffer(total * 3, HeldSize);
             spare = new ComputeBuffer(total * 3, HeldSize);
             direct = new ComputeBuffer(total * 3, 16);
@@ -271,8 +283,8 @@ namespace WiresShadows
             // cleared: probes read their neighbours' here, and new buffers hold whatever the memory last did
             var none = new Stored[total];
             for (int i = 0; i < 3 * (Slices + 1); i++) seen.SetData(none, 0, i * total, total);
-            paint = new ComputeBuffer(total, 4);
-            paint.SetData(new uint[total]);
+            paint = new ComputeBuffer(held, 4);
+            paint.SetData(new uint[held]);
             lights = new ComputeBuffer(2, 16);
             reach = new ComputeBuffer(total, 4);
             reach.SetData(new uint[total]);
@@ -291,8 +303,8 @@ namespace WiresShadows
             flashBounce = new ComputeBuffer(total * 3, 16);
             flashBounce.SetData(new Vector4[total * 3]);
             hits = new ComputeBuffer(total * 128, 4);
-            passColour = new ComputeBuffer(total, 4);
-            passColour.SetData(new uint[total]);
+            passColour = new ComputeBuffer(held, 4);
+            passColour.SetData(new uint[held]);
             hitTint = new ComputeBuffer(total * 32, 4); // a byte a ray
             var white = new uint[total];
             for (int i = 0; i < white.Length; i++) white[i] = uint.MaxValue;
@@ -300,7 +312,7 @@ namespace WiresShadows
             spots = new ComputeBuffer(total, 4);
             spots.SetData(new uint[total]);
             voxels.SetData(new uint[words]);
-            leaves.SetData(new uint[total]);
+            leaves.SetData(new uint[held]);
             direct.SetData(new Vector4[total * 3]);
             for (int i = levels.Length - 1; i >= 0; i--)
                 for (int z = 0; z < levels[i].count.z; z += Chunk)
@@ -311,6 +323,7 @@ namespace WiresShadows
             rushed = new int[chunks.Count];
             retrace = new int[chunks.Count];
             turns = new int[chunks.Count];
+            stale = new int[chunks.Count];
             turn = new int[chunks.Count];
             relit = new byte[chunks.Count];
             jobs = new ComputeBuffer(chunks.Count * 4, 12);
@@ -322,7 +335,7 @@ namespace WiresShadows
                     { dimension = TextureDimension.Tex3D, volumeDepth = across.z * levels.Length, enableRandomWrite = true, filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
                     volumes[i, c].Create();
                 }
-            var cube = levels[0].cells; // every ring has as many cells
+            var cube = levels[0].count * levels[0].per; // the cells among the probes: every ring has as many
             open = new RenderTexture(new RenderTextureDescriptor(cube.x, cube.y, UnityEngine.Experimental.Rendering.GraphicsFormat.R8_UInt, 0)
                 { dimension = TextureDimension.Tex3D, volumeDepth = cube.z * levels.Length, enableRandomWrite = true })
             { filterMode = FilterMode.Point };
@@ -745,12 +758,14 @@ namespace WiresShadows
             flickered = true;
         }
 
-        public void Lighting(Color ambient, Color sun, Vector3 toSun, List<Vector4> points, List<Vector4> shadows = null)
+        public void Lighting(Color ambient, Color sun, Vector3 toSun, List<Vector4> points, List<Vector4> shadows = null, bool sameLamps = false)
         {
             ambientNow = ambient.linear;
             sunNow = sun.linear;
             toSunNow = toSun;
             float inverseSquare = Shader.GetGlobalFloat(Id.InverseSquare);
+            if (sameLamps && inverseSquare == squareRead) return;
+            squareRead = inverseSquare;
             if (shadows == null || shadows.Count != points.Count)
             {
                 unshadowed.Clear();
@@ -836,7 +851,7 @@ namespace WiresShadows
         {
             if (owe[k] == 0) owing++;
             // light 0: a neighbour taking on a strip that has just come in. Two sets of rays are enough for
-            // that (all is traced again after stopping), and more kept every walking frame full
+            // that, and more kept every walking frame full
             owe[k] = light > 0 ? Sweeps : Mathf.Max(owe[k], Slices / 2);
             relit[k] = (byte)Mathf.Max(relit[k], light);
             // something was built, broken, lit or put out: in the nearest ring, where you see it, these go
@@ -1126,8 +1141,8 @@ namespace WiresShadows
                     {
                         var l = levels[i];
                         // (the fill nudges what it draws a hundredth of a cell down: WireSkyFill, Solid)
-                        var a = Vector3Int.Max(Vector3Int.FloorToInt((box.min - Vector3.one * (0.01f * l.cell)) / l.spacing), l.lo);
-                        var b = Vector3Int.Min(Vector3Int.FloorToInt(box.max / l.spacing) + Vector3Int.one, l.lo + l.count);
+                        var a = Vector3Int.Max(Vector3Int.FloorToInt((box.min - Vector3.one * (0.01f * l.cell)) / l.spacing), l.lo - Vector3Int.one * l.pad);
+                        var b = Vector3Int.Min(Vector3Int.FloorToInt(box.max / l.spacing) + Vector3Int.one, l.lo + l.count + Vector3Int.one * l.pad);
                         var span = b - a;
                         if (span.x <= 0 || span.y <= 0 || span.z <= 0) continue;
                         QueueFill(i, a, span, true);
@@ -1137,10 +1152,8 @@ namespace WiresShadows
             // the texture is only made again when something in it may have changed
             FillSome();
             if (fillOrder.Count == 0 && dirty.Count == 0) edited = null;
-            // What was kept while the window moved was traced with it elsewhere, its rays ending at the old
-            // edges: how a place looked depended on the way there. After a second in one spot (longer than
-            // any walk takes to cross a metre) all of it is traced again from where it now is.
-            if (strayed && Time.realtimeSinceStartup - movedAt > 1f && later.Count == 0 && fillOrder.Count == 0) { strayed = false; Retrace(); }
+            // (behind a loading screen nobody sees it: all of it at once)
+            if (Hidden && staleLeft > 0 && later.Count == 0 && fillOrder.Count == 0) { System.Array.Clear(stale, 0, stale.Length); staleLeft = 0; Retrace(); }
             bool stepped = !jumped && (Hidden ? Settle() : Step(Budget) && show);
             bool moved = Bounce(stepped || shifted);
             shifted = false;
@@ -1260,29 +1273,57 @@ namespace WiresShadows
                 fills.Remove(key);
                 var l = levels[key.level];
                 // the window may have moved since it was asked for
-                var lo = Vector3Int.Max(f.lo, l.lo);
-                var span = Vector3Int.Min(f.hi, l.lo + l.count) - lo;
+                var lo = Vector3Int.Max(f.lo, l.lo - Vector3Int.one * l.pad);
+                var span = Vector3Int.Min(f.hi, l.lo + l.count + Vector3Int.one * l.pad) - lo;
                 if (span.x <= 0 || span.y <= 0 || span.z <= 0) continue;
                 Fill(l, lo, span);
                 done += span.x * span.y * span.z;
                 if (!f.changed) continue;
                 // something stands differently here
                 var box = new Bounds((lo + (Vector3)span * 0.5f) * l.spacing, (Vector3)span * l.spacing);
-                Mark(key.level, lo, span);
-                Queue(key.level, lo, span, false);
                 Retrace(box);
+                var first = Vector3Int.Max(lo, l.lo);
+                var among = Vector3Int.Min(lo + span, l.lo + l.count) - first;
+                if (among.x <= 0 || among.y <= 0 || among.z <= 0) continue;
+                Mark(key.level, first, among);
+                Queue(key.level, first, among, false);
                 if (key.level == 0) Soon(box, true, Budget);
             }
             if (fillOrder.Count == 0) jumped = false;
         }
 
+        // What arrived while you were walking is traced a little at a time, what the camera looks at, and the
+        // rest when you look at it (Step).
+        void Stray(Bounds box)
+        {
+            box.Expand(2f * RayLength);
+            for (int k = 0; k < chunks.Count; k++)
+            {
+                var (level, offset) = chunks[k];
+                var l = levels[level];
+                var middle = ((Vector3)(l.lo + offset) + Vector3.one * (Chunk / 2)) * l.spacing;
+                if (!box.Intersects(new Bounds(middle, Vector3.one * (Chunk * l.spacing)))) continue;
+                if (stale[k] == 0) staleLeft++;
+                stale[k] = Sweeps;
+            }
+        }
+
+        bool Looked(int k)
+        {
+            if (!looked) return true;
+            var (level, offset) = chunks[k];
+            var l = levels[level];
+            Vector3 middle = ((Vector3)(l.lo + offset) + Vector3.one * (Chunk / 2)) * l.spacing;
+            return GeometryUtility.TestPlanesAABB(view, new Bounds(middle, Vector3.one * (Chunk * l.spacing)));
+        }
+
         // what can see into this box casts its rays again. Not while you move: things arrive all the time
-        // then, the probes right around a change are still done at once (Soon), and all of it is traced
-        // again once you stand (Tick, strayed). What you do yourself, digging, building, breaking,
+        // then, the probes right around a change are still done at once (Soon), and what else it can reach
+        // follows over the frames after (Stray). What you do yourself, digging, building, breaking,
         // never waits (Edited).
         void Retrace(Bounds box)
         {
-            if (!Hidden && Time.realtimeSinceStartup - movedAt <= 1f && !(edited is Bounds now && now.Intersects(box))) { strayed = true; return; }
+            if (!Hidden && Time.realtimeSinceStartup - movedAt <= 1f && !(edited is Bounds now && now.Intersects(box))) { Stray(box); return; }
             focus = box.center;
             box.Expand(2f * RayLength);
             for (int k = 0; k < chunks.Count; k++)
@@ -1330,10 +1371,11 @@ namespace WiresShadows
                 if (moved && !all) continue; // the next frame's
                 moved = true;
                 if (!all) lastMoved = i;
-                strayed = true; movedAt = Time.realtimeSinceStartup;
+                movedAt = Time.realtimeSinceStartup;
                 if (i == 0) shifted = true; // the moving lights are worked out again in the new window
                 var old = all ? lo + l.count * 2 : l.lo;
                 l.lo = lo;
+                l.dataLo = lo - Vector3Int.one * l.pad;
                 if (all)
                 {
                     // nothing kept: what's here is from somewhere else, so it starts open
@@ -1345,11 +1387,14 @@ namespace WiresShadows
                     probes.SetData(allSky, 0, l.firstProbe * 3, l.Probes * 3);
                     toSunLit = toSunNow; lightsLit = lightsNow;
                 }
-                foreach (var (a, span) in Slabs(old, lo, l.count))
-                {
-                    // a step's strip is small and filled at once; a whole window is shared out
+                // a step's strip is small and filled at once; a whole window is shared out
+                foreach (var (a, span) in Slabs(old - Vector3Int.one * l.pad, l.dataLo, l.data))
                     if (all) { QueueFill(i, a, span, false); jumped = true; }
                     else Fill(l, a, span);
+                foreach (var (a, span) in Slabs(old, lo, l.count))
+                {
+                    // (its world was filled a while ago, outside the probes: now it is among them)
+                    if (!all) See(i, a, span);
                     // what was kept still holds: only what came in is traced
                     Queue(i, a, span, all);
                     if (!all) Edge(i, a, span);
@@ -1491,6 +1536,7 @@ namespace WiresShadows
         {
             var lo = probeLo * l.per;
             var cells = span * l.per;
+            // (leaves and colours are filed by probe's place over all of the world held)
             var box = new Bounds();
             box.SetMinMax((Vector3)lo * l.cell, (Vector3)(lo + cells) * l.cell);
 
@@ -1528,7 +1574,7 @@ namespace WiresShadows
             }
 
             // the leaves go by probes, the rest by cells
-            Box(probeLo, span, l.count, l.firstProbe, l.spacing);
+            Box(probeLo, span, l.data, l.firstData, l.spacing);
             filler.SetBuffer(kEmpty, Id.Density, leaves);
             filler.SetBuffer(kEmpty, Id.Paint, paint);
             Dispatch(kEmpty, 0, (long)span.x * span.y * span.z);
@@ -1537,8 +1583,8 @@ namespace WiresShadows
 
             Box(lo, cells, l.cells, l.firstWord, l.cell);
             filler.SetInt(Id.Per, l.per); // where the level's colours go
-            filler.SetInt(Id.PaintFirst, l.firstProbe);
-            Set(filler, Id.PaintSize, l.count);
+            filler.SetInt(Id.PaintFirst, l.firstData);
+            Set(filler, Id.PaintSize, l.data);
             filler.SetBuffer(kClear, Id.Cells, voxels);
             Dispatch(kClear, 0, (long)cells.x * cells.y * cells.z);
             filler.SetBuffer(kSolid, Id.Paint, paint);
@@ -1639,7 +1685,7 @@ namespace WiresShadows
             }
         }
 
-        readonly Vector4[] cellLo = new Vector4[4], cellSize = new Vector4[4], probeLo = new Vector4[4], probeCount = new Vector4[4];
+        readonly Vector4[] cellLo = new Vector4[4], cellSize = new Vector4[4], probeLo = new Vector4[4], probeCount = new Vector4[4], dataLo = new Vector4[4], dataCount = new Vector4[4];
         static Vector4 V(Vector3Int v, float w) => new Vector4(v.x, v.y, v.z, w);
 
         void Bind(int k)
@@ -1647,13 +1693,18 @@ namespace WiresShadows
             for (int i = 0; i < levels.Length; i++)
             {
                 Level l = levels[i];
-                cellLo[i] = V(l.lo * l.per, l.cell);
+                l.dataLo = l.lo - Vector3Int.one * l.pad;
+                cellLo[i] = V(l.dataLo * l.per, l.cell);
+                dataLo[i] = V(l.dataLo, 0);
+                dataCount[i] = V(l.data, l.firstData);
                 cellSize[i] = V(l.cells, l.firstWord);
                 probeLo[i] = V(l.lo, l.spacing);
                 probeCount[i] = V(l.count, l.firstProbe);
             }
             grid.SetVectorArray(Id.CellLo, cellLo);
             grid.SetVectorArray(Id.CellSize, cellSize);
+            grid.SetVectorArray("_DataLo", dataLo);
+            grid.SetVectorArray("_DataCount", dataCount);
             grid.SetFloat("_RayFar", RayFar);
             grid.SetVectorArray(Id.ProbeLo, probeLo);
             grid.SetVectorArray(Id.ProbeCount, probeCount);
@@ -1778,6 +1829,30 @@ namespace WiresShadows
                 if (next <= cursor || owing == 0) show = true;
                 cursor = next;
             }
+            // Stray's chunks, in frames with nothing else to trace: two traced a frame, what a walking step's strip
+            // of the first ring costs, so there's no burst to feel. Traced turns first (the sets of rays, with the
+            // direct light on the first), then turns reading them back, which carry the bounce round.
+            bool settled = false;
+            if (staleLeft > 0 && !Hidden && budget == asked && part == 0)
+            {
+                int room = 2 * Remembered; // in turns that read rays back; a traced one costs Remembered of them
+                for (int pass = 0; pass < 2; pass++)
+                    for (int k = chunks.Count - 1; k >= 0 && room > 0; k--) // (the list runs from the far ring in)
+                    {
+                        if (stale[k] == 0 || (stale[k] > Sweeps - Slices) != (pass == 0) || !Looked(k)) continue;
+                        var c = chunks[k];
+                        while (room > 0 && stale[k] > 0 && (stale[k] > Sweeps - Slices) == (pass == 0))
+                        {
+                            int set = turn[k]++ % Slices, lit = stale[k] == Sweeps ? 2 : 0;
+                            Vector3Int at = levels[c.level].lo + c.offset, size = Vector3Int.one * Chunk;
+                            KeepOut(c.level, set, ref at, ref size);
+                            if (size.x > 0 && size.y > 0 && size.z > 0) Add(c.level, set, false, pass == 1, lit, at, size);
+                            if (--stale[k] == 0) staleLeft--;
+                            room -= pass == 0 ? Remembered : 1;
+                            settled = show = true;
+                        }
+                    }
+            }
             bool caughtUp = owing == 0 && soon.Count == 0; // once these are lit, no light is old
             for (int level = 0; level < levels.Length; level++)
             {
@@ -1822,7 +1897,7 @@ namespace WiresShadows
                 }
             }
             if (caughtUp) lightsStale = false;
-            return budget != asked || part > 0;
+            return budget != asked || part > 0 || settled;
         }
 
         public void WaitForGpu() => AsyncGPUReadback.Request(probes, HeldSize, 0).WaitForCompletion();
@@ -1870,7 +1945,6 @@ namespace WiresShadows
             cb.SetGlobalTexture("_WireSkyDepth", BuiltinRenderTextureType.ResolvedDepth);
             cb.SetGlobalTexture("_WireSkyNormal", BuiltinRenderTextureType.GBuffer2);
             cb.SetGlobalTexture("_WireSkyShine", shine);
-            cb.SetGlobalFloat("_WireShineCut", 1f); // for Object SSR (WireScreenReflections.shader)
             cb.SetRenderTarget(BuiltinRenderTextureType.Reflections);
             cb.DrawProcedural(Matrix4x4.identity, apply, 2, MeshTopology.Triangles, 3);
             return cb;

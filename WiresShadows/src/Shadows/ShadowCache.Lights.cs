@@ -251,6 +251,7 @@ namespace WiresShadows
                 { Instance.Release(t); Instance.DropKept(t); }
             ByLight.Remove(light);
             Lights.Remove(t);
+            RankAgain(); // its slot is free
         }
 
         // A light switched on (a fire lit, LightLod waking it): queue a shared slot pass
@@ -277,7 +278,7 @@ namespace WiresShadows
             if (t.Slot < 0)
             {
                 Player player = Player.m_localPlayer;
-                if (player == null || Reach(t, player.transform.position) > Plugin.LightDistance)
+                if (player == null || Reach(t, player.transform.position) > 0f)
                     return;
                 // Just lit (a refilled hearth): first in line for a slot for a
                 // moment, then ranked as usual.
@@ -486,10 +487,18 @@ namespace WiresShadows
             }
             // only a map on screen: one still being built shows nothing yet (it goes in the normal
             // queue), and a whole build first would hold up the patches you can see, 6 frames each
-            if (t.Ready && ShadowOnScreen(InteractView, center, radius, RestingPosition(t.Light), Range(t)))
+            if (!t.Ready) return;
+            if (ShadowOnScreen(InteractView, center, radius, RestingPosition(t.Light), Range(t)))
             {
                 t.Interact = true;
                 s_lastChange = center;
+            }
+            else if (Instance != null && Camera.main != null)
+            {
+                // not on screen: drawn the frame you turn to it (Turned)
+                t.Owed = true;
+                Instance._unseen = true;
+                Instance._unseenFrom = Camera.main.worldToCameraMatrix;
             }
         }
 
@@ -892,7 +901,6 @@ namespace WiresShadows
             // Still drawable this frame: its lights start on the next one.
             c.WakeAt(Time.frameCount + 2); // a removal: a frame later than it could be (WakeRenders)
         }
-        private static readonly List<ItemDrop> LostDrops = new List<ItemDrop>();
         // A pickup changes a cached moving face NOW, not at its normal distant LOD cadence.
         private static int _dropChangedFrame = -100;
         // One-shot per-light face invalidation for item creation and removal,
@@ -915,7 +923,7 @@ namespace WiresShadows
 
         internal static readonly List<ItemDrop> Items = new List<ItemDrop>();
         // Items on a stand or placed (food on a table): part of the cached maps, they never move,
-        // so they leave the every-frame list. Looked at once a second (ReviewResting) in case one
+        // so they leave the every-frame list. Looked at again (ItemStirred) in case one
         // is knocked off or moved; then it's back on the list.
         internal static readonly List<ItemDrop> Resting = new List<ItemDrop>();
 
@@ -977,39 +985,62 @@ namespace WiresShadows
 
         // Removal invalidates affected persistent moving-map faces; never
         // wait on a scheduled static-cubemap rebuild for a picked-up item.
-        // Resting items knocked off, moved or no longer placed go back on the every-frame list.
-        private static void ReviewResting()
+        // A resting item is looked at when something happens to it (ItemStirred), for as long as a moving
+        // one takes to count as still: the body wakes at the next physics step, not at once.
+        private static readonly Dictionary<ItemDrop, float> Stirred = new Dictionary<ItemDrop, float>();
+        private static readonly List<ItemDrop> StirScratch = new List<ItemDrop>();
+
+        internal static void ItemStirred(ItemDrop it)
         {
-            for (int i = Resting.Count - 1; i >= 0; i--)
+            if (it == null || !Drops.TryGetValue(it, out DropCaster d) || !(d.Loose || d.Placed || d.Mounted)) return;
+            Stirred[it] = Time.time + ItemSettle;
+        }
+
+        // Something in this box changed: what rests on it or against it may fall.
+        private static void StirAround(Bounds box)
+        {
+            foreach (ItemDrop it in Resting)
+                if (Drops.TryGetValue(it, out DropCaster d) && box.SqrDistance(d.CurrentPosition) <= ItemRadius * ItemRadius)
+                    ItemStirred(it);
+        }
+
+        private static void ReviewStirred()
+        {
+            StirScratch.Clear();
+            StirScratch.AddRange(Stirred.Keys);
+            foreach (ItemDrop it in StirScratch)
+                if (ReviewRested(it) || Time.time > Stirred[it]) Stirred.Remove(it);
+        }
+
+        // Moved, woken or no longer placed: back on the every-frame list.
+        private static bool ReviewRested(ItemDrop it)
+        {
+            int i = Resting.IndexOf(it);
+            if (i < 0) return true;
+            DropCaster d = null;
+            bool back = it != null && (!Drops.TryGetValue(it, out d) || !(d.Mounted || d.Placed) ||
+                (it.transform.position - d.CurrentPosition).sqrMagnitude > 0.0004f ||
+                (d.Loose && d.Body != null && !d.Body.IsSleeping()));
+            if (it != null && !back) return false;
+            // a dropped item at rest moved again: out of the cached maps, moving again
+            if (back && d != null && d.Loose)
             {
-                ItemDrop it = Resting[i];
-                bool back;
-                DropCaster d = null;
-                if (it == null) back = false;
-                else if (!Drops.TryGetValue(it, out d)) back = true;
-                else back = !(d.Mounted || d.Placed) || (it.transform.position - d.CurrentPosition).sqrMagnitude > 0.0004f ||
-                    (d.Loose && d.Body != null && !d.Body.IsSleeping());
-                // a dropped item at rest moved again (kicked, hit): out of the cached maps, moving again
-                if (back && d != null && d.Loose)
-                {
-                    UnplaceDrop(d);
-                    d.Loose = false; d.Stable = false; d.LastMotion = Time.time;
-                    foreach (Renderer r in d.Renderers) if (r != null) DropVisuals.Add(r);
-                    _dropChangedFrame = Time.frameCount;
-                }
-                if (it == null || back)
-                {
-                    if (back) Items.Add(it);
-                    Resting[i] = Resting[Resting.Count - 1];
-                    Resting.RemoveAt(Resting.Count - 1);
-                }
+                UnplaceDrop(d);
+                d.Loose = false; d.Stable = false; d.LastMotion = Time.time;
+                foreach (Renderer r in d.Renderers) if (r != null) DropVisuals.Add(r);
+                _dropChangedFrame = Time.frameCount;
             }
+            if (back) Items.Add(it);
+            Resting[i] = Resting[Resting.Count - 1];
+            Resting.RemoveAt(Resting.Count - 1);
+            return true;
         }
 
         internal static void DropRemoved(ItemDrop item)
         {
             Instancing.RigidRemoveItem(item);
             Resting.Remove(item);
+            if (!System.Object.ReferenceEquals(item, null)) Stirred.Remove(item);
             if (System.Object.ReferenceEquals(item, null) || !Drops.TryGetValue(item, out DropCaster d))
             {
                 Items.Remove(item);
@@ -1018,6 +1049,7 @@ namespace WiresShadows
             }
             _dropChangedFrame = Time.frameCount;
             MarkDropFaces(d.CurrentPosition);
+            StirAround(new Bounds(d.CurrentPosition, Vector3.one * ItemRadius)); // what lay on it
             // A settled loose drop is in the static map. Its disappearance
             // gets the same visible-face priority as picking up placed food,
             // regardless of which network or Unity lifecycle callback removed it.
@@ -1038,16 +1070,6 @@ namespace WiresShadows
             Drops.Remove(item);
             Items.Remove(item);
             FarItems.Remove(item);
-        }
-
-        private static void CleanupDroppedItems()
-        {
-            LostDrops.Clear();
-            foreach (var pair in Drops)
-                if (pair.Key == null || !pair.Key.isActiveAndEnabled)
-                    LostDrops.Add(pair.Key);
-            foreach (ItemDrop it in LostDrops) DropRemoved(it);
-            LostDrops.Clear();
         }
 
 

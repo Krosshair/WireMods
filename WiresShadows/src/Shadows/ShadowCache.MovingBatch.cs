@@ -568,13 +568,25 @@ namespace WiresShadows
         // the loaded area would be checked each frame for as long as it lay there. Back on the every-frame
         // list once in reach; a second's walk is well inside the 30 m past the shadow distance.
         internal static readonly List<ItemDrop> FarItems = new List<ItemDrop>();
+        // Items out of shadow reach come back when the camera has moved far enough for one to be in it.
+        private static Vector3 s_farFrom;
+        private static float s_farRoom, s_farUsed;
+
+        private static bool FarMayBeNear(Vector3 cam) =>
+            Plugin.MovingDistance + 30f != s_farUsed || (cam - s_farFrom).sqrMagnitude > s_farRoom * s_farRoom;
+
+        private static void NoteFar(Vector3 pos, float far) =>
+            s_farRoom = Mathf.Min(s_farRoom, Mathf.Max(0f, Vector3.Distance(pos, s_farFrom) - far));
+
         private static void ReviewFarItems(Vector3 cam)
         {
-            float far = Plugin.MovingDistance + 30f, far2 = far * far;
+            float far = s_farUsed = Plugin.MovingDistance + 30f, far2 = far * far;
+            s_farFrom = cam;
+            s_farRoom = float.MaxValue;
             for (int i = FarItems.Count - 1; i >= 0; i--)
             {
                 ItemDrop it = FarItems[i];
-                if (it != null && (it.transform.position - cam).sqrMagnitude > far2) continue;
+                if (it != null && (it.transform.position - cam).sqrMagnitude > far2) { NoteFar(it.transform.position, far); continue; }
                 if (it != null) Items.Add(it);
                 FarItems[i] = FarItems[FarItems.Count - 1];
                 FarItems.RemoveAt(FarItems.Count - 1);
@@ -608,7 +620,9 @@ namespace WiresShadows
                 Vector3 pos = tr.position;
                 if ((pos - cam).sqrMagnitude > far2)
                 {
-                    // out of shadow reach: looked at once a second (ReviewFarItems), not every frame
+                    // out of shadow reach: looked at again once the camera is close enough (ReviewFarItems)
+                    if (FarItems.Count == 0) { s_farFrom = cam; s_farRoom = float.MaxValue; s_farUsed = far; }
+                    NoteFar(pos, far);
                     FarItems.Add(it);
                     Items[i] = Items[Items.Count - 1];
                     Items.RemoveAt(Items.Count - 1);
@@ -649,7 +663,7 @@ namespace WiresShadows
                     // Come to rest on the ground: into the cached maps like placed food, off the
                     // every-frame list (on it, it's checked and drawn into the moving maps every frame for
                     // as long as it lies there). Its moving shadow stays till the lights in view have
-                    // it (a placement); if it's moved again it comes back (ReviewResting).
+                    // it (a placement); if it's moved again it comes back (ItemStirred).
                     // Not on its own: a broken build drops dozens that come to rest one after
                     // another, and each one would redraw the same faces of every light in reach. They
                     // wait together (FlushSettled), keeping their moving shadow meanwhile.

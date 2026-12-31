@@ -53,12 +53,56 @@ namespace WiresShadows
         }
     }
 
+    // What else moves an item lying still, each told by Valheim as it does it: the pull to whoever picks
+    // it up, its own ground check lifting it, and another player's move arriving.
+    [HarmonyPatch(typeof(ItemDrop), nameof(ItemDrop.CanPickup))]
+    internal static class ItemPulled
+    {
+        private static void Postfix(ItemDrop __instance, bool __result) { if (__result) ShadowCache.ItemStirred(__instance); }
+    }
+
+    [HarmonyPatch(typeof(ItemDrop), "TerrainCheck")]
+    internal static class ItemLifted
+    {
+        private static void Postfix(ItemDrop __instance) => ShadowCache.ItemStirred(__instance);
+    }
+
+    [HarmonyPatch(typeof(ZNetScene), nameof(ZNetScene.AddInstance))]
+    internal static class ObjectMade
+    {
+        private static void Postfix(ZDO zdo) => ShadowCache.Arrived(zdo);
+    }
+
+    [HarmonyPatch(typeof(ZoneSystem), "PokeLocalZone")]
+    internal static class ZoneMade
+    {
+        private static void Postfix(Vector2s __0, bool __result) { if (__result) ShadowCache.ZoneArrived(__0); }
+    }
+
+    [HarmonyPatch(typeof(ZoneSystem), nameof(ZoneSystem.UnsetLoadingInZone))]
+    internal static class ZoneLoadedIn
+    {
+        private static void Postfix(ZDO zdo) => ShadowCache.ZoneArrived(zdo.GetSector());
+    }
+
+    [HarmonyPatch(typeof(ZDO), nameof(ZDO.Deserialize))]
+    internal static class ZdoHeard
+    {
+        private static void Postfix(ZDO __instance)
+        {
+            ShadowCache.Heard(__instance);
+            ZNetView view = ZNetScene.instance != null ? ZNetScene.instance.FindInstance(__instance) : null;
+            if (view != null && view.TryGetComponent(out ItemDrop item)) ShadowCache.ItemStirred(item);
+        }
+    }
+
     // Unity fires these when a dropped item is picked up or destroyed.
     // An attached component is more reliable than relying on a game-specific
     // pickup method, including modded item removal.
     internal sealed class DropLifecycle : MonoBehaviour
     {
         internal ItemDrop Item;
+        private void OnCollisionEnter() => ShadowCache.ItemStirred(Item); // something hit it
         // Unity calls this before OnDestroy when destroying it, so the removal is told here: taken
         // or eaten (ZNetScene.Destroy clears the ZDO first) is an interaction, not unloading.
         private void OnEnable()
@@ -133,6 +177,7 @@ namespace WiresShadows
         {
             ShadowCache.LightEnabled(__instance.GetComponent<Light>());
             Sky.LightsChanged();
+            LampDistance.Again();
         }
     }
 
@@ -147,7 +192,7 @@ namespace WiresShadows
             yield return AccessTools.Method(typeof(LightFlicker), "OnDisable");
         }
 
-        private static void Postfix() => Sky.LightsChanged();
+        private static void Postfix() { Sky.LightsChanged(); ShadowCache.RankAgain(); }
     }
 
     // Valheim grows a lamp from nothing over a second the first time it lights it, but one put out
@@ -161,6 +206,85 @@ namespace WiresShadows
             ___m_light.range = 0f;
             ___m_light.enabled = false;
         }
+    }
+
+    // Valheim looks at a lamp's distance once a second, so one can come on or go off that late. The moment
+    // you cross its distance its own update is started again, which looks at once.
+    internal static class LampDistance
+    {
+        private static HashSet<LightLod> s_lamps;
+        private static Vector3 s_from;
+        private static float s_room = -1f; // how far you can go from there without crossing any lamp's distance
+
+        internal static void Again() => s_room = -1f;
+
+        internal static void Tick()
+        {
+            if (!Plugin.UseShader.Value) return;
+            Camera view = Utils.GetMainCamera();
+            if (view == null) return;
+            Vector3 now = GameCamera.InFreeFly() || Player.m_localPlayer == null ? view.transform.position : Player.m_localPlayer.transform.position;
+            if (s_room >= 0f && (now - s_from).sqrMagnitude <= s_room * s_room) return;
+            if (s_lamps == null) s_lamps = (HashSet<LightLod>)AccessTools.Field(typeof(LightLod), "m_lights").GetValue(null);
+            float room = float.MaxValue;
+            foreach (LightLod lamp in s_lamps)
+            {
+                if (!lamp.m_lightLod || !lamp.isActiveAndEnabled) continue;
+                Vector3 at = lamp.transform.position;
+                float away = Vector3.Distance(now, at), reach = lamp.m_lightDistance;
+                room = Mathf.Min(room, Mathf.Abs(away - reach));
+                if (away < reach == Vector3.Distance(s_from, at) < reach) continue;
+                lamp.StopCoroutine("UpdateLoop");
+                lamp.StartCoroutine("UpdateLoop");
+            }
+            s_from = now;
+            s_room = room;
+        }
+    }
+
+    // Valheim switches lamps in its own update (by distance and by the light limit): the bounced light hears
+    // of it the frame it happens.
+    [HarmonyPatch]
+    internal static class LampSwitched
+    {
+        private static System.Reflection.FieldInfo s_owner;
+        private static readonly AccessTools.FieldRef<LightLod, Light> Of = AccessTools.FieldRefAccess<LightLod, Light>("m_light");
+
+        private static System.Reflection.MethodBase TargetMethod()
+        {
+            var step = AccessTools.EnumeratorMoveNext(AccessTools.Method(typeof(LightLod), "UpdateLoop"));
+            s_owner = AccessTools.Field(step.DeclaringType, "<>4__this");
+            return step;
+        }
+
+        private static bool On(object loop) => s_owner.GetValue(loop) is LightLod lamp && lamp && Of(lamp) && Of(lamp).enabled;
+        private static void Prefix(object __instance, out bool __state) => __state = On(__instance);
+        private static void Postfix(object __instance, bool __state) 
+        {
+            if (On(__instance) == __state) return;
+            Sky.LightsChanged();
+            ShadowCache.RankAgain();
+        }
+    }
+
+    // a glow that fades in and out (a portal's): heard when it starts, ends and reaches full
+    [HarmonyPatch(typeof(EffectFade), "Update")]
+    internal static class GlowFaded
+    {
+        private static void Prefix(float ___m_intensity, out float __state) => __state = ___m_intensity;
+
+        private static void Postfix(float ___m_intensity, float __state, Light ___m_light)
+        {
+            if (!___m_light || ___m_intensity == __state) return;
+            if (__state <= 0f || ___m_intensity <= 0f || ___m_intensity >= 1f) Sky.LightsChanged();
+        }
+    }
+
+    // a dropped or worn item's glow set to its quality
+    [HarmonyPatch(typeof(ParticleIntensityScaler), nameof(ParticleIntensityScaler.ApplyIntensity))]
+    internal static class GlowScaled
+    {
+        private static void Postfix() => Sky.LightsChanged();
     }
 
     [HarmonyPatch(typeof(LightFlicker), "OnEnable")]

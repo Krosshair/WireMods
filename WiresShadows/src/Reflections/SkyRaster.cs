@@ -122,18 +122,18 @@ namespace WiresShadows.Reflections
             for(int i=0;i<Ambient.Length;i++)props.SetVector(Ambient[i],Vector4.zero);
             return props;
         }
-        // The giant tree in the sky. Found once by its material (its scene name is not something to
-        // rely on); a scene that hasn't made it yet is asked again a few times, not every frame.
+        // The giant tree in the sky, found by its material (its scene name is not something to rely on). It and
+        // the cloud band are part of the scene Valheim's sky comes in, so one look per scene finds them.
         private static readonly List<MeshRenderer> tree=new List<MeshRenderer>(4);
         private static readonly List<MeshFilter> treeFilters=new List<MeshFilter>(4);
         // The band of distant clouds round the horizon (Valheim: material distantclouds, shader Custom/SkyObject, the only user of it).
         private static readonly List<MeshRenderer> band=new List<MeshRenderer>(2);
         private static readonly List<MeshFilter> bandFilters=new List<MeshFilter>(2);
-        private static int treeLooks;private static float treeNext;
+        private static bool looked;
         private static void FindTree()
         {
-            if(tree.Count>0&&band.Count>0||treeLooks>=4||Time.unscaledTime<treeNext)return;
-            treeLooks++;treeNext=Time.unscaledTime+20;
+            if(looked)return;
+            looked=true;
             foreach(var r in Resources.FindObjectsOfTypeAll<MeshRenderer>())
             {
                 if(!r.gameObject.scene.IsValid())continue;
@@ -153,7 +153,7 @@ namespace WiresShadows.Reflections
         {
             if(env!=current)
             {
-                env=current;failed=false;tree.Clear();treeFilters.Clear();band.Clear();bandFilters.Clear();treeLooks=0;treeNext=0;
+                env=current;failed=false;tree.Clear();treeFilters.Clear();band.Clear();bandFilters.Clear();looked=false;
                 SetCloud(0,current?current.m_clouds:null);SetCloud(1,current?current.m_rainClouds:null);SetCloud(2,current?current.m_rainCloudsDownside:null);
             }
             if(dome==null)dome=MakeDome();
@@ -358,7 +358,7 @@ namespace WiresShadows.Reflections
             FreeView();if(at!=null)Object.Destroy(at);at=null;if(farDepth!=null)Object.Destroy(farDepth);farDepth=null;if(dome!=null)Object.Destroy(dome);dome=null;
             env=null;props=null;materials.Clear();
             for(int i=0;i<clouds.Length;i++){clouds[i]=null;filters[i]=null;}
-            tree.Clear();treeFilters.Clear();band.Clear();bandFilters.Clear();treeLooks=0;treeNext=0;
+            tree.Clear();treeFilters.Clear();band.Clear();bandFilters.Clear();looked=false;
         }
     }
 }

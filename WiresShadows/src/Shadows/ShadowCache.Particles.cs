@@ -24,8 +24,6 @@ namespace WiresShadows
 
         private static readonly int LitPosId = Shader.PropertyToID("_WireLitPos"), LitColorId = Shader.PropertyToID("_WireLitColor"),
             LitCountId = Shader.PropertyToID("_WireLitCount"),
-            LitTileModeId = Shader.PropertyToID("_WireLitTileMode"),
-            LitTilesXId = Shader.PropertyToID("_WireLitTilesX"),
             LitShadowedId = Shader.PropertyToID("_WireLitShadowed");
 
         private static bool LitWanted =>
@@ -119,19 +117,6 @@ namespace WiresShadows
                 Shader.SetGlobalFloat(LitCountId, n);
                 Shader.SetGlobalFloat(LitShadowedId, 0f);
             }
-            // Same ordered set as _tPosBuf/_tColorBuf, already culled by
-            // the regular tiled compute pass. Bind its conservative 2D tile
-            // list to weather: no extra dispatch, no per-particle CPU work.
-            // TiledFrame ran earlier this frame; its command buffer executes
-            // before transparent weather particles are rendered.
-            bool useTiles = TiledWanted && _tTileBuf != null && _tPosBuf != null &&
-                            _tCount > 0 && _tTilesX > 0 && _tTilesY > 0;
-            if (useTiles)
-            {
-                Shader.SetGlobalBuffer(TileLightsId, _tTileBuf);
-                Shader.SetGlobalFloat(LitTilesXId, _tTilesX);
-            }
-            Shader.SetGlobalFloat(LitTileModeId, useTiles ? 1f : 0f);
             Shader.SetGlobalTexture(AttenId, _tLut);
             _lBound = true;
         }

@@ -5,8 +5,8 @@ namespace WiresShadows.Reflections
 {
     // Reflections (WireScreenReflections.shader). The water reflects what's on screen from where it really is (Water.cs,
     // walking the depth pyramid built here), and every solid surface reflects the light on screen round it, as
-    // much as it shines, in place of the probe's sky. Two command buffers on the main camera, remade only when the
-    // screen's size changes: one keeps what the probes added, one runs after the lights.
+    // much as it shines, in place of Valheim's probes (Probes.cs). One command buffer on the main camera, after the
+    // lights, remade only when the screen's size changes.
     internal static class Reflect
     {
         private const string BundleResource = "wirereflections.bundle";
@@ -15,8 +15,8 @@ namespace WiresShadows.Reflections
         private static Shader s_shader;
         private static Material s_mat;
         private static Camera s_cam;
-        private static CommandBuffer s_keep, s_draw;
-        private static RenderTexture s_probe, s_colour, s_depth, s_near;
+        private static CommandBuffer s_draw;
+        private static RenderTexture s_colour, s_depth, s_near;
         private static int s_width, s_height;
         internal static int Levels { get; private set; } // of the depth pyramid
 
@@ -46,6 +46,7 @@ namespace WiresShadows.Reflections
         internal static void Stop()
         {
             Camera.onPreRender -= BeforeRender;
+            Probes.Restore();
             Precipitation.Stop();
             Water.Detach();
             Detach();
@@ -115,13 +116,8 @@ namespace WiresShadows.Reflections
             // the rest is the objects': troughs and tubs copy the screen themselves (StillWater.cs)
             if (!Settings.ObjectTrace.Value) return;
 
-            s_probe = Target(s_width, s_height, RenderTextureFormat.ARGBHalf, false);
             s_near = Target(Mathf.Max(1, w / 2), Mathf.Max(1, h / 2), RenderTextureFormat.ARGBHalf, true);
             s_near.filterMode = FilterMode.Trilinear;
-            s_keep = new CommandBuffer { name = "Wire's reflections: probes" };
-            s_keep.Blit(BuiltinRenderTextureType.Reflections, s_probe);
-            s_keep.SetGlobalFloat("_WireShineCut", 0f); // GI's pass, after this one, sets it
-
             var cb = s_draw = new CommandBuffer { name = "Wire's reflections" };
             cb.SetGlobalVector("_WireFull", Size(s_width, s_height));
             cb.SetGlobalVector("_WireHalf", Size(w, h));
@@ -130,15 +126,12 @@ namespace WiresShadows.Reflections
             // the light round each spot: the picture without reflections, and blurrier copies of it
             cb.Blit(BuiltinRenderTextureType.CameraTarget, s_colour, s_mat, 4);
             cb.SetGlobalTexture("_WireColour", s_colour);
-            cb.SetGlobalTexture("_WireProbe", s_probe);
             cb.SetRenderTarget(s_near);
             cb.DrawProcedural(Matrix4x4.identity, s_mat, 12, MeshTopology.Triangles, 3);
             cb.GenerateMips(s_near);
             cb.SetGlobalTexture("_WireNear", s_near);
             cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
             cb.DrawProcedural(Matrix4x4.identity, s_mat, 13, MeshTopology.Triangles, 3);
-            cam.AddCommandBuffer(CameraEvent.AfterReflections, s_keep);
-            Sky.ShineLast(); // our copy is of the sheen before GI cuts it
             // After every light, other mods' added ones included.
             cam.AddCommandBuffer(CameraEvent.BeforeSkybox, s_draw);
         }
@@ -154,14 +147,11 @@ namespace WiresShadows.Reflections
             StillWater.Detach();
             if (s_cam != null)
             {
-                if (s_keep != null) s_cam.RemoveCommandBuffer(CameraEvent.AfterReflections, s_keep);
                 if (s_draw != null) s_cam.RemoveCommandBuffer(CameraEvent.BeforeSkybox, s_draw);
             }
             s_cam = null;
-            s_keep?.Release();
             s_draw?.Release();
-            s_keep = s_draw = null;
-            Free(ref s_probe);
+            s_draw = null;
             Free(ref s_near);
             Free(ref s_colour);
             Free(ref s_depth);

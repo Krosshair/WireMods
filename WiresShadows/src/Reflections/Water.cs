@@ -150,7 +150,7 @@ namespace WiresShadows.Reflections
                 if (cb == null) return;
                 if (on) s_cam.AddCommandBuffer(at, cb); else s_cam.RemoveCommandBuffer(at, cb);
             }
-            One(CameraEvent.AfterGBuffer, s_shape);
+            One(CameraEvent.BeforeReflections, s_shape);
             One(CameraEvent.BeforeForwardAlpha, s_before);
             One(CameraEvent.BeforeReflections, s_shows);
             One(CameraEvent.AfterLighting, s_caustics);
@@ -286,9 +286,10 @@ namespace WiresShadows.Reflections
             s_depth = new RenderTexture(s_width, s_height, 24, RenderTextureFormat.Depth) { filterMode = FilterMode.Point };
             s_depth.Create();
             s_facing = Picture(s_width, s_height, RenderTextureFormat.RGHalf);
-            // where the water is goes down before the lights: the sun's shadows need it (Glint.cs)
+            // where the water is goes down before the lights: the sun's shadows need it (Glint.cs). Just after
+            // Valheim's depth can be read, so water under the ground or behind a wall is known as hidden.
             s_shape = new CommandBuffer { name = "Wire's reflections: where the water is" };
-            cam.AddCommandBuffer(CameraEvent.AfterGBuffer, s_shape);
+            cam.AddCommandBuffer(CameraEvent.BeforeReflections, s_shape); // (before s_shows, added below)
             if (Want.WaterTrace)
             {
                 int half = (s_width + 1) / 2;
@@ -364,6 +365,7 @@ namespace WiresShadows.Reflections
             // no water shows until some does (Shows in WireWaterCopy writes the 1s)
             Start(s_shape, s_draws, s_width, s_height);
             s_shape.SetBufferData(s_area, Nowhere);
+            s_shape.SetGlobalTexture("_WireSceneZ", BuiltinRenderTextureType.ResolvedDepth);
             if (s_rings != null) s_shape.SetRenderTarget(new RenderTargetIdentifier[] { s_facing, s_rings }, s_depth);
             else s_shape.SetRenderTarget(s_facing, s_depth);
             s_shape.ClearRenderTarget(true, true, Color.clear);

@@ -6,7 +6,7 @@ using WiresShadows.Reflections;
 namespace WiresShadows
 {
     // The colour of Valheim's sky as it is drawn just now, clouds, fog and time of day in it: what GI
-    // lights the shade with. Drawn small, straight up, as often as Valheim takes its own sky
+    // lights the shade with. Drawn small, straight up, each time Valheim takes its own sky
     // reflection, and averaged as a level surface would see it.
     internal static class SkyTone
     {
@@ -16,7 +16,8 @@ namespace WiresShadows
         private static RenderTexture s_view;
         private static float[] s_weights;
         private static Color s_from, s_to;
-        private static float s_since, s_next;
+        private static float s_since;
+        private static bool s_due = true; // Valheim's probe schedule has come round since the last drawing
         private static int s_run; // a reading asked for before Release doesn't count after it
         private static bool s_busy;
 
@@ -35,8 +36,7 @@ namespace WiresShadows
                 return;
             }
             // under water the fog is the water's: the last colour stays
-            if (s_busy || Time.time < s_next || Reflections.Water.Under(main)) return;
-            s_next = Time.time + Every;
+            if (s_busy || !s_due || Reflections.Water.Under(main)) return;
             if (s_view == null)
             {
                 s_view = new RenderTexture(Size, Size, 24, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
@@ -45,8 +45,12 @@ namespace WiresShadows
             if (!s_view.IsCreated() && !s_view.Create()) return;
             if (!SkyRaster.Up(s_view, main, env, sun, sky, Wide)) return;
             s_busy = true;
+            s_due = false;
             Ask(s_run);
         }
+
+        // Valheim's probe schedule has come round (Reflections/Probes.cs)
+        internal static void Taken() { s_due = true; GiClear.Due(); }
 
         // on its own so the closure is only made when something is asked for, not on every frame
         private static void Ask(int run) =>
@@ -93,7 +97,7 @@ namespace WiresShadows
         private static void Forget()
         {
             s_from = s_to = Color.clear;
-            s_next = 0f;
+            s_due = true;
             s_busy = false;
             s_run++;
         }

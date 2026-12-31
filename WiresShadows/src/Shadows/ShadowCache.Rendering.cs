@@ -12,6 +12,36 @@ namespace WiresShadows
         private int _wakeAtFrame; // the frame the renders start from, 0: none
         private void WakeAt(int frame) => _wakeAtFrame = _wakeAtFrame == 0 ? frame : Mathf.Min(_wakeAtFrame, frame);
 
+        // Redraws left waiting on lights off screen, and where the camera looked from then: the first frame it
+        // looks from anywhere else, they're looked at again, before that frame is drawn (Turned).
+        private bool _unseen;
+        private Matrix4x4 _unseenFrom;
+
+        // Sides to redraw, or only a bigger map to draw, on a light nothing of which is in view: it can wait.
+        // (A light with no map yet can't: turned to, it would shine through walls until it had one.)
+        private static bool Waits(Tracked t) =>
+            t.Ready && t.Face < 0 && (t.Dirty ? t.SizeOnly && t.DirtyFaces == 0 : t.DirtyFaces != 0);
+
+        private static bool Unseen(Tracked t, Camera view) => Waits(t) && view != null && !InView(t);
+
+        // The camera has moved with redraws waiting. A light now in view gets what you did meanwhile drawn
+        // before this frame shows (RedrawNow), and the rest goes back in the queue.
+        private void Turned(Camera cam)
+        {
+            View.Planes(cam, FillFrustum);
+            _unseen = false;
+            _unseenFrom = cam.worldToCameraMatrix;
+            foreach (Tracked t in _slots)
+            {
+                if (t == null || t.Light == null) continue;
+                if (!Waits(t)) { t.Owed = false; continue; }
+                if (!InView(t)) { _unseen = true; continue; }
+                if (t.Owed && t.DirtyFaces != 0) { t.Interact = true; s_redrawNow = true; }
+                t.Owed = false;
+                WakeAt(Time.frameCount + 1);
+            }
+        }
+
         private void WakeRenders()
         {
             if (!_active) return;
@@ -104,11 +134,15 @@ namespace WiresShadows
                     if (t == null || t.Light == null)
                         continue;
                     if (t.Face >= 0) { job = t; jobInView = fillCam != null && !t.Ready && InView(t); break; }
-                    // A face waiting on a light off screen: drawn when it comes into view. A piece placed or
-                    // broken tells dozens of lights in a big base, most of them nowhere in view:
-                    // a shadow that can't be seen changes nothing on screen yet. The ranking (each second
-                    // and on turning) starts the renders again, so it's drawn once it's in view.
-                    if (t.DirtyFaces != 0 && t.Ready && !t.Dirty && viewCam != null && !InView(t)) continue;
+                    // A redraw on a light off screen waits until it comes into view: a side or two, or a bigger
+                    // map. A piece placed or broken tells dozens of lights in a big base, and walking
+                    // asks for bigger maps all round: a shadow that can't be seen changes nothing on screen yet.
+                    if (Unseen(t, viewCam))
+                    {
+                        _unseen = true;
+                        _unseenFrom = viewCam.worldToCameraMatrix;
+                        continue;
+                    }
                     if (!((t.DirtyFaces != 0 && t.Ready && !t.Dirty) ||
                           (t.Dirty && (Time.time >= t.DirtyAt || Loading()) && Time.time >= t.WaitUntil)))
                         continue;
@@ -123,7 +157,7 @@ namespace WiresShadows
                     burst = 0;
                     bool waiting = false;
                     foreach (Tracked t in _slots)
-                        if (t != null && t.Dirty) waiting = true;
+                        if (t != null && t.Dirty && !(t.Light != null && Unseen(t, viewCam))) waiting = true;
                     if (!waiting)
                         break;
                     yield return null;
@@ -423,7 +457,9 @@ namespace WiresShadows
                 // until the new one is done, so none waits for another.
                 if (!StartTierRender(t))
                 {
-                    t.DirtyAt = Time.time + 0.25f; // no room yet: tried again (oversized maps are shrinking)
+                    t.WaitUntil = float.MaxValue; // no room yet: tried again when a map is freed (FreeCube)
+                    _noRoom.Add(t);
+                    RankAgain(); // which makes the room
                     return;
                 }
                 t.SizeOnly = false;

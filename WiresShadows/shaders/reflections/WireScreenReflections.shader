@@ -13,7 +13,6 @@ Shader "Hidden/WireScreenReflections"
     Texture2D<float4> _WireDepth;     // the pyramid: nearest and farthest valid eye depth in each half-size cell, without what is under water, for the water rays
     Texture2D _WireColour;           // the lit picture, with smaller blurrier copies
     Texture2D _CameraGBufferTexture0, _CameraGBufferTexture1, _CameraGBufferTexture2;
-    Texture2D _WireProbe;            // what the reflection probes added
     Texture2D _WireNear;             // the lit picture without reflections, blurrier copies and all (pass 12)
     SamplerState sampler_trilinear_clamp;
     float4 _WireFull;                // the screen: width, height, 1/width, 1/height
@@ -169,9 +168,6 @@ Shader "Hidden/WireScreenReflections"
     }
 
     #include "WireWalk.cginc"
-    Texture2D<float> _WireSkyShine;  // how much of the sheen GI leaves, per pixel (WireSkyApply.shader)
-    float _WireShineCut;             // 1 while it does
-    float SheenLeft(int2 p) { return _WireShineCut > 0 ? _WireSkyShine.Load(int3(p, 0)) : 1; }
     float3 WorldNormal(int2 p) { return normalize(_CameraGBufferTexture2.Load(int3(p, 0)).xyz * 2 - 1); }
     // The water's shape and ripples (pass 5).
     sampler2D _WireWaves;            // the water's ripple normal map
@@ -867,7 +863,7 @@ Shader "Hidden/WireScreenReflections"
             ENDCG
         }
 
-        // 12: the lit picture at quarter size (it's only ever read blurred), without what the reflection probe added, each pixel
+        // 12: the lit picture at quarter size (it's only ever read blurred), each pixel
         // times a weight that goes in a (0 for sky). Its smaller copies are the light round each
         // spot (pass 13). The brighter a pixel the less it weighs, or one flame lights up
         // everything within metres of it.
@@ -885,7 +881,7 @@ Shader "Hidden/WireScreenReflections"
                         // 4 of the 16 pixels under this one, evenly spread
                         int2 q = min(int2(pos.xy) * 4 + int2(x, y) * 2 + 1, int2(_WireFull.xy) - 1);
                         if (EyeAt(q) >= _ProjectionParams.z) continue;
-                        float3 c = max(_WireColour.Load(int3(q, 0)).rgb - _WireProbe.Load(int3(q, 0)).rgb * SheenLeft(q), 0);
+                        float3 c = _WireColour.Load(int3(q, 0)).rgb;
                         sum += float4(c, 1) / (1 + Luma(c));
                     }
                 return sum / 4;
@@ -893,8 +889,7 @@ Shader "Hidden/WireScreenReflections"
             ENDCG
         }
 
-        // 13: added to the lit picture: what solid surfaces reflect takes its colour from the light round each spot on screen
-        // in place of the probe's sky, at the brightness the probe gave it.
+        // 13: added to the lit picture: what solid surfaces reflect, which is what is round each spot on screen.
         Pass
         {
             Blend One One
@@ -906,10 +901,7 @@ Shader "Hidden/WireScreenReflections"
                 int2 full = int2(pos.xy);
                 float2 uv = pos.xy * _WireFull.zw;
                 float eye = EyeAt(full);
-                // (without a sky yet, Valheim's probe stays)
                 if (eye >= _ProjectionParams.z) return 0;
-                float3 probe = _WireProbe.Load(int3(full, 0)).rgb;
-                float left = SheenLeft(full);
                 float4 g0 = _CameraGBufferTexture0.Load(int3(full, 0));
                 float4 g1 = _CameraGBufferTexture1.Load(int3(full, 0));
                 float3 nw = WorldNormal(full);
@@ -921,12 +913,7 @@ Shader "Hidden/WireScreenReflections"
                 float grazing = saturate(smooth + max(max(g1.r, g1.g), g1.b));
                 float3 fresnel = lerp(g1.rgb, grazing.xxx, pow(1 - saturate(dot(nw, toEye)), 5));
                 float3 shows = fresnel * g0.a / (r2 * r2 + 1);
-                // The colour from round the spot. Where the sky's sheen gets in, as bright as what Valheim put there; where GI
-                // shuts it out, what is round the spot reflects at its own brightness instead, no brighter than that.
-                float3 round = Round(uv, eye) * shows;
-                float sky = Luma(probe);
-                float bright = lerp(min(Luma(round), sky), sky, left);
-                return float4((round * (bright / max(Luma(round), 1e-6)) - probe * left) * _WireLustreStrength.x, 0);
+                return float4(Round(uv, eye) * shows * _WireLustreStrength.x, 0);
             }
             ENDCG
         }

@@ -28,6 +28,7 @@ namespace WiresShadows
         // Reassign only looks at a light again for its first few seconds.
         internal static void ItemAttached(GameObject item)
         {
+            RankAgain(); // a light carried, or set on a stand, is ranked as what it now is
             if (item != null)
                 foreach (Light light in item.GetComponentsInChildren<Light>(true)) Sky.Seen(light);
             if (Instance == null || item == null || item.GetComponentInParent<Character>() == null) return;
@@ -138,14 +139,14 @@ namespace WiresShadows
                 if (!_framePending && _dynPhysical[sl] >= 0 &&
                     _dynFacesLast[sl] == 0 && _dynActive[sl] <= 0f)
                     FreeDynSlot(sl);
-                if (_slots[sl] != null && (_slots[sl].Reach > Plugin.LightDistance + KeepMargin || !Allowed(_slots[sl])))
+                if (_slots[sl] != null && (_slots[sl].Reach > KeepMargin || !Allowed(_slots[sl])))
                     Release(_slots[sl]);
             }
             // Every other light in range gets a slot, however many there are. Not allowed: Shadows on
             // Limited and a light Valheim gives no shadow.
             foreach (Tracked t in Lights)
             {
-                if (t.Slot >= 0 || t.Reach > Plugin.LightDistance || !Allowed(t)) continue;
+                if (t.Slot >= 0 || t.Reach > 0f || !Allowed(t)) continue;
                 int slot = FreeSlot();
                 if (slot < 0) break;
                 Take(t, slot);
@@ -225,14 +226,16 @@ namespace WiresShadows
         private Vector3 _lastReassignEye;
         private const float MovedReassign = 2f;
 
-        // Whether the light is near enough to get shadows at all. LightLod
-        // switches lights off and shrinks their range with distance; the
-        // light still counts, at its full range.
+        // How far past getting a shadow map the light is (0 or less: it gets one). A lamp Valheim switches
+        // off with distance (LightLod) has its map made ready ReadyMargin before it switches on; further
+        // off it's dark and there's nothing to shade. One that stays on: within LightDistance of its light.
         private static float Reach(Tracked t, Vector3 at)
         {
             if (t.Light == null || !t.Light.gameObject.activeInHierarchy)
                 return float.MaxValue;
-            return Vector3.Distance(t.Light.transform.position, at) - Range(t) * 0.5f;
+            float away = Vector3.Distance(t.Light.transform.position, at);
+            if (t.Lod != null && t.Lod.m_lightLod) return away - t.Lod.m_lightDistance - ReadyMargin;
+            return away - Range(t) * 0.5f - Plugin.LightDistance;
         }
 
         // Whose map is drawn first: how far the camera is from the

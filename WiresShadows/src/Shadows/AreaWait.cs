@@ -7,29 +7,34 @@ namespace WiresShadows
     // objects a frame (ZNetScene.CreateObjects). Rendering a light's map as the pieces round it appear
     // would render the same lights over and over while the base comes in, so a map waits until
     // everything its light reaches exists, then is rendered once. What's missing in a zone is listed
-    // at most every 0.25 s (the reassignment's own cadence). Never longer than 15 s, the game's own
+    // once, and struck off as Valheim makes it (AreaArrivals). Never longer than 15 s, the game's own
     // give-up time for a portal (Player.UpdateTeleport), in case something there never appears.
     internal sealed partial class ShadowCache
     {
-        private const float AreaRecheck = 0.25f, AreaGiveUp = 15f;
-        private sealed class AreaState { internal bool Zone; internal float At; internal readonly List<Vector3> Missing = new List<Vector3>(); }
+        private const float AreaGiveUp = 15f;
+        private sealed class AreaState { internal bool Zone; internal Vector2s Mine; internal readonly HashSet<ZDO> Missing = new HashSet<ZDO>(); }
+        private static bool s_arrived; // something waited for has come in since the last frame
         private static readonly Dictionary<Vector2s, AreaState> Areas = new Dictionary<Vector2s, AreaState>();
 
         private static bool AreaLoaded(Vector3 p, float reach)
         {
             if (ZNetScene.instance == null || ZoneSystem.instance == null) return true;
             Vector2s zone = ZoneSystem.GetZone(p);
-            float now = Time.time;
-            if (!Areas.TryGetValue(zone, out AreaState s))
+            Vector2s mine = ZoneSystem.GetZone(ZNet.instance.GetReferencePosition());
+            if (!Areas.TryGetValue(zone, out AreaState s) || !s.Mine.Equals(mine))
             {
-                if (Areas.Count > 256) Areas.Clear();
-                Areas[zone] = s = new AreaState { At = float.MinValue };
+                if (s == null)
+                {
+                    if (Areas.Count > 256) Areas.Clear();
+                    Areas[zone] = s = new AreaState();
+                }
+                s.Mine = mine;
+                ListMissing(zone, s);
             }
-            if (now - s.At >= AreaRecheck) { ListMissing(zone, s); s.At = now; }
             if (!s.Zone) return false;
             float within = (reach + UrgentMargin) * (reach + UrgentMargin);
-            foreach (Vector3 missing in s.Missing)
-                if ((missing - p).sqrMagnitude < within) return false;
+            foreach (ZDO missing in s.Missing)
+                if (missing.IsValid() && (missing.GetPosition() - p).sqrMagnitude < within) return false;
             return true;
         }
 
@@ -51,10 +56,9 @@ namespace WiresShadows
             AreaObjects.Clear();
             ZDOMan.instance.FindSectorObjects(zone, new SimulationDistance(1, 0), AreaObjects);
             SimulationDistance loaded = ZNet.instance.GetSyncedSimulationDistance();
-            Vector2s mine = ZoneSystem.GetZone(ZNet.instance.GetReferencePosition());
             foreach (ZDO zdo in AreaObjects)
                 if (PrefabValid(scene, zdo) && scene.FindInstance(zdo) == null &&
-                    Loads(loaded, mine, ZoneSystem.GetZone(zdo.GetPosition()))) s.Missing.Add(zdo.GetPosition());
+                    Loads(loaded, s.Mine, ZoneSystem.GetZone(zdo.GetPosition()))) s.Missing.Add(zdo);
             AreaObjects.Clear();
         }
 
@@ -68,7 +72,46 @@ namespace WiresShadows
                 (loaded.IsClassic || zone.Equals(mine) || ZoneSystem.instance.ZonesWithinRadius(mine, zone, near));
         }
 
-        // A map about to be rendered: false (and tried again later) while its area is still coming in.
+        // Valheim made an object, or finished a zone: the maps waiting are asked again this frame.
+        internal static void Arrived(ZDO zdo)
+        {
+            if (Areas.Count == 0) return;
+            Vector2s at = ZoneSystem.GetZone(zdo.GetPosition());
+            // (an area's list holds its neighbour zones' objects too)
+            for (int x = -1; x <= 1; x++)
+                for (int y = -1; y <= 1; y++)
+                    if (Areas.TryGetValue(new Vector2s(at.x + x, at.y + y), out AreaState s) && s.Missing.Remove(zdo)) s_arrived = true;
+        }
+
+        // Another player's object heard of: waited for too, if it is one Valheim will make here.
+        internal static void Heard(ZDO zdo)
+        {
+            if (Areas.Count == 0 || ZNetScene.instance == null || ZNetScene.instance.FindInstance(zdo) != null || !PrefabValid(ZNetScene.instance, zdo)) return;
+            Vector2s at = ZoneSystem.GetZone(zdo.GetPosition());
+            SimulationDistance loaded = ZNet.instance.GetSyncedSimulationDistance();
+            for (int x = -1; x <= 1; x++)
+                for (int y = -1; y <= 1; y++)
+                    if (Areas.TryGetValue(new Vector2s(at.x + x, at.y + y), out AreaState s) && s.Zone && Loads(loaded, s.Mine, at)) s.Missing.Add(zdo);
+        }
+
+        internal static void ZoneArrived(Vector2s zone)
+        {
+            if (!Areas.TryGetValue(zone, out AreaState s) || s.Zone) return;
+            Areas.Remove(zone);
+            s_arrived = true;
+        }
+
+        private void AfterArrivals()
+        {
+            if (!s_arrived) return;
+            s_arrived = false;
+            bool waiting = false;
+            foreach (Tracked t in _slots)
+                if (t != null && t.WaitSince >= 0f) { t.WaitUntil = 0f; waiting = true; }
+            if (waiting) WakeRenders();
+        }
+
+        // A map about to be rendered: false (and tried again when something arrives) while its area is still coming in.
         private static bool ReadyToRender(Tracked t)
         {
             if (t.Light == null) return true;
@@ -76,7 +119,7 @@ namespace WiresShadows
             if (t.WaitSince < 0f) t.WaitSince = Time.time;
             // given up stays given up: the search that follows takes frames, and each would wait anew
             if (Time.time - t.WaitSince >= AreaGiveUp) return true;
-            t.WaitUntil = Time.time + AreaRecheck;
+            t.WaitUntil = t.WaitSince + AreaGiveUp;
             return false;
         }
     }

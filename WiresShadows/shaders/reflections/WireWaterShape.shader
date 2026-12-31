@@ -224,6 +224,8 @@ float3 RainSample(float3 world,float2 dx,float2 dy)
         *(_WireRainTuning.x*edge);
 }
 
+Texture2D<float> _WireSceneZ; // Valheim's depth
+
 // which way the water faces: x and z (y is up, and what's left of 1)
 void ps(V2F i, out float2 facing : SV_Target0, out float4 rings : SV_Target1)
 {
@@ -231,6 +233,14 @@ void ps(V2F i, out float2 facing : SV_Target0, out float4 rings : SV_Target1)
     // their last 20 m, where their waves have died down to its height. Up to there it is not what you see.
     if (_IsLod > 0.5) clip(min(length(i.at - _NetRefPos.xz) - _VisibleMaxDistance, _WaterEdge - length(i.at)));
     float2 dx = ddx(i.at), dy = ddy(i.at);
+    // Under the ground or behind a wall nobody sees this water: its depth is written as ever (the rays
+    // read it), its waves aren't worked out.
+    float scene = _WireSceneZ.Load(int3(i.pos.xy, 0));
+#if UNITY_REVERSED_Z
+    [branch] if (scene > i.pos.z) { facing = 0; rings = 0; return; }
+#else
+    [branch] if (scene < i.pos.z) { facing = 0; rings = 0; return; }
+#endif
     float flatten = clamp(i.t.w, 0.2, 1);
     float3 tn = Ripples(_GlobalWind1, i.at, dx, dy, flatten);
     [branch] if (_GlobalWindAlpha != 0) tn = lerp(tn, Ripples(_GlobalWind2, i.at, dx, dy, flatten), _GlobalWindAlpha); // the wind is turning

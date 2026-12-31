@@ -29,7 +29,6 @@ namespace WiresShadows
         private Camera _tCam, _capCam;
         private Texture2D _tLut;
         private bool _tHaveLut, _tReading, _tAddedDepth;
-        private float _tNextRead;
         private int _tTilesX, _tTilesY, _tKernel = -1, _tCount;
         private readonly Vector4[] _tPos = new Vector4[MaxTiled], _tColor = new Vector4[MaxTiled], _tRect = new Vector4[MaxTiled];
         private readonly Vector4[] _tSentPos = new Vector4[MaxTiled], _tSentColor = new Vector4[MaxTiled], _tSentRect = new Vector4[MaxTiled];
@@ -294,8 +293,7 @@ namespace WiresShadows
                 cam.AddCommandBuffer(CameraEvent.AfterLighting, _tCaptureOff);
                 _capCam = cam;
             }
-            if (_tReading || Time.unscaledTime < _tNextRead) return;
-            _tNextRead = Time.unscaledTime + .5f;
+            if (_tReading) return;
             _tReading = true;
             AsyncGPUReadback.Request(_tCapture, req =>
             {

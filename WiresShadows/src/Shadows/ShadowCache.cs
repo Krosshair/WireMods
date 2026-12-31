@@ -42,6 +42,7 @@ namespace WiresShadows
             internal bool Instant;       // just lit: its new map is drawn whole and shows at the flame's strength
             internal bool Temporary;     // a passing effect (an attack's fire, a spell): lights, but never gets a shadow map
             internal int MapStamp;       // counts its cached map redraws (machines behind walls are counted again)
+            internal int ToldStamp;      // the one the bounced light has heard of
             internal Rigidbody Body;     // a loose item's physics body
             internal sbyte CanMove = -1; // 1: on something with a body (item, ship, cart, character); 0: a fixed piece's; -1: not looked yet
             internal bool Rolling;       // using the game's own shadows while it moves
@@ -65,6 +66,7 @@ namespace WiresShadows
             internal readonly List<Transform> AddedRoots = new List<Transform>();
             internal float RegisteredAt; // when it was registered (Reassign's classification)
             internal bool Interact;      // something you did changed it, in view: first in the 2 ms a frame
+            internal bool Owed;          // something you did changed it, off screen: drawn when you turn to it
             internal bool Ready;         // has a complete map
             internal bool SizeOnly;      // waiting for a redraw only to change its map's size
             internal float Fade;         // shadow strength fading in, as LightLod does (1 s)
@@ -104,6 +106,7 @@ namespace WiresShadows
         private const float MovedDistance = 0.25f;
         private const int LoadingFacesPerFrame = 6;
         private const float KeepMargin = 15f;
+        private const float ReadyMargin = 10f;
 
         // Moving casters (characters, doors, the preview): a second map per light, only for the cube
         // faces they're in and only for lights whose reach is on screen.
@@ -508,12 +511,16 @@ namespace WiresShadows
         {
             Instance = this;
             MakeSlotBuffer();
-            InvokeRepeating(nameof(Reassign), 1f, 1f);
-            InvokeRepeating(nameof(ForgetGoneCharacters), 10f, 10f);
+            // the lights are ranked again when something that decides it happens, never on a clock
+            RankAgain();
+            GraphicsSettingsManager.GraphicsSettingsChanged += RankAgain;
         }
+
+        internal static void RankAgain() => _reassignSoon = true;
 
         private void OnDestroy()
         {
+            GraphicsSettingsManager.GraphicsSettingsChanged -= RankAgain;
             _active = false;
             LitRelease();
             Occlusion.Disable();
@@ -547,28 +554,21 @@ namespace WiresShadows
             Drops.Clear();
             DropVisuals.Clear();
             PlacedDrops.Clear();
-            LostDrops.Clear();
+            Stirred.Clear();
             TagCache.Clear(); // keyed by the world's materials and meshes
             CasterCache.Clear();
             SheetCache.Clear();
             Instance = null;
         }
 
-        private static readonly List<Character> GoneCharacterScratch = new List<Character>(16);
-        private void ForgetGoneCharacters()
+        [HarmonyLib.HarmonyPatch(typeof(Character), "OnDestroy")]
+        private static class CharacterGone
         {
-            // Reuse the same cleanup list instead of allocating one on each
-            // existing 10-second cleanup event in long play sessions.
-            if (CharacterRenderers.Count == 0 && CharacterParts.Count == 0) return;
-            GoneCharacterScratch.Clear();
-            foreach (var kv in CharacterParts)
-                if (kv.Key == null) GoneCharacterScratch.Add(kv.Key);
-            foreach (Character c in GoneCharacterScratch) CharacterParts.Remove(c);
-            GoneCharacterScratch.Clear();
-            foreach (var kv in CharacterRenderers)
-                if (kv.Key == null) GoneCharacterScratch.Add(kv.Key);
-            foreach (Character c in GoneCharacterScratch)
-                CharacterRenderers.Remove(c);
+            private static void Prefix(Character __instance)
+            {
+                CharacterParts.Remove(__instance);
+                CharacterRenderers.Remove(__instance);
+            }
         }
 
         // Video memory. Maps that don't fit push the game's textures out to system memory, and

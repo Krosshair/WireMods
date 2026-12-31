@@ -20,7 +20,7 @@ namespace WiresShadows
     {
         public const string Guid = "wire.valheim.shadows";
         public const string Name = "Wire's Shadows";
-        public const string Version = "1.1.5";
+        public const string Version = "1.2.0";
 
         private const string BundleResource = "wiresshadows.bundle"; // the shaders, built into the DLL
 
@@ -190,6 +190,7 @@ namespace WiresShadows
             Shadows = Setting(Blocked, "Point light shadows", ShadowMode.All,
                 "All: virtually every point light casts a shadow.\nLimited: the mod's cached and moving shadows, but only on point lights that already cast shadows in Valheim.\nVanilla: completely vanilla shadow behaviour (please don't).\n\nThis option SIGNIFICANTLY INCREASES CPU and GPU performance and has a MAJOR improvement to visuals.");
             Shadows.SettingChanged += (_, __) => ShadowCache.ShadowsSettingChanged();
+            Config.SettingChanged += (_, __) => ShadowCache.RankAgain(); // any of them may move a light up or down
             ContactShadowsOn = Setting(Blocked, "Screen space contact shadows", true,
                 "Short sun and moon shadows too fine for Valheim's shadow map.\n\nThis option VERY SLIGHTLY DECREASES GPU performance and has a SIGNIFICANT improvement to visuals.");
             ContactShadowsOn.SettingChanged += (_, __) => ContactShadows.Apply();
@@ -337,6 +338,7 @@ namespace WiresShadows
 
         private void Update()
         {
+            LampDistance.Tick(); // (before anything reads the lamps this frame)
             if (_shader != null) Reflections.Host.Tick();
         }
 

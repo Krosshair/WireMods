@@ -242,8 +242,17 @@ namespace WiresShadows
             return -1;
         }
 
+        // maps that found no room, waiting for one to be freed
+        private readonly List<Tracked> _noRoom = new List<Tracked>();
+
         private void FreeCube(int tier, int cube)
         {
+            if (_noRoom.Count > 0)
+            {
+                foreach (Tracked t in _noRoom) t.WaitUntil = 0f;
+                _noRoom.Clear();
+                WakeRenders();
+            }
             if (tier < 0 || tier >= TierCount || cube < 0 || cube >= _poolUsed[tier].Count) return;
             _poolUsed[tier][cube] = false;
         }
@@ -305,7 +314,7 @@ namespace WiresShadows
             Plugin.Log.LogInfo("Shadow map memory is full: lights' maps sized " + _squeeze + " step(s) smaller than they want.");
         }
 
-        // From the 1 s reassignment: with the budget well clear of what's held, one step back.
+        // From the ranking (Reassign): with the budget well clear of what's held, one step back.
         private void Relax()
         {
             if (_squeeze == 0 || Time.time - _squeezeAt < 30f) return;
