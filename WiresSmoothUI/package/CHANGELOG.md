@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.7.2
+- Crafting from the inventory, the station level box now shows a star with 0, and the materials stay in their usual place.
+- Fixed: crafting costs could end up in the wrong place with mods that rearrange the crafting panel.
 ## 0.7.1
 - Fixed: the inventory could blink or flash fully open for a moment while opening.
 - Fixed: with dynamic status effects, the icons could blink when an effect was added or ran out.

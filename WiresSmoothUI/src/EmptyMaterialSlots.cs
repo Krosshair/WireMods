@@ -1,4 +1,5 @@
 using HarmonyLib;
+using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -6,12 +7,14 @@ namespace WiresSmoothUI
 {
     // InventoryGui.HideRequirement deactivates a slot's icon, name and amount
     // but leaves its frame; the station level box keeps its frame when
-    // m_minStationLevelIcon is off (no recipe, or no level needed).
+    // m_minStationLevelIcon is off (no recipe, or no level needed). Crafting from
+    // the inventory the box stays, with a star of our own reading 0.
     // Material slots: when nothing inside the slot is active, its frame Image
     // (also its tooltip's raycast target) is turned off. Anything a mod shows
     // in a slot (Forge of Goodtential's idol/trophy names, swap buttons)
-    // keeps it as it is. Level box: hidden whole (CanvasGroup), since its
-    // number sits inside it; with no station the materials move into its place.
+    // keeps it as it is. Level box: at a station, hidden whole (CanvasGroup)
+    // when no level is needed. Nothing is moved, so a mod that lays the panel
+    // out differently has nothing of ours to fight.
     // Everything runs on the children's OnEnable/OnDisable, a slot's children
     // changing, and a slot or the box being switched on: the game can change
     // what a slot shows while the inventory is still off, which the children
@@ -28,8 +31,21 @@ namespace WiresSmoothUI
                 return;
             foreach (MaterialSlotWatcher w in gui.GetComponentsInChildren<MaterialSlotWatcher>(true))
                 w.Apply();
-            foreach (LevelIconWatcher w in gui.GetComponentsInChildren<LevelIconWatcher>(true))
-                w.Apply();
+            if (_level != null)
+                _level.Apply();
+        }
+
+        private static LevelIconWatcher _level;
+
+        // Opened at a station or from the inventory: the game may not switch the star either way.
+        [HarmonyPatch(typeof(InventoryGui), "Show")]
+        private static class InventoryGuiShow
+        {
+            private static void Postfix()
+            {
+                if (_level != null)
+                    _level.Apply();
+            }
         }
 
         [HarmonyPatch(typeof(InventoryGui), "Awake")]
@@ -59,13 +75,34 @@ namespace WiresSmoothUI
                     CanvasGroup group = box.GetComponent<CanvasGroup>();
                     if (group == null)
                         group = box.gameObject.AddComponent<CanvasGroup>();
+                    CanvasGroup zero = ZeroStar(level, __instance.m_minStationLevelText);
                     LevelIconWatcher w = level.gameObject.AddComponent<LevelIconWatcher>();
                     w.Box = group;
-                    w.LineUp(__instance.m_recipeRequirementList);
+                    w.Zero = zero;
+                    _level = w;
                     box.gameObject.AddComponent<LevelBoxWatcher>().Icon = w;
                     w.Apply();
                 }
             }
+        }
+
+        // Valheim's level star, copied, with a 0 in it. Faded in and out, never switched.
+        private static CanvasGroup ZeroStar(Image level, TMP_Text number)
+        {
+            GameObject copy = Object.Instantiate(level.gameObject, level.transform.parent, false);
+            copy.name = "SmoothUIZeroLevel";
+            copy.SetActive(true);
+            TMP_Text text = copy.GetComponentInChildren<TMP_Text>(true);
+            if (text != null)
+            {
+                text.text = "0";
+                if (number != null)
+                    text.color = number.color;
+            }
+            CanvasGroup group = copy.AddComponent<CanvasGroup>();
+            group.alpha = 0f;
+            group.blocksRaycasts = false;
+            return group;
         }
     }
 
@@ -119,41 +156,24 @@ namespace WiresSmoothUI
     internal sealed class LevelIconWatcher : MonoBehaviour
     {
         internal CanvasGroup Box;
-
-        // The row holding the box and the material slots, and where it sits.
-        private RectTransform _row;
-        private Vector2 _home;
-        private float _boxWidth;
-
-        internal void LineUp(GameObject[] slots)
-        {
-            var box = (RectTransform)Box.transform;
-            var first = slots != null && slots.Length > 0 && slots[0] != null ? slots[0].transform as RectTransform : null;
-            if (first == null || first.parent != box.parent)
-                return;
-            _row = (RectTransform)box.parent;
-            _home = _row.anchoredPosition;
-            _boxWidth = first.anchoredPosition.x - box.anchoredPosition.x;
-        }
+        internal CanvasGroup Zero;
 
         internal void Apply()
         {
             if (Box == null)
                 return;
-            bool show = gameObject.activeSelf || !EmptyMaterialSlots.On;
+            bool none = !gameObject.activeSelf && EmptyMaterialSlots.On;
+            Player player = Player.m_localPlayer;
+            bool inventory = none && player != null && player.GetCurrentCraftingStation() == null;
+            if (Zero != null)
+                Zero.alpha = inventory ? 1f : 0f;
+
+            bool show = !none || inventory;
             // A slide-in still running on the box would fade it back in.
             if (!show)
                 UiMotion.Cancel(Box.transform);
             Box.alpha = show ? 1f : 0f;
             Box.blocksRaycasts = show;
-
-            // Crafting from the inventory there is never a level: no gap where its box would be.
-            if (_row != null)
-            {
-                Player player = Player.m_localPlayer;
-                bool left = !show && player != null && player.GetCurrentCraftingStation() == null;
-                _row.anchoredPosition = left ? _home - new Vector2(_boxWidth, 0f) : _home;
-            }
         }
 
         private void OnEnable() => Apply();

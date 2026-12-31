@@ -1,7 +1,7 @@
 {
     "name": "WiresSmoothUI",
     "description": "Valheim's original interface with smooth animations throughout and a fully dynamic HUD.",
-    "version_number": "0.7.1",
+    "version_number": "0.7.2",
     "website_url": "",
     "dependencies": []
 }
