@@ -32,7 +32,6 @@ namespace WiresAcoustics
                 if (!(s_source.GetValue(__instance) is AudioSource src) || src == null) return;
                 AcousticFilter f = AcousticFilter.For(src);
                 f.Voice = true; // HRTF (by its placed/global switch) and muffling from Room's tick
-                Plugin.Log.LogInfo("[acoustics] voice chat: " + src.name + " handled here (HRTF, muffling)");
             }
         }
 
@@ -51,7 +50,7 @@ namespace WiresAcoustics
 
             private static void Postfix(ref Vector3 __result)
             {
-                if (!Plugin.Enabled.Value) return;
+                if (!Plugin.Enabled.Value || !Plugin.VoiceChatOn.Value) return;
                 foreach (global::Player p in global::Player.GetAllPlayers())
                     if (p != null && p.m_eye != null && (p.transform.position + Vector3.up * 1.5f - __result).sqrMagnitude < 1e-4f)
                     {
@@ -61,7 +60,7 @@ namespace WiresAcoustics
             }
         }
 
-        // Its muffle: always fully open while ours is on.
+        // Its muffle: fully open while we're the ones handling voices.
         [HarmonyPatch]
         private static class NoMuffle
         {
@@ -75,7 +74,7 @@ namespace WiresAcoustics
 
             private static void Prefix(ref float targetCutoff, ref float targetVolume)
             {
-                if (!Plugin.Enabled.Value) return;
+                if (!Plugin.Enabled.Value || !Plugin.VoiceChatOn.Value) return;
                 targetCutoff = 22000f;
                 targetVolume = 1f;
             }

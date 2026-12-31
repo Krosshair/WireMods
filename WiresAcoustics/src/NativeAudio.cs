@@ -60,6 +60,13 @@ namespace WiresAcoustics
         {
             if(Available && s_mixHook)WireSetMixEnabled(value?1:0);
         }
+        [DllImport(Library, CallingConvention=CallingConvention.Cdecl)]
+        private static extern void WireSetMixerEcho(int on, float level, float delay);
+        // Valheim's own mixer reverbs, off while the room's reverb is on.
+        internal static void SetGameEcho(bool on, float level, float delay)
+        {
+            if(Available && s_mixHook)WireSetMixerEcho(on?1:0,level,delay);
+        }
         [DllImport(Library, EntryPoint="WireInputsSize", CallingConvention=CallingConvention.Cdecl)]
         private static extern UIntPtr WinWireInputsSize();
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]

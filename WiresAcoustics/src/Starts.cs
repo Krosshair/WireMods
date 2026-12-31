@@ -215,36 +215,41 @@ namespace WiresAcoustics
             }
         }
 
-        // Give every independently playing world loop a different sample
-        // starting position. This avoids synchronized, repeated recordings;
-        // it does NOT replace the separate vanilla concurrency fix above.
-        // Apply to normal and deferred Play paths.
-        private static void RandomizeLoop(ZSFX z, AudioSource src, AcousticFilter existing)
+        // Loops of one recording don't play in step: a world loop, as it starts, goes to the point of
+        // the recording farthest from where its other copies are right then. (A random point can land
+        // right beside another one.)
+        private static readonly List<int> Taken = new List<int>(16);
+        private static void Spread(AudioSource src)
         {
-            if (!Plugin.RandomLoopPhase.Value || !src.loop || src.spatialBlend < .5f) return;
+            if (!Plugin.RandomLoopPhase.Value || !src.loop || !src.isPlaying || src.spatialBlend < .5f) return;
             AudioClip clip = src.clip;
-            if (clip == null || clip.length < .75f) return;
-            int samples = clip.samples;
-            if (samples < 64) return;
-            AcousticFilter f = existing != null ? existing : z.GetComponent<AcousticFilter>();
-            if (!WorldLoopFilter(f)) return;
-            src.timeSamples = UnityEngine.Random.Range(0, samples);
+            if (clip == null || clip.loadState != AudioDataLoadState.Loaded ||
+                clip.loadType == AudioClipLoadType.Streaming) return;
+            int length = clip.samples;
+            Taken.Clear();
+            foreach (AcousticFilter f in AcousticFilter.Live)
+            {
+                AudioSource other = f != null ? f.Source : null;
+                if (other != null && other != src && other.loop && other.clip == clip && other.isPlaying)
+                    Taken.Add(other.timeSamples);
+            }
+            if (Taken.Count == 0) { src.timeSamples = UnityEngine.Random.Range(0, length); return; }
+            Taken.Sort();
+            int from = 0, widest = -1;
+            for (int i = 0; i < Taken.Count; i++)
+            {
+                int gap = (i + 1 < Taken.Count ? Taken[i + 1] : Taken[0] + length) - Taken[i];
+                if (gap > widest) { widest = gap; from = Taken[i]; }
+            }
+            src.timeSamples = (from + widest / 2) % length;
         }
-
-        private static readonly System.Random NativePhase = new System.Random();
 
         // Native play-on-awake loops do not enter ZSFX.Play. At the new
         // instance's Start the native voice already exists, including virtual
-        // voices. Set its phase once; do not stop, replay, or share emitters.
-        internal static void RandomizeNativeLoop(AudioSource src)
+        // voices. Place it once; do not stop, replay, or share emitters.
+        internal static void PlaceNativeLoop(AudioSource src)
         {
-            if (!Plugin.Enabled.Value || !Plugin.RandomLoopPhase.Value || src == null ||
-                !src.playOnAwake || !src.loop || !src.isPlaying || src.spatialBlend < .5f) return;
-            AudioClip clip = src.clip;
-            if (clip == null || clip.length < .75f || clip.loadState != AudioDataLoadState.Loaded ||
-                clip.loadType == AudioClipLoadType.Streaming) return;
-            int samples = clip.samples;
-            if (samples >= 64) src.timeSamples = NativePhase.Next(samples);
+            if (Plugin.Enabled.Value && src != null && src.playOnAwake) Spread(src);
         }
 
         // Held back by its distance from your character's head, less what it already waited.
@@ -256,7 +261,7 @@ namespace WiresAcoustics
             if (src.loop)
             {
                 if (!src.isPlaying) EmitterPool.Play(src);
-                RandomizeLoop(z, src, existing);
+                if (WorldLoopFilter(existing != null ? existing : z.GetComponent<AcousticFilter>())) Spread(src);
                 return;
             }
             if (src.spatialBlend < .5f) { if (!src.isPlaying) EmitterPool.Play(src); return; }
@@ -415,7 +420,7 @@ namespace WiresAcoustics
                     if (r.VolumeN > 0)
                         Batch.AccumulateVolume(s_cmds, s_hits, s_volumePoints,
                             r.VolumeFirst, r.VolumeOwner * SourceVolume.MaxSamples, r.VolumeN,
-                            ref block, ref occ, ref gain, ref cutoff, ref coverage, true);
+                            ref block, ref occ, ref gain, ref cutoff, ref coverage);
                 }
                 Occlusion.Own = null;
                 f = Occlusion.Resume(r.Z, r.Src, occ, block,

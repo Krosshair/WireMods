@@ -195,9 +195,9 @@ struct Ear {
  int N,past,maxFrames; bool initialized=false;int tableId=0;
  float dL=0,dR=0,dtL=0,dtR=0,x=0,y=0,z=0,amount=-1;
  std::vector<float> state,scratch;
- Ear(int n,int p,int f):N(n),past(p),maxFrames(f),state(4*n+p+2*(n-1)+3),scratch(p+f+2*(n-1+f)+2*n){}
+ Ear(int n,int p,int f):N(n),past(p),maxFrames(f),state(4*n+2*p+2*(n-1)),scratch(2*(p+f)+2*(n-1+f)+2*n+2*f){}
  Ear(int n,int p,int f,std::vector<float>&& st,std::vector<float>&& sc):N(n),past(p),maxFrames(f),
-  state(clearedStorage(std::move(st),4*n+p+2*(n-1)+3)),scratch(clearedStorage(std::move(sc),p+f+2*(n-1+f)+2*n)){}
+  state(clearedStorage(std::move(st),4*n+2*p+2*(n-1))),scratch(clearedStorage(std::move(sc),2*(p+f)+2*(n-1+f)+2*n+2*f)){}
  // Exact state advance for a block whose mono and side inputs are +0.
  // The ordinary path must handle every nonzero history or unproven table.
  bool advanceZero(float* data,int n,float X,float Y,float Z,float Amount,bool start,int id,
@@ -209,13 +209,13 @@ struct Ear {
   float* hL=state.data(),*hR=hL+N,*tL=hR+N,*tR=tL+N,*pIn=tR+N,*pL=pIn+past,*pR=pL+N-1,*pS=pR+N-1;
   bool moved=start||X!=x||Y!=y||Z!=z||Amount!=amount;
   if(!start&&(!tinyHistory(pIn,past+2*(N-1))||!std::isfinite(dL)||!std::isfinite(dR)||
-     (stereo&&!tinyHistory(pS,3))))return false;
+     (stereo&&!tinyHistory(pS,past))))return false;
   if(!start&&(!boundedTaps(hL,N)||!boundedTaps(hR,N)))return false;
   if(moved&&(!boundedTaps(targetL,N)||!boundedTaps(targetR,N)))return false;
   initialized=true;tableId=id;
   if(moved){x=X;y=Y;z=Z;amount=Amount;cp(targetL,tL,N);cp(targetR,tR,N);dtL=delayL;dtR=delayR;cp(tL,hL,N);cp(tR,hR,N);}
   dL=dtL;dR=dtR;
-  std::fill(pIn,pS+3,0.f);
+  std::fill(pIn,pS+past,0.f);
   std::fill(data,data+2*n,0.f);
   return true;
  }
@@ -225,7 +225,7 @@ struct Ear {
   float* hL=state.data(),*hR=hL+N,*tL=hR+N,*tR=tL+N,*pIn=tR+N,*pL=pIn+past,*pR=pL+N-1,*pS=pR+N-1;
   bool impulse=Amount==0&&(start||amount==0),moved=start||X!=x||Y!=y||Z!=z||Amount!=amount;
   if(moved){x=X;y=Y;z=Z;amount=Amount;cp(targetL,tL,N);cp(targetR,tR,N);dtL=delayL;dtR=delayR;}
-  if(start){cp(tL,hL,N);cp(tR,hR,N);dL=dtL;dR=dtR;std::fill(pIn,pIn+past,mono[0]);std::fill(pL,pL+N-1,mono[0]);std::fill(pR,pR+N-1,mono[0]);std::fill(pS,pS+3,side?side[0]:0.f);moved=false;}
+  if(start){cp(tL,hL,N);cp(tR,hR,N);dL=dtL;dR=dtR;std::fill(pIn,pIn+past,mono[0]);std::fill(pL,pL+N-1,mono[0]);std::fill(pR,pR+N-1,mono[0]);std::fill(pS,pS+past,side?side[0]:0.f);moved=false;}
   float* line=scratch.data(),*lineL=line+past+n,*lineR=lineL+N-1+n,*sL=lineR+N-1+n,*sR=sL+N;
   cp(pIn,line,past);cp(mono,line+past,n);cp(pL,lineL,N-1);cp(pR,lineR,N-1);
   const bool nearest=(_mm_getcsr()&_MM_ROUND_MASK)==_MM_ROUND_NEAREST;
@@ -238,6 +238,13 @@ struct Ear {
    if(dL==dR&&dtL==dtR)cp(lineL+N-1,lineR+N-1,n);
    else if(constant&&zeroSinc&&dR==dtR&&std::isfinite(dR)){delayScalar(line+past,lineR+N-1,1,dR,dtR,sinc);std::fill(lineR+N,lineR+N-1+n,lineR[N-1]);}
    else delay(line+past,lineR+N-1,n,dR,dtR,sinc);
+  }
+  // a stereo sound's two channels reach each ear together: the difference is delayed as the sum is
+  float* sideLine=sR+N,*sideL=sideLine+past+n,*sideR=sideL+n;
+  if(side){
+   cp(pS,sideLine,past);cp(side,sideLine+past,n);
+   delay(sideLine+past,sideL,n,dL,dtL,sinc);
+   if(dL==dR&&dtL==dtR)cp(sideL,sideR,n);else delay(sideLine+past,sideR,n,dR,dtR,sinc);
   }
   dL=dtL;dR=dtR;
   if(moved){float steps=1.f/((n+7)/8);for(int i=0;i<N;i++){sL[i]=(tL[i]-hL[i])*steps;sR[i]=(tR[i]-hR[i])*steps;}}
@@ -268,12 +275,9 @@ struct Ear {
   if(moved){cp(tL,hL,N);cp(tR,hR,N);}
   cp(line+n,pIn,past);cp(lineL+n,pL,N-1);cp(lineR+n,pR,N-1);
   if(side){
-   if(zeroFir&&n>3&&allBits(side,n-3,bits(side[0]))&&std::isfinite(side[0])){
-    for(int i=0;i<3;i++){data[2*i]+=pS[i];data[2*i+1]-=pS[i];}
-    fillPair(data+6,n-3,0.f+side[0],0.f-side[0]);
-   }else for(int i=0;i<n;i++){float s=i<3?pS[i]:side[i-3];data[2*i]+=s;data[2*i+1]-=s;}
-  }
-  for(int i=0;i<3;i++)pS[i]=side&&n>=3?side[n-3+i]:0.f;
+   for(int i=0;i<n;i++){data[2*i]+=sideL[i];data[2*i+1]-=sideR[i];}
+   cp(sideLine+n,pS,past);
+  }else std::fill(pS,pS+past,0.f);
   return true;
  }
 };

@@ -372,6 +372,14 @@ namespace WiresAcoustics
         {
             Bounds local = default;
             bool have = false;
+            // A fire is heard from its flames, not from the stone or iron that holds them: the space its
+            // particles come out of (every fuel level's, so it's the same whatever the fire has left).
+            if (owner.GetComponent<Fireplace>() != null)
+            {
+                foreach (ParticleSystem p in owner.GetComponentsInChildren<ParticleSystem>(true))
+                    AddEmitter(owner, p, ref local, ref have);
+                if (have) return ShapeFromBounds(owner, local);
+            }
             // Characters are represented by the body capsule, not the
             // weapons and carried equipment included in their hierarchy.
             if (owner.GetComponent<Character>() != null &&
@@ -428,6 +436,29 @@ namespace WiresAcoustics
                 return;
             }
             AddCorners(owner, ct, box, ref combined, ref have);
+        }
+
+        private static void AddEmitter(Transform owner, ParticleSystem particles,
+            ref Bounds combined, ref bool have)
+        {
+            ParticleSystem.ShapeModule shape = particles.shape;
+            Matrix4x4 at = particles.transform.localToWorldMatrix;
+            Vector3 size = Vector3.zero; // no shape: they all start at one point
+            if (shape.enabled)
+            {
+                at *= Matrix4x4.TRS(shape.position, Quaternion.Euler(shape.rotation), shape.scale);
+                if (shape.shapeType == ParticleSystemShapeType.Box) size = Vector3.one;
+                else if (shape.shapeType == ParticleSystemShapeType.Mesh)
+                    size = shape.mesh != null ? shape.mesh.bounds.size : Vector3.zero;
+                else size = Vector3.one * (2f * shape.radius);
+            }
+            for (int i = 0; i < 8; i++)
+            {
+                Vector3 corner = Vector3.Scale(size, new Vector3((i & 1) - .5f, (i >> 1 & 1) - .5f, (i >> 2) - .5f));
+                Vector3 p = owner.InverseTransformPoint(at.MultiplyPoint3x4(corner));
+                if (have) combined.Encapsulate(p);
+                else { combined = new Bounds(p, Vector3.zero); have = true; }
+            }
         }
 
         private static void AddCorners(Transform owner, Transform collider,

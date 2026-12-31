@@ -19,15 +19,6 @@ namespace WiresAcoustics
                 FindObjectsInactive.Include, FindObjectsSortMode.None))
             {
                 if (src == null || src.GetComponent<PooledSoundRelay>() != null) continue;
-                // Diagnostic for the specific clip-less source observed on
-                // scene entry, including its native play-on-awake setting.
-                if (src.gameObject.name == "Amb_MainMenu")
-                    Plugin.Log.LogInfo("[acoustics-menu] Amb_MainMenu: clip " +
-                        (src.clip != null ? src.clip.name : "NULL") +
-                        ", scene " + src.gameObject.scene.name +
-                        ", menu scene " + scene.name +
-                        ", spatial " + src.spatialBlend.ToString("F2") +
-                        ", playOnAwake " + src.playOnAwake);
                 if (src.gameObject.scene != scene ||
                     src.spatialBlend < .5f || src.clip == null) continue;
                 AcousticFilter existing = src.GetComponent<AcousticFilter>();

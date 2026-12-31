@@ -16,7 +16,7 @@ namespace WiresAcoustics
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "wire.valheim.acoustics";
-        public const string Version = "0.12.6";
+        public const string Version = "0.12.7";
         internal static ManualLogSource Log;
         internal static ConfigEntry<bool> Enabled, RoomReverb, Occlusion, Hrtf, RealDistance, FullDetail, MasterPeak;
         internal static ConfigEntry<bool> TravelTime, DopplerOn, Air, Wind, Placement, VoiceChatOn, RandomLoopPhase;
@@ -42,9 +42,9 @@ namespace WiresAcoustics
             Log = Logger;
             Enabled = Setting("General", "Enabled", true, "Master switch. Off: the game's own reverb and no muffling.");
             RoomReverb = Setting("General", "Room reverb", true,
-                "Reverb from the space you're in: rays measure how enclosed it is, how big and what it's made of (stone rings, wood is warmer, soil and open sky swallow sound). Replaces the game's own reverb everywhere; out in the open it goes dry.");
+                "Reverb from the space you're in: rays measure how enclosed it is, how big and what it's made of (stone rings, wood is warmer, soil and open sky swallow sound). Replaces the game's own reverb everywhere; out in the open it goes dry. Valheim's own echo on sound effects follows what's around you (Windows).");
             RealDistance = Setting("General", "Realistic distance", true,
-                "Sounds get quieter with distance the way real sound does (6 dB each time the distance doubles, from the distance the game plays them at full volume), instead of the game's own curves, which cut many sounds off within a few metres (a hearth is silent 10 m away). The air still dulls them on top.");
+                "Sounds get quieter with distance the way real sound does (6 dB each time the distance doubles, never quieter than the game has them within its range), instead of the game's own curves, which cut many sounds off within a few metres (a hearth is silent 10 m away). The air still dulls them on top.");
             Occlusion = Setting("General", "Muffling", true, "Sounds behind walls, buildings or hills are muffled and quieter, more so through several layers.");
             Hrtf = Setting("General", "HRTF (headphones)", true,
                 "Where a sound is around your head, by how real heads and ears change it from that direction (delay, level and tone at each ear), instead of plain left/right panning. Made for headphones; turn off on speakers. On surround (5.1, 7.1) output the game's own panning is used.");
@@ -58,7 +58,7 @@ namespace WiresAcoustics
                 "Sounds come from where they're made: a weapon's hand, a door's hinge, a chest's lid, the part of a station you used, a bird up in the open air, a falling creature's body, your own unplaced sounds at you, footsteps as each foot lands. Off: where the game plays them.");
             VoiceChatOn = Setting("General", "Voice chat", true, "Proximity voice chat (if installed) is placed, muffled by walls and dulled by distance like any sound.");
             RandomLoopPhase = Setting("General", "Random loop start", true,
-                "Independent continuous world sounds (fires, sconces, machines) start at random positions within their loops instead of all playing in sync. Music, ambience and UI are unaffected.");
+                "Several of the same continuous world sound (fires, sconces, machines) start spread apart in the recording instead of playing in sync. Music, ambience and UI are unaffected.");
             ReverbStrength = Setting("Tuning", "Reverb strength", 1f, "How loud the room's reverb is (1 = as designed, 0 = none).", new AcceptableValueRange<float>(0f, 2f));
             HrtfStrength = Setting("Tuning", "HRTF strength", 1f, "How strong the direction cues are: the delay between the ears and each ear's tone and level (1 = full, 0 = none).", new AcceptableValueRange<float>(0f, 1f));
             OcclusionStrength = Setting("Tuning", "Muffling strength", 1f, "How much walls muffle and quieten sounds (1 = as designed, 0 = none).", new AcceptableValueRange<float>(0f, 1.5f));

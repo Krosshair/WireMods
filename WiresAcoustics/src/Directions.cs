@@ -152,7 +152,7 @@ namespace WiresAcoustics
                     {
                         float carryDb = carry ? WindCarryDb(12f * Vector3.Dot(wind,
                             new Vector3(er.x, er.y, er.z)) + thermal, er.w, exposure, softness, hr, true) : 0f;
-                        f.DistanceGain = f.PastRange(er.w) * (carryDb == 0f ? 1f : Mathf.Pow(10f, carryDb / 20f));
+                        f.DistanceGain = carryDb == 0f ? 1f : Mathf.Pow(10f, carryDb / 20f);
                         f.SetAir(Plugin.Air.Value ? Climate.PathLength(er.w, !f.Walls.Near) : er.w);
                         Ground(f, worldSource, real, hr, porous, receiver);
                     }

@@ -261,18 +261,8 @@ namespace WiresAcoustics
                 }
                 r.Routes = r.Corners ? routes : 0;
                 r.EdgeN = 0;
-                // Once an unchanged single box wall has been established,
-                // its source-coverage area is solved analytically by the
-                // existing listener update. Recasting 4–32 source-volume
-                // rays on every movement check adds no information for
-                // that SAME wall. Keep the three direct discovery rays to
-                // detect new intervening objects and revert to volumetric
-                // sampling if geometry changes or the model stops applying.
-                bool cachedAnalytic = r.F != null && r.F.AnalyticActive &&
-                    r.F.AnalyticWall != null &&
-                    r.F.AnalyticWorldGen == Occlusion.WorldGen;
                 r.VolumeProjection = default;
-                r.VolumeN = !cachedAnalytic && r.F != null &&
+                r.VolumeN = r.F != null &&
                     Plugin.Enabled.Value && Plugin.Occlusion.Value
                     ? SourceVolume.Count(r.F, listener, r.To,
                         Plugin.VolumetricRays.Value, out r.VolumeProjection) : 0;
@@ -502,6 +492,7 @@ namespace WiresAcoustics
             out float coverage)
         {
             Occlusion.Block b0 = b, b1 = b, b2 = b;
+            Occlusion.Buried = false;
             float o0 = Ray(cmds, hits, cmd, to, ref b0);
             float o1 = Ray(cmds, hits, cmd + 1, to, ref b1);
             float o2 = Ray(cmds, hits, cmd + 2, to, ref b2);
@@ -541,24 +532,27 @@ namespace WiresAcoustics
             DirectWalls(s_cmds, s_hits, cmd, to, ref b,
                         out gain, out cutoff, out coverage);
 
-        // Both initial playback and subsequent checks integrate the same
-        // sampled source volume. Callers retain their own ray offsets and
-        // decide whether the single-wall result can enable analytic coverage.
-        internal static bool AccumulateVolume(NativeArray<RaycastCommand> cmds,
+        // A sound with a size is what the lines to its shape say: their average, each counted once.
+        // A spot inside something solid isn't part of it (neither heard nor muffled), the sound's own
+        // position (the three lines just read) included.
+        internal static void AccumulateVolume(NativeArray<RaycastCommand> cmds,
             NativeArray<RaycastHit> hits, NativeArray<Vector3> points, int first,
             int pointOffset, int count, ref Occlusion.Block direct, ref float occ,
-            ref float gain, ref Tone cutoff, ref float coverage, bool singleWall)
+            ref float gain, ref Tone cutoff, ref float coverage)
         {
-            float lowEnergy = gain * gain;
-            float highEnergy = SpectralPaths.HighEnergy(gain, cutoff);
-            float topEnergy = SpectralPaths.TopEnergy(gain, cutoff);
-            float covered = coverage, obstruction = occ;
+            float kept = Occlusion.Buried ? 0f : 1f;
+            float lowEnergy = gain * gain * kept;
+            float highEnergy = SpectralPaths.HighEnergy(gain, cutoff) * kept;
+            float topEnergy = SpectralPaths.TopEnergy(gain, cutoff) * kept;
+            float covered = coverage * kept, obstruction = occ * kept;
             for (int v = 0; v < count; v++)
             {
                 Occlusion.Block part = Occlusion.Block.Clear;
+                Occlusion.Buried = false;
                 float localOcc = Ray(cmds, hits, first + v, points[pointOffset + v], ref part);
+                if (Occlusion.Buried) continue;
+                kept++;
                 Occlusion.Wall(part, out float g, out Tone cut);
-                if (part.Walls > 1 || part.Terrain || part.Soft > 0f) singleWall = false;
                 lowEnergy += g * g;
                 highEnergy += SpectralPaths.HighEnergy(g, cut);
                 topEnergy += SpectralPaths.TopEnergy(g, cut);
@@ -568,11 +562,11 @@ namespace WiresAcoustics
                 else if (direct.FirstBox == null && part.FirstBox != null)
                     direct.FirstBox = part.FirstBox;
             }
-            float inv = 1f / (count + 1f);
+            if (kept == 0f) return; // all of it inside: as a sound in a wall
+            float inv = 1f / kept;
             SpectralPaths.Decode(lowEnergy * inv, highEnergy * inv, topEnergy * inv, out gain, out cutoff);
             coverage = covered * inv;
             occ = obstruction * inv;
-            return singleWall;
         }
 
         // Hits of one ray, and the ridge if the ground was among them (from the ray's own start).
@@ -728,17 +722,15 @@ namespace WiresAcoustics
                 Tone directCut = 22000f;
                 if (on) occ = DirectWalls(r.First, r.To, ref direct,
                     out directGain, out directCut, out directCoverage);
-                bool volumeSingleWall = direct.Walls <= 1 &&
-                    !direct.Terrain && direct.Soft <= 0f;
                 if (on && r.VolumeN > 0)
-                    volumeSingleWall = AccumulateVolume(s_cmds, s_hits, s_volumePoints,
+                    AccumulateVolume(s_cmds, s_hits, s_volumePoints,
                         r.VolumeFirst, r.VolumeOwner * SourceVolume.MaxSamples, r.VolumeN,
-                        ref direct, ref occ, ref directGain, ref directCut, ref directCoverage, volumeSingleWall);
+                        ref direct, ref occ, ref directGain, ref directCut, ref directCoverage);
                 // For a known planar box surface use continuous projected
                 // area, not the fraction of discrete ray hits. The raycast
                 // results still discover the actual surface and other paths.
                 bool analyticDirect = false;
-                if (on && volumeSingleWall && !direct.Terrain && direct.Soft <= 0f)
+                if (on && direct.Walls <= 1 && !direct.Terrain && direct.Soft <= 0f)
                 {
                     if (direct.FirstBox != null)
                         AnalyticOcclusion.Bind(f, direct.FirstBox.C as BoxCollider,
@@ -899,7 +891,7 @@ namespace WiresAcoustics
                 // now; newly found diffraction paths update it afterward.
                 float gain = directGain;
                 Tone cutoff = directCut;
-                if (on && !blocked && Corners.Illuminated(f.Records,
+                if (on && !blocked && r.VolumeN == 0 && Corners.Illuminated(f.Records,
                     r.Listener, r.To, out float litGain, out Tone litCut))
                 {
                     // Clear-side diffraction fades continuously to unity
@@ -942,23 +934,6 @@ namespace WiresAcoustics
                     // field is not a point at the original source.
                     f.RouteSpread = pathDispersion * share;
                     routed = w > 0f;
-                }
-                // Continuous 1-edge wave field integrated across the
-                // measured volume, only when the geometry really is a
-                // single verified half-plane. Never overwrite competing
-                // portal/corner propagation or multi-wall sound.
-                if (on && !analyticDirect && r.VolumeN > 0 && volumeSingleWall &&
-                    direct.Walls == 1 && openingCount == 0 &&
-                    cornerCount == 0 &&
-                    ContinuousEdges.EvaluateVolume(f, r.Listener, r.To,
-                        s_volumePoints, r.VolumeOwner * SourceVolume.MaxSamples,
-                        r.VolumeN, out float edgeGain,
-                        out Tone edgeCut, out Vector3 edgeHeard))
-                {
-                    gain = edgeGain;
-                    cutoff = edgeCut;
-                    heard = edgeHeard;
-                    routed = (heard - r.To).sqrMagnitude > 1e-4f;
                 }
                 // The direct energy uses the analytical area above,
                 // regardless of whether a separate measured diffraction or

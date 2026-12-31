@@ -1,3 +1,15 @@
+## 0.12.7
+
+* New: echo. Valheim's own reverb tails, one on every sound effect and a longer one on large ones such as thunder and bosses, no longer sound the same everywhere. With Room reverb on (Windows) they follow what's around you, from trees and buildings to hills a few hundred metres off: more there is louder, farther is later. Open ground and sea have none, and indoors you hear the room.
+* Fixed: with Muffling off, the sea was still muffled behind walls, and on an open beach too when Room reverb was off as well.
+* Fixed: switching Muffling off mid-game left ship, shield and some looping sounds muffled until they restarted.
+* Fixed: with Voice chat off, voices weren't muffled at all. The voice chat mod's own muffling now works.
+* Fixed: creature calls, attacks and many other sounds were far too quiet a few steps away. With Realistic distance, how far off something is no longer makes it quieter than Valheim has it, and past Valheim's range sounds now fade as they would in the open, instead of twice as fast.
+* Fixed: hearths and other large sources could be heard through walls, especially walls of several pieces or ones they reach into. A fire now also sounds from its flames, not from the whole of what holds them.
+* Changed: several of the same looping sound, such as two bubbling cauldrons, start spread evenly through the recording instead of at random points, so they don't play in step.
+* Fixed: with HRTF on, stereo sounds such as the wind sounded smeared and swirled as you turned.
+* New icon.
+
 ## 0.12.6
 
 * Fixed: a fine, sandy hiss over deep sounds such as windmills and caves. With Full detail on (Windows) it's gone, including what Valheim's own mix adds.

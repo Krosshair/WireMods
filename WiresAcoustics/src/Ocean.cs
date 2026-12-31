@@ -129,6 +129,8 @@ namespace WiresAcoustics
         private static float s_exposure = 1f;
         private static void Shade(AcousticFilter f, Vector3 listener, Vector3 sea)
         {
+            // muffling off: the sea as it is, shelter or not
+            if (!Plugin.Occlusion.Value) { s_exposure = 1f; f.Set(1f, 22000f, false); f.Routed = false; return; }
             Vector3 d = sea - listener;
             float dist = d.magnitude;
             Vector3 flat = new Vector3(d.x, 0f, d.z);

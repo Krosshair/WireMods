@@ -12,6 +12,7 @@ Rays are cast from your character's head to measure the surrounding space. Each 
 
 [list]
 [*][b]Dynamic reverb:[/b] Calculated from the size, shape and materials of your surroundings.
+[*][b]Echo:[/b] Valheim's own echo, following what's around you: trees, buildings and hills.
 [*][b]Muffling:[/b] Obstacles absorb different frequencies depending on their size and material.
 [*][b]Diffraction:[/b] Sound travels around corners, over obstacles and through openings.
 [*][b]Volumetric sound sources:[/b] Larger objects emit sound across their surface and can be partially obstructed.
@@ -71,7 +72,7 @@ Individual feature toggles and adjustable reverb, HRTF and muffling strength, so
 [*][b]Surround speakers:[/b] Uses Valheim's own directional panning.
 [*]Native audio processing available on Windows x64, Linux x64 and macOS (Intel and Apple Silicon).
 [*]Linux and macOS retain vanilla's 32 simultaneous recorded sounds.
-[*]Full detail mixing and master peak protection require compatible Windows builds.
+[*]Echo, full detail mixing and master peak protection require compatible Windows builds.
 [*][b]Proximity Voice Chat (Azumatt):[/b] Voices use the same acoustics and spatial positioning.
 [*][b]Wire's Stackify:[/b] Chest sounds originate from each individual chest.
 [/list]
@@ -110,7 +111,7 @@ The following are approximations and tuning decisions.
 [*][b]Wind:[/b] Up to 12 dB attenuation and an 800 Hz low-pass filter in sheltered areas. Gusts vary by ±4 dB. Full wind assumed at 12 m/s.
 [*][b]Frequency bands:[/b] Lows, 2 kHz and 16 kHz represent the frequency spectrum, calculated independently.
 [*][b]Obstacles:[/b] A continuous wall counts once regardless of piece count. Additional rays are offset by 8 cm. Alternative paths are searched up to 5.5 m along walls.
-[*][b]Distance:[/b] Inverse-distance attenuation (6 dB per doubling), relative to Valheim's original full-volume distance. Local ground approximates the ground along the sound path.
+[*][b]Distance:[/b] Inverse-distance attenuation (6 dB per doubling), never under Valheim's own level within its range. Local ground approximates the ground along the sound path.
 [*][b]Climate:[/b] Biomes blend over 150 m. Temperature peaks at 14:00 and reaches its minimum at sunrise. Dungeons have 100% humidity and follow outdoor weather by 10%.
 [*][b]Atmospheric refraction:[/b] Clear nights approximate a 2.4 m/s favourable wind, with the opposite effect under a high sun. Disabled during rain, snow and winds of 6 m/s or more.
 [*][b]Footsteps:[/b] 5 cm minimum foot lift and 1 cm ground contact threshold. Volume depends on foot velocity and the square root of relative creature weight.

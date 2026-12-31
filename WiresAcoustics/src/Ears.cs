@@ -259,7 +259,7 @@ namespace WiresAcoustics
             Volatile.Write(ref m_prepared, new float[StateSize(ears)]);
         }
 
-        private static int StateSize(Ears ears) => 4 * ears.N + ears.Past + 2 * (ears.N - 1) + Lead;
+        private static int StateSize(Ears ears) => 4 * ears.N + 2 * ears.Past + 2 * (ears.N - 1);
         private float m_dL, m_dR, m_dtL, m_dtR, m_x, m_y, m_z, m_amount = -1f;
 
         [ThreadStatic] private static float[] t_scratch;
@@ -307,7 +307,7 @@ namespace WiresAcoustics
                 if (m_state == null || m_state.Length != size)
                     Volatile.Write(ref m_state, reserve != null && reserve.Length == size ? reserve : new float[size]);
             }
-            int need = past + n + 2 * (N - 1 + n) + 2 * N;
+            int need = 2 * (past + n) + 2 * (N - 1 + n) + 2 * N + 2 * n;
             float[] scratch = t_scratch;
             if (scratch == null || scratch.Length < need) t_scratch = scratch = new float[need];
 
@@ -330,11 +330,12 @@ namespace WiresAcoustics
                     float v = mono[0];
                     for (int i = 0; i < past; i++) pIn[i] = v;
                     for (int i = 0; i < N - 1; i++) pL[i] = pR[i] = v;
-                    for (int i = 0; i < Lead; i++) pS[i] = side != null ? side[0] : 0f;
+                    for (int i = 0; i < past; i++) pS[i] = side != null ? side[0] : 0f;
                     moved = false;
                 }
 
                 float* line = buf, lineL = line + past + n, lineR = lineL + N - 1 + n, sL = lineR + N - 1 + n, sR = sL + N;
+                float* sideLine = sR + N, sideL = sideLine + past + n, sideR = sideL + n;
                 Copy(pIn, line, past); Copy(mono, line + past, n);
                 Copy(pL, lineL, N - 1); Copy(pR, lineR, N - 1);
                 Delay(line + past, lineL + N - 1, n, m_dL, m_dtL);
@@ -342,6 +343,16 @@ namespace WiresAcoustics
                     Copy(lineL + N - 1, lineR + N - 1, n);
                 else
                     Delay(line + past, lineR + N - 1, n, m_dR, m_dtR);
+                // A stereo sound's two channels reach each ear together: what differs between them is as
+                // late as what they share. Left undelayed, the two smeared against each other, and the
+                // smear swept as you turned.
+                if (side != null)
+                {
+                    Copy(pS, sideLine, past); Copy(side, sideLine + past, n);
+                    Delay(sideLine + past, sideL, n, m_dL, m_dtL);
+                    if (m_dL == m_dR && m_dtL == m_dtR) Copy(sideL, sideR, n);
+                    else Delay(sideLine + past, sideR, n, m_dR, m_dtR);
+                }
                 m_dL = m_dtL; m_dR = m_dtR;
 
                 if (moved)
@@ -380,12 +391,12 @@ namespace WiresAcoustics
 
                 Copy(line + n, pIn, past);
                 Copy(lineL + n, pL, N - 1); Copy(lineR + n, pR, N - 1);
-                for (int i = 0; side != null && i < n; i++)
+                if (side != null)
                 {
-                    float s = i < Lead ? pS[i] : side[i - Lead];
-                    data[2 * i] += s; data[2 * i + 1] -= s;
+                    for (int i = 0; i < n; i++) { data[2 * i] += sideL[i]; data[2 * i + 1] -= sideR[i]; }
+                    Copy(sideLine + n, pS, past);
                 }
-                for (int i = 0; i < Lead; i++) pS[i] = side != null && n >= Lead ? side[n - Lead + i] : 0f;
+                else for (int i = 0; i < past; i++) pS[i] = 0f;
             }
         }
 

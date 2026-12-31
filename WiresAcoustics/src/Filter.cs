@@ -668,7 +668,7 @@ namespace WiresAcoustics
         private void Start()
         {
             if (NativeLoopPhaseOnStart && Kind == Kinds.Other)
-                Starts.RandomizeNativeLoop(Source);
+                Starts.PlaceNativeLoop(Source);
         }
 
         private void OnDestroy()
@@ -828,6 +828,25 @@ namespace WiresAcoustics
             }
         }
 
+        // Muffling switched off: what's muffled right now opens up, not only what's checked next.
+        // Ambience and the sea are handled where they're set.
+        internal static void ReleaseMuffling()
+        {
+            foreach (AcousticFilter f in Live)
+            {
+                if (f == null || f.Cue || f.Kind == Kinds.Ambient || f.Kind == Kinds.Outside || f.Kind == Kinds.Ocean) continue;
+                f.ClearAnalytic();
+                f.EdgeModelValid = false;
+                if (f.Records != null) foreach (Corners.Record rec in f.Records) rec.Valid = false;
+                f.Routed = false;
+                f.RouteSpread = 0f;
+                f.Set(1f, 22000f, false);
+                f.CheckedGen = -1; // muffling back on: checked again even if nothing has moved
+                if (f.OwnReverbMix >= 0f && f.Source != null)
+                    Occlusion.Send(f, Occlusion.ReverbSend((f.transform.position - Hearing.At).magnitude, 1f));
+            }
+        }
+
         // The mod switched off: every live sound back to untouched, and no callbacks.
         internal static void ReleaseAll()
         {
@@ -849,24 +868,10 @@ namespace WiresAcoustics
             Budget.Clear();
         }
 
-        // Realistic distance: how far a sound carries depends on how loud it is. The game's own range
-        // for it is what says that (a sconce's crackle is set to a few metres, a hearth to 10, a troll's
-        // roar to 50). Within it, the inverse-distance law (6 dB each time the distance doubles); past
-        // it, 6 dB more each doubling (12 in all), so a quiet sound still reaches far, just quietly,
-        // instead of being cut off (vanilla) or holding its level for ever. The extra past the range is
-        // a choice for the game, not from a source: what the game's range means is "quiet by here".
-        // A fire's loop isn't: its level already comes from its range (SourceLevel, Area.FireLevelFromRange),
-        // so the extra past it would count the range twice and leave a sconce too quiet.
-        internal float PastRange(float dist)
-        {
-            if (!m_physical || FireLoop || m_origMax <= 0f || dist <= m_origMax) return 1f;
-            return m_origMax / dist;
-        }
-
         // Realistic distance (setting): the game's rolloff (linear and custom curves that reach silence
         // within a few metres, logarithmic ones that stop getting quieter at their range) replaced by
-        // the inverse-distance law, 6 dB quieter each time the distance doubles, from the game's own
-        // full-volume distance, out to 200 times that, as Unity's own fall-off (from the listener, at
+        // the inverse-distance law, 6 dB quieter each time the distance doubles, from where that is
+        // nowhere under the game's own fall-off (Carry), out to 200 times that, as Unity's own fall-off (from the listener, at
         // your character's head as the game has it). Unity's Doppler off (it blipped whenever the
         // listener jumped): ours instead (Doppler.cs). The game's settings are kept and put back.
         private bool m_physical;
@@ -897,6 +902,22 @@ namespace WiresAcoustics
             return s_line;
         }
 
+        // The distance an inverse fall (6 dB each doubling) has to start at to be nowhere under the game's own
+        // fall-off. For most creature and weapon sounds Valheim's minimum distance is only where its curve
+        // begins: taken as how loud the thing is, they came out up to 20 dB quieter than in the game.
+        private static float Carry(AudioRolloffMode mode, AnimationCurve curve, float min, float max)
+        {
+            if (mode == AudioRolloffMode.Logarithmic || max <= min) return min;
+            float carry = 0f;
+            for (int i = 1; i <= 64; i++)
+            {
+                float d = max * i / 64f;
+                float level = mode == AudioRolloffMode.Linear ? (max - d) / (max - min) : curve.Evaluate(i / 64f);
+                carry = Mathf.Max(carry, d * Mathf.Clamp01(level));
+            }
+            return carry;
+        }
+
         internal void Physical(bool on, bool line = false)
         {
             if ((on == m_physical && (!on || line == m_line)) || Source == null) return;
@@ -908,7 +929,8 @@ namespace WiresAcoustics
                 m_origMin = Source.minDistance;
                 m_origMax = Source.maxDistance;
                 m_origDoppler = Source.dopplerLevel;
-                float min = Mathf.Max(.5f, m_origMin), max = min * 200f;
+                // (a flat sound placed at its player has no fall-off of the game's to stay above: PlayerSounds)
+                float min = Mathf.Max(.5f, ConvertedPlayer ? m_origMin : Carry(m_origMode, m_origCurve, m_origMin, m_origMax)), max = min * 200f;
                 if (m_origDoppler != 0f) Source.dopplerLevel = 0f;
                 if (m_origMin != min) Source.minDistance = min;
                 if (m_origMax != max) Source.maxDistance = max;

@@ -172,6 +172,9 @@ namespace WiresAcoustics
                 return false;
             }
             SourceVolume.CenterRadius(f, source, out Vector3 center, out float radius);
+            // This works out one wall piece, which is all there is to know for a point. Something with
+            // a size can reach past that piece with more wall beyond it, so its rays decide.
+            if (radius > .01f) return false;
             if (!BoxCoverage(f.AnalyticWall,listener,center,radius,
                              out covered, out float clearance,
                              out float d1, out float d2,

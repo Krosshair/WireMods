@@ -2,27 +2,22 @@ using UnityEngine;
 
 namespace WiresAcoustics
 {
-    // Analytic knife-edge transfer for ONE sampled point of a 3D source
-    // volume. Evaluated only when a finished geometry job has validated
-    // exactly one edge. No physics raycasts and no DSP callback work.
+    // Knife-edge transfer for a point sound past one validated edge.
     internal static class VolumeFresnel
     {
         internal static bool Transfer(Vector3 listener, Vector3 source,
             Vector3 wallAt, Vector3 wallNormal,
             Vector3 edge, Vector3 openDirection, float maxSpan,
-            float wallGain, Tone wall, bool clearIsValid,
+            float wallGain, Tone wall,
             out float gain, out Tone cutoff, out float bent)
         {
             gain = 1f; cutoff = 22000f; bent = 0f;
             Vector3 direct = source - listener;
             float along = Vector3.Dot(direct, wallNormal);
             float before = Vector3.Dot(wallAt - listener, wallNormal);
-            // A 3D emitter can straddle the wall: points on the listener's
-            // side have a genuinely clear direct path, not a failed
-            // Fresnel evaluation that switches the entire emitter model.
-            if (Mathf.Abs(along) < .0001f) return clearIsValid;
+            if (Mathf.Abs(along) < .0001f) return false;
             float t = before / along;
-            if (t <= 0f || t >= 1f) return clearIsValid;
+            if (t <= 0f || t >= 1f) return false;
             Vector3 crossing = listener + direct * t;
             float signed = Vector3.Dot(crossing - edge, openDirection);
             if (Mathf.Abs(signed) > maxSpan) return false;

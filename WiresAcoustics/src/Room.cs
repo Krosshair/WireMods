@@ -103,7 +103,6 @@ namespace WiresAcoustics
         // the game's rooms mostly lack. Only the reverb's sound uses these; how much reverb each sound
         // gets, and everything else, uses the room as built.
         private const float RoomScale = .5f, LivedIn = .1f;
-        private static float s_path, s_alpha, s_decay;
         // Valheim's environment-loop mixer can take 10 seconds to fade the old
         // track out, then another 10 to fade the new one in. Speed that handoff
         // ONLY around measured indoor/outdoor acoustic transitions, then restore
@@ -194,7 +193,7 @@ namespace WiresAcoustics
         [HarmonyPatch(typeof(AudioMan), "Update")]
         private static class Tick
         {
-            private static bool s_wasOn, s_wasHrtf, s_wasRoomReverb;
+            private static bool s_wasOn, s_wasHrtf, s_wasRoomReverb, s_wasMuffling;
 
             private static void Postfix(AudioMan __instance)
             {
@@ -207,10 +206,13 @@ namespace WiresAcoustics
                 // vanilla + custom reverb could overlap for 30 seconds.
                 if (roomReverb && !s_wasRoomReverb) { s_nextScan = 0f; Room.Invalidate(); }
                 s_wasRoomReverb = roomReverb;
+                Echo.Step(roomReverb, 1f - Mathf.Pow(1f - Smooth, Time.deltaTime / Interval));
                 if (s_wasHrtf && !hrtf) { Directions.Flush(); AcousticFilter.ReleaseHrtf(); }
                 if (s_wasOn && !on) { PortalLoop.Clear(); Batch.Flush(); Starts.Flush(); AcousticFilter.ReleaseAll(); PlayerSounds.RestoreAll(); Ambience.RestorePlaced(); Follow.Clear(); }
+                bool muffling = on && Plugin.Occlusion.Value;
+                if (s_wasMuffling && on && !muffling) { Batch.Flush(); AcousticFilter.ReleaseMuffling(); }
                 if (s_wasOn != on) NativeAudio.SetEnabled(on);
-                s_wasOn = on; s_wasHrtf = hrtf;
+                s_wasOn = on; s_wasHrtf = hrtf; s_wasMuffling = muffling;
                 if (!on) Directions.Idle();
                 if (Plugin.Enabled.Value && __instance.GetActiveAudioListener() is AudioListener l)
                 {
@@ -627,6 +629,7 @@ namespace WiresAcoustics
                     if (s != null && s.Wall) { bedSum += s.First * s.First; bedHigh += SpectralPaths.HighEnergy(s.First, s.Cut); bedTop += SpectralPaths.TopEnergy(s.First, s.Cut); bedWalls++; }
                 }
                 escaped += 1f - solidFraction;
+                Echo.Ray(Dirs[i], (Tree[i] ? TreeWeight : 1f) * solidFraction, Dist[i]);
                 if (solidFraction <= 0f) continue;
                 hits += solidFraction;
                 float d = Dist[i];
@@ -637,6 +640,7 @@ namespace WiresAcoustics
                 else if (d < near2) near2 = d;
             }
             float enclosure = level > 0 ? levelHits / level : 0f;
+            Echo.Measured(s_from, enclosure);
             // How closed in you are from the outside's own sound (Ambience). A building keeps it out; a
             // rock or a hillside beside you is out there too and throws back what it doesn't absorb. The
             // outside comes in through the open directions and goes out through them and into what's
@@ -759,7 +763,6 @@ namespace WiresAcoustics
             GroundReceiverHeight = Mathf.Lerp(GroundReceiverHeight,
                 localFloorWeight > 0f ? floorHeightSum / localFloorWeight : 4.6f,
                 response);
-            s_path = path; s_alpha = alpha; s_decay = decay;
             // Only when it changed audibly (setting the zone's values is main-thread work).
             if (s_zone != null && Plugin.RoomReverb.Value && (!s_haveApplied || s_current.Differs(s_applied)))
             {

@@ -13,6 +13,15 @@ static unsigned char mixPatched[5]={};
 static std::atomic<unsigned> mixSeen{0};
 
 EXPORT void WireSetMixEnabled(int value){mixEnabled.store(value!=0,std::memory_order_release);}
+// Valheim's own two reverbs, built into the mixer on SFX and SFX_LARGE. While the room's is on they are
+// the surroundings' echo: their level and lateness come from the mod (Echo.cs), the tails stay Valheim's.
+static std::atomic<bool> echoOn{false};
+static std::atomic<float> echoLevel{-10000.f},echoDelay{0.f}; // millibels on top of Valheim's, seconds
+EXPORT void WireSetMixerEcho(int on,float level,float delay){
+ echoLevel.store(level,std::memory_order_relaxed);echoDelay.store(delay,std::memory_order_relaxed);echoOn.store(on!=0,std::memory_order_release);
+}
+// where the mixer keeps each one's Room, Reflections, Reflect Delay, Reverb and Reverb Delay
+static int reverbAt[10]={-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
 static const void* matchedMix=nullptr;
 static int highpassCut=-1; // where the mixer keeps the high-pass's cutoff
 static bool highpassKnown=false; // this player's high-pass is the one read below
@@ -51,6 +60,20 @@ static bool mixFingerprint(const void* c){
  auto params=mixRelative(fx,0x20,16);
  const int expected[4]={42,43,44,45};
  if(!params||memcmp(params,expected,16))return false;
+ // the two reverbs are the effects with 14 settings: Room is the 2nd, Reflections the 6th, Reverb the 8th
+ int reverbs=0;
+ for(int e=0;e<20;e++){
+  if(at<int>(effects+e*40,0x18)!=14)continue;
+  auto p=mixRelative(effects+e*40,0x20,14*4);
+  if(!p||reverbs==2){reverbs=0;break;}
+  const int setting[5]={1,5,6,7,8};
+  for(int k=0;k<5;k++){
+   int i=at<int>(p,setting[k]*4);
+   reverbAt[reverbs*5+k]=i>=0&&i<mixValueCount?i:-1;
+  }
+  reverbs++;
+ }
+ if(reverbs!=2)for(int& i:reverbAt)i=-1;
  // the Master group's first effect: the high-pass (cutoff, resonance)
  highpassCut=-1;
  auto pass=at<int>(effects,0x18)==2?mixRelative(effects,0x20,8):nullptr;
@@ -60,9 +83,13 @@ static bool mixFingerprint(const void* c){
 struct MixOverride {
  float* current=nullptr;
  unsigned char* changed=nullptr;
- float saved[3]{};
- unsigned char flags[3]{};
- bool prepare(const void* c,void* m){
+ int index[13]{};
+ float saved[13]{};
+ unsigned char flags[13]{};
+ int count=0;
+ void keep(float* v,unsigned char* dirty,int i){index[count]=i;saved[count]=v[i];flags[count]=dirty[i];count++;}
+ // true when the compressor was changed (Full detail)
+ bool prepare(const void* c,void* m,bool detail,bool echo){
   if(!c||!m||at<int>(c,0)!=9||at<int>(c,0x18)!=20||at<uint64_t>(m,0x20)!=mixValueCount)return false;
   // Validate once per mixer lifetime; the GUID is also checked after
   // a pointer change. The engine is the sole owner of these buffers.
@@ -70,12 +97,32 @@ struct MixOverride {
   auto v=at<float*>(m,0x30),prev=at<float*>(m,0x38);
   auto dirty=at<unsigned char*>(m,0x40);
   if(!v||!prev||!dirty)return false;
-  if(!std::isfinite(v[12])||v[12]<-80.f||v[12]>20.f||
+  current=v;changed=dirty;
+  // Written as they come when the room's reverb is off, so Valheim's are back at once. With nothing
+  // around, all three levels at the bottom: Room alone leaves a trace.
+  float level=echoLevel.load(std::memory_order_relaxed),delay=echoDelay.load(std::memory_order_relaxed);
+  for(int e=0;e<2;e++){
+   const int* r=reverbAt+e*5;
+   bool known=true;
+   for(int k=0;k<5;k++)known=known&&r[k]>=0&&std::isfinite(v[r[k]]);
+   if(!known)continue;
+   float was[5];
+   for(int k=0;k<5;k++){keep(v,dirty,r[k]);was[k]=v[r[k]];}
+   if(echo){
+    if(level<=-10000.f){v[r[0]]=v[r[1]]=v[r[3]]=-10000.f;}
+    else{
+     v[r[0]]=std::max(-10000.f,was[0]+level);
+     v[r[2]]=std::min(.3f,std::max(was[2],delay)); // the effect's longest
+     v[r[4]]=std::min(.1f,was[4]+std::max(0.f,delay-.3f));
+    }
+   }
+   for(int k=0;k<5;k++)dirty[r[k]]=dirty[r[k]]||v[r[k]]!=prev[r[k]];
+  }
+  if(!detail||!std::isfinite(v[12])||v[12]<-80.f||v[12]>20.f||
      !std::isfinite(v[42])||!std::isfinite(v[43])||!std::isfinite(v[44])||!std::isfinite(v[45])||std::abs(v[42]+9.8f)>0.001f||std::abs(v[43]-10.f)>0.001f||
      std::abs(v[44]-154.f)>0.001f||std::abs(v[45]-1.6f)>0.001f)return false;
-  current=v;changed=dirty;
   const float tuned[3]={std::max(-80.f,v[12]-mixHeadroomDb),mixThreshold,mixRelease};
-  for(int j=0;j<3;j++){int i=mixIndices[j];saved[j]=v[i];flags[j]=dirty[i];v[i]=tuned[j];dirty[i]=(v[i]!=prev[i]);}
+  for(int j=0;j<3;j++){int i=mixIndices[j];keep(v,dirty,i);v[i]=tuned[j];dirty[i]=(v[i]!=prev[i]);}
   return true;
  }
  void restore(){
@@ -83,7 +130,7 @@ struct MixOverride {
   // ApplyBlendedSnapshots has copied the actual applied values to
   // its previous-values buffer. Do not contaminate the next snapshot
   // transition with our offset, or accumulate it on every update.
-  for(int j=0;j<3;j++){int i=mixIndices[j];current[i]=saved[j];changed[i]=flags[j];}
+  for(int j=0;j<count;j++){current[index[j]]=saved[j];changed[index[j]]=flags[j];}
  }
 };
 // Out of the path while Full detail is on; its own cutoff back when off.
@@ -97,9 +144,11 @@ static void skipHighpass(char* effect,const void* memory,bool skip){
 }
 static void ApplyHeadroom(void* system,const void* constant,void* memory,float delta){
  MixOverride edit;
- bool tuned=g_enabled.load(std::memory_order_acquire)&&mixEnabled.load(std::memory_order_acquire)&&edit.prepare(constant,memory);
+ bool on=g_enabled.load(std::memory_order_acquire);
+ bool tuned=edit.prepare(constant,memory,on&&mixEnabled.load(std::memory_order_acquire),on&&echoOn.load(std::memory_order_acquire));
  originalMixApply(system,constant,memory,delta);
-  if(tuned){edit.restore();if(!mixSeen.load(std::memory_order_relaxed))mixSeen.store(1,std::memory_order_relaxed);}
+ edit.restore();
+ if(tuned&&!mixSeen.load(std::memory_order_relaxed))mixSeen.store(1,std::memory_order_relaxed);
  // The actual FMOD handles live in the per-effect runtime table used by
  // ApplyBlendedSnapshots when it calls DSP::setParameter. No graph edits.
  if(constant&&constant==matchedMix&&memory&&at<uint64_t>(memory,0x20)==mixValueCount){

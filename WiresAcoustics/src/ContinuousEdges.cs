@@ -53,60 +53,6 @@ namespace WiresAcoustics
             return count == 1 ? edge : -1;
         }
 
-        // A source volume must NOT be replaced by a point-source Fresnel
-        // result. Instead integrate the validated single-edge solution
-        // over its measured source points. Runs only when a completed
-        // Batch raycast is consumed; never in the audio sample callback
-        // or a new Update/LateUpdate/FixedUpdate loop.
-        internal static bool EvaluateVolume(AcousticFilter f,
-            Vector3 listener, Vector3 source,
-            Unity.Collections.NativeArray<Vector3> sampled, int offset, int sampleCount,
-            out float gain, out Tone cutoff, out Vector3 heard)
-        {
-            gain = 1f; cutoff = 22000f; heard = source;
-            if (sampleCount <= 0 || !f.EdgeModelValid || f.Records == null ||
-                (source - f.EdgeModelSource).sqrMagnitude > .0225f ||
-                Occlusion.ChangedNear(f.EdgeModelGen, f.EdgeWallAt,
-                    f.EdgeWallAt, Corners.Reach)) return false;
-            for (int r = 0; r < f.Records.Length; r++)
-            {
-                Corners.Record record = f.Records[r];
-                if (!OnWall(f, record)) continue;
-                int edgeIndex = OnlyEdge(record);
-                if (edgeIndex < 0) continue;
-                Vector3 edge = record.Edges[edgeIndex];
-                Vector3 openDir = Corners.Dir(record.N, edgeIndex);
-                float lowEnergy = 0f, highEnergy = 0f, topEnergy = 0f, bending = 0f;
-                bool complete = true;
-                float span = record.Span + Corners.Spacing;
-                for (int i = -1; i < sampleCount; i++)
-                {
-                    Vector3 point = i < 0 ? source : sampled[offset + i];
-                    if (!VolumeFresnel.Transfer(listener, point,
-                        record.At, record.N, edge, openDir, span,
-                        f.EdgeWallGain, f.EdgeWallCutoff, true,
-                        out float g, out Tone cut, out float bend))
-                    {
-                        complete = false;
-                        break; // Try the other real wall before giving up.
-                    }
-                    lowEnergy += g * g;
-                    highEnergy += SpectralPaths.HighEnergy(g, cut);
-                    topEnergy += SpectralPaths.TopEnergy(g, cut);
-                    bending += bend;
-                }
-                if (!complete) continue;
-                float scale = 1f / (sampleCount + 1f);
-                SpectralPaths.Decode(lowEnergy * scale,
-                    highEnergy * scale, topEnergy * scale, out gain, out cutoff);
-                float w = Mathf.Clamp01(bending * scale) *
-                    Corners.LengthGain(listener, edge, source);
-                heard = Vector3.Lerp(source, edge, w);
-                return true;
-            }
-            return false;
-        }
-
         internal static bool Evaluate(AcousticFilter f, Vector3 listener, Vector3 source)
         {
             if (!f.EdgeModelValid || !f.EdgeCanOverride || !f.Active || !f.Placed ||
@@ -143,7 +89,7 @@ namespace WiresAcoustics
             Vector3 edge = record.Edges[edgeIndex];
             if (!VolumeFresnel.Transfer(listener, source, record.At, record.N, edge,
                 Corners.Dir(record.N, edgeIndex), record.Span + Corners.Spacing,
-                f.EdgeWallGain, f.EdgeWallCutoff, false, out float gain, out Tone cutoff,
+                f.EdgeWallGain, f.EdgeWallCutoff, out float gain, out Tone cutoff,
                 out float bend)) return false;
 
             f.EdgeLastListener = listener;

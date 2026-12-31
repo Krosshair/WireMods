@@ -149,7 +149,7 @@ namespace WiresAcoustics
                 f.Routed = false;
                 f.RouteSpread = 0f;
                 f.RoutePoint = to;
-                f.DistanceGain = f.PastRange(dist);
+                f.DistanceGain = 1f;
                 f.SetAir(dist);
                 f.Set(gain, cutoff, true);
                 if (f.Active && f.Walls.Near)
@@ -300,8 +300,13 @@ namespace WiresAcoustics
             b.Expand(.3f);
             if (!b.Contains(to)) return s.Weight;
             if (!s.Structural) return 0f;
-            return Inside(s.C, to) ? 0f : s.Weight;
+            if (!Inside(s.C, to)) return s.Weight;
+            Buried = true;
+            return 0f;
         }
+
+        // Set when the point a line was aimed at is inside something solid (see Batch.AccumulateVolume).
+        internal static bool Buried;
 
         private static bool Inside(Collider c, Vector3 p)
         {
@@ -603,7 +608,7 @@ namespace WiresAcoustics
             foreach (AcousticFilter f in AcousticFilter.Live)
             {
                 if (f == null || !f.Voice || f.Source == null) continue;
-                if (!Plugin.VoiceChatOn.Value) { f.Hrtf = false; f.Placed = false; f.Set(1f, 22000f, false); f.ClearAir(); continue; } // as the voice chat plays it
+                if (!Plugin.VoiceChatOn.Value) { f.Hrtf = false; f.Placed = false; f.DistanceGain = 1f; f.Set(1f, 22000f, false); f.ClearAir(); continue; } // as the voice chat plays it
                 bool placed = f.Source.spatialBlend >= .5f;
                 bool on = Plugin.Hrtf.Value && placed;
                 f.Kind = AcousticFilter.Kinds.Voice;
