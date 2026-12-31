@@ -929,8 +929,7 @@ namespace WiresAcoustics
                 m_origMin = Source.minDistance;
                 m_origMax = Source.maxDistance;
                 m_origDoppler = Source.dopplerLevel;
-                // (a flat sound placed at its player has no fall-off of the game's to stay above: PlayerSounds)
-                float min = Mathf.Max(.5f, ConvertedPlayer ? m_origMin : Carry(m_origMode, m_origCurve, m_origMin, m_origMax)), max = min * 200f;
+                float min = Mathf.Max(.5f, Carry(m_origMode, m_origCurve, m_origMin, m_origMax)), max = min * 200f;
                 if (m_origDoppler != 0f) Source.dopplerLevel = 0f;
                 if (m_origMin != min) Source.minDistance = min;
                 if (m_origMax != max) Source.maxDistance = max;
