@@ -153,8 +153,8 @@ namespace WiresShadows
                 // exists). Redraws go face by face into a new cube and
                 // swap in when done; other new maps face by face.
                 Camera cam = Utils.GetMainCamera();
-                if ((job.Instant || BulkCaptureAllowed()) && job.Face < 0 && !job.Ready && cam != null &&
-                    Vector3.Distance(job.Light.transform.position, cam.transform.position) < Range(job) + UrgentMargin)
+                if (job.Face < 0 && !job.Ready && cam != null && ((job.Instant && Shows(job, cam)) ||
+                    (BulkCaptureAllowed() && Vector3.Distance(job.Light.transform.position, cam.transform.position) < Range(job) + UrgentMargin)))
                 {
                     RenderNow(job);
                     burst += 5;
@@ -524,11 +524,11 @@ namespace WiresShadows
                 t.Staged = false;
                 // a new map fades in (over a second, Update), also the ones built after a portal or a
                 // world load (behind the loading screen they fade there, unseen); a light just lit
-                // (Instant) shows at once, in step with its own light fading in
+                // (Instant) has its shadows in full at once
                 if (!t.Ready)
                 {
                     bool hidden = !t.Light.enabled;
-                    t.Fade = hidden || ScreenOpaque() ? 1f : t.Instant ? LitFade(t) : 0f;
+                    t.Fade = hidden || ScreenOpaque() || t.Instant ? 1f : 0f;
                 }
                 t.Instant = false;
 

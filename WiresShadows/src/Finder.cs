@@ -351,6 +351,25 @@ namespace WiresShadows
         private static void Postfix(TreeLog __instance) => ShadowCache.LogMade(__instance);
     }
 
+    [HarmonyPatch(typeof(Ship), "Awake")]
+    internal static class ShipAppears
+    {
+        private static void Postfix(Ship __instance) => ShadowCache.VehicleMade(__instance);
+    }
+
+    // carts, sleds and siege engines
+    [HarmonyPatch(typeof(Vagon), "Awake")]
+    internal static class CartAppears
+    {
+        private static void Postfix(Vagon __instance) => ShadowCache.VehicleMade(__instance);
+    }
+
+    [HarmonyPatch(typeof(Ragdoll), "Awake")]
+    internal static class CorpseAppears
+    {
+        private static void Postfix(Ragdoll __instance) => ShadowCache.CorpseMade(__instance);
+    }
+
     [HarmonyPatch(typeof(Door), "SetState")]
     internal static class DoorOpened
     {

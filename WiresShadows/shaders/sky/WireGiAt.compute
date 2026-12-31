@@ -1,0 +1,16 @@
+// Global illumination's light at a list of points: for the see-through models that are handed it in
+// place of Valheim's ambient light (GiClear.cs).
+#pragma kernel At
+
+float3 _WorldSpaceCameraPos;
+#include "WireGi.cginc"
+
+StructuredBuffer<float4> _WireAt;
+RWStructuredBuffer<float4> _WireLit;
+uint _WireAtCount;
+
+[numthreads(64, 1, 1)]
+void At(uint id : SV_DispatchThreadID)
+{
+    if (id < _WireAtCount) _WireLit[id] = float4(WireGiAround(_WireAt[id].xyz, _WireGiAmbient.rgb), 1);
+}

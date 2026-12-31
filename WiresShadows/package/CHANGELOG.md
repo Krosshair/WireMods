@@ -1,3 +1,17 @@
+## 1.1.3
+
+The oversight fixing update.
+
+* Changed: with global illumination on, its light now follows leviathans as they move and dive.
+* Changed: with global illumination on, the Wisplight's wisp lights its surroundings from where it is as it follows you.
+* Changed: with global illumination on, windmill sails and birds no longer leave their shade behind.
+* Changed: with global illumination on, see-through things like crystal walls, waterfalls, crypt water, force fields, shards and other see-through effects, and some see-through creatures take its light, not Valheim's ambient light.
+* Fixed: with global illumination on, a fire no longer lights smoke through a wall, such as a smelter's fire its refill smoke.
+* Fixed: a fire or lamp just lit or built no longer flashes without shadows for a moment.
+* Fixed: carts, ships and siege engines no longer leave their shadows behind by torches and lamps when they move.
+* Fixed: the bodies of slain creatures cast shadows from torches and lamps.
+* Fixed: Dvergr lanterns cast shadows.
+
 ## 1.1.2
 
 * Removed: with global illumination on, the fog darkening. Too many issues for what it was worth.

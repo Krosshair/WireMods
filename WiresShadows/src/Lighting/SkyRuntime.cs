@@ -28,9 +28,13 @@ namespace WiresShadows
             public int Probes => count.x * count.y * count.z;
         }
 
+        public const float FinestCell = 0.25f;
+        // the highest point over the player the grid holds whole, before it fades into the sky's value:
+        // open air, read as the air below is (the fog is measured against it)
+        public float High => 11f * levels[levels.Length - 1].spacing;
         readonly Level[] levels =
         {
-            new Level { cell = 0.25f, spacing = 1f, count = new Vector3Int(32, 32, 32) },
+            new Level { cell = FinestCell, spacing = 1f, count = new Vector3Int(32, 32, 32) },
             new Level { cell = 0.5f, spacing = 2f, count = new Vector3Int(32, 32, 32) },
             new Level { cell = 1f, spacing = 4f, count = new Vector3Int(32, 32, 32) },
             new Level { cell = 2f, spacing = 8f, count = new Vector3Int(32, 32, 32) },
@@ -53,7 +57,7 @@ namespace WiresShadows
             public readonly Dictionary<(int sub, bool cut, Material material, bool boxed), Batch> batches = new Dictionary<(int, bool, Material, bool), Batch>();
         }
         sealed class Batch { public MeshData mesh; public int sub, age; public float cover; public bool rock, boxed; public Material material; public readonly List<Instance> instances = new List<Instance>(); public readonly List<Matrix4x4> inside = new List<Matrix4x4>(); }
-        sealed class Instance { public Matrix4x4 matrix; public Bounds bounds; public Batch batch; public int at; public Patch patch; public int spot; }
+        sealed class Instance { public Matrix4x4 matrix; public Bounds bounds; public Batch batch; public int at; public Patch patch; public int spot; public bool yours; }
         // What stands in the world by where it stands, so filling a box only looks at what is near it.
         // The bounds hold everything in the patch, however far it reaches out of it.
         sealed class Patch { public (int, int) key; public Bounds bounds; public readonly List<Instance> instances = new List<Instance>(); }
@@ -360,7 +364,7 @@ namespace WiresShadows
         // ---- things ----
         // natural: a tree, bush or rock rather than a building piece, so cut-out parts are leaves
         // boxes: a building piece's colliders, if they are all boxes; surfaces test the light against them
-        public Thing Add(IReadOnlyList<MeshRenderer> renderers, bool natural, BoxShape[] boxes = null)
+        public Thing Add(IReadOnlyList<MeshRenderer> renderers, bool natural, BoxShape[] boxes = null, bool yours = false)
         {
             var thing = new Thing { Signature = Signature(renderers) };
             bool hasBoxes = boxes != null && boxes.Length > 0;
@@ -394,11 +398,11 @@ namespace WiresShadows
                         data.batches[(sub, cut, m, hasBoxes)] = batch = new Batch { mesh = data, sub = sub, cover = cover, material = m, boxed = hasBoxes, rock = m.shader.name == "Custom/StaticRock", age = data.batches.Count };
                     // from the transform: a renderer just created still says where it was made
                     var matrix = r.transform.localToWorldMatrix;
-                    var instance = new Instance { matrix = matrix, bounds = Around(matrix, mesh.bounds), batch = batch, at = batch.instances.Count };
+                    var instance = new Instance { matrix = matrix, bounds = Around(matrix, mesh.bounds), batch = batch, at = batch.instances.Count, yours = yours };
                     batch.instances.Add(instance);
                     Place(instance);
                     thing.instances.Add(instance);
-                    if (data.ready) Dirty(instance.bounds);
+                    if (data.ready) Came(instance.bounds, yours);
                 }
             }
             return thing;
@@ -411,7 +415,7 @@ namespace WiresShadows
             return new Bounds(m.MultiplyPoint3x4(b.center), reach * 2f);
         }
 
-        public void Remove(Thing thing)
+        public void Remove(Thing thing, bool yours = false)
         {
             if (disposed || thing == null) return;
             BoxesWent(thing);
@@ -424,7 +428,7 @@ namespace WiresShadows
                 last.at = i.at;
                 list.RemoveAt(list.Count - 1);
                 Unplace(i);
-                if (i.batch.mesh.ready) Dirty(i.bounds);
+                if (i.batch.mesh.ready) Came(i.bounds, yours);
             }
             thing.instances.Clear();
         }
@@ -592,7 +596,7 @@ namespace WiresShadows
                 data.tris.SetData(tris);
                 data.ready = true;
                 foreach (var batch in data.batches.Values)
-                    foreach (var instance in batch.instances) Dirty(instance.bounds);
+                    foreach (var instance in batch.instances) Came(instance.bounds, instance.yours);
             }
         }
 
@@ -1071,6 +1075,21 @@ namespace WiresShadows
             else dirty.Add(at, box);
         }
 
+        // something came or went: your own doing doesn't wait
+        void Came(Bounds box, bool yours)
+        {
+            if (yours) Edited(box); else Dirty(box);
+        }
+
+        // ground someone dug, raised or painted, or a piece placed or broken: taken in at once, walking or not
+        public void Edited(Bounds box)
+        {
+            Dirty(box);
+            if (edited is Bounds more) { more.Encapsulate(box); edited = more; }
+            else edited = box;
+        }
+        Bounds? edited;
+
         // once a frame: follow the player, redraw what changed, and give the probes their share
         // Hold: on the way through a portal, things are still arriving: what they change is kept until
         // they're all here, so each patch is filled once. Hidden: nobody can see the view (the loading
@@ -1110,6 +1129,7 @@ namespace WiresShadows
             }
             // the texture is only made again when something in it may have changed
             FillSome();
+            if (fillOrder.Count == 0 && dirty.Count == 0) edited = null;
             // What was kept while the window moved was traced with it elsewhere, its rays ending at the old
             // edges: how a place looked depended on the way there. After a second in one spot (longer than
             // any walk takes to cross a metre) all of it is traced again from where it now is.
@@ -1229,10 +1249,11 @@ namespace WiresShadows
 
         // what can see into this box casts its rays again. Not while you move: things arrive all the time
         // then, the probes right around a change are still done at once (Soon), and all of it is traced
-        // again once you stand (Tick, strayed)
+        // again once you stand (Tick, strayed). What you do yourself, digging, building, breaking,
+        // never waits (Edited).
         void Retrace(Bounds box)
         {
-            if (!Hidden && Time.realtimeSinceStartup - movedAt <= 1f) { strayed = true; return; }
+            if (!Hidden && Time.realtimeSinceStartup - movedAt <= 1f && !(edited is Bounds now && now.Intersects(box))) { strayed = true; return; }
             focus = box.center;
             box.Expand(2f * RayLength);
             for (int k = 0; k < chunks.Count; k++)

@@ -72,6 +72,7 @@ namespace WiresShadows
                     Reassign();
                 }
             }
+            if (s_justLit.Count > 0) DrawJustLit();
             SeenRead(); // machines behind walls (Machines.cs)
             if (_finishNow) { _finishNow = false; FinishAllNow(); _finishWhileScreen = true; } // arrived from a teleport
             else if (_finishWhileScreen) FinishWhileScreen();
@@ -455,7 +456,7 @@ namespace WiresShadows
             _framePending = true;
         }
 
-        // New shadows fade in as quickly as their lamps (Hooks.cs, LampFade).
+        // Shadows that arrive for a lamp already lit fade in as quickly as lamps do (Hooks.cs, LampFade).
         private void Update()
         {
             if (_wakeAtFrame != 0 && Time.frameCount >= _wakeAtFrame) { _wakeAtFrame = 0; WakeRenders(); }

@@ -260,6 +260,7 @@ namespace WiresShadows
                 if (!s_removing) return;
                 if (__instance.TryGetComponent(out Piece piece)) { Unloaded.Add(piece); Pieces.Add((piece, Parts.TypeOf(__instance))); }
                 if (__instance.TryGetComponent(out ItemDrop item)) Unloaded.Add(item);
+                if (__instance.TryGetComponent(out Sky.SkyThing seen)) Unloaded.Add(seen);
             }
         }
     }

@@ -1,9 +1,9 @@
 // Wire's Shadows: Valheim's Lux Lit Particles/ Bumped (fire and chimney smoke, steam, dust, ground mist)
 // with Global illumination's light in place of the flat ambient light, read at each particle's
 // corners. Fire smoke comes in puffs 4 m across, which stick out through roofs: those alone (_WireSmoke)
-// read GI and the sun's shadow per pixel, and have fire and lamp light blocked by the cached shadow
-// cubes as on walls. The rest take both at their corners, the sun's shadow too whatever the material
-// says, so none is lit by the sun indoors. Otherwise Valheim's shader as compiled: the same lights,
+// read GI and the sun's shadow per pixel. The rest take both at their corners, the sun's shadow too
+// whatever the material says, so none is lit by the sun indoors. All have fire and lamp light blocked
+// by the cached shadow cubes as on walls: a furnace's fire doesn't light the smoke beside it. Otherwise Valheim's shader as compiled: the same lights,
 // wrapped and through-lit shading, fades, sky mask and fog.
 // The keywords are the ones Valheim's materials carry (Lux reuses SpeedTree's names):
 //   GEOM_TYPE_BRANCH lights per pixel, GEOM_TYPE_FROND the sun's shadows, GEOM_TYPE_MESH those per
@@ -176,7 +176,7 @@ Shader "Wire/Smoke"
                 {
                     int l = Nth(k, sun);
                     o.light[k] = Reach(l, view);
-                    if (puff && any(unity_LightColor[l].rgb)) o.maps[k] = MapOf(l);
+                    if (any(unity_LightColor[l].rgb)) o.maps[k] = MapOf(l);
                 }
                 #ifdef GEOM_TYPE_BRANCH
                 if (_WireCorners > 0)
@@ -189,7 +189,7 @@ Shader "Wire/Smoke"
                         int l = Nth(i, sun);
                         float4 to = Reach(l, view);
                         float part = Lit(to.xyz, n) * to.w * Cone(l, to.xyz);
-                        if (part > 0) lights += unity_LightColor[l].rgb * (part * WireLampSeen(puff ? MapOf(l) : -1, world));
+                        if (part > 0) lights += unity_LightColor[l].rgb * (part * WireLampSeen(MapOf(l), world));
                     }
                 }
 

@@ -49,13 +49,14 @@ namespace WiresShadows
                 s_touched.Remove(l);
         }
 
-        // Only the EQUIPPED Wisplight orb is excluded. Wisp Torches and
-        // other constructed pieces deliberately retain all their shadows.
+        // Only wisps that fly about are excluded: the equipped Wisplight's orb, a lured
+        // or frost wisp. Wisp torches, Dvergr lanterns and other fixed ones keep their shadows.
         // The orb can contain "Wisp" or "Demister" in its object hierarchy;
         // never rely on the shared Demister component alone (torches use it).
         private static bool IsWispLight(Light light)
         {
-            if (light == null || light.GetComponentInParent<Piece>() != null)
+            if (light == null || light.GetComponentInParent<Piece>() != null ||
+                light.GetComponentInParent<ZSyncTransform>() == null)
                 return false;
             for (Transform parent = light.transform; parent != null; parent = parent.parent)
             {
@@ -201,6 +202,15 @@ namespace WiresShadows
             Lights.Add(t);
             ByLight[light] = t;
             _reassignSoon = true;
+            // New right by you (a torch or a fire just built): drawn like one just lit (DrawJustLit)
+            Camera near = Utils.GetMainCamera();
+            if (Instance != null && Instance._active && !t.Temporary && near != null && !Loading() && !TeleportStreaming() &&
+                Shows(t, near))
+            {
+                t.Instant = true;
+                _activationReassign = true;
+                s_justLit.Add(t);
+            }
             // No LightLod to tell us it switched on: watch it ourselves.
             if (lod == null && light.GetComponent<LightWatch>() == null)
                 light.gameObject.AddComponent<LightWatch>().Light = light;
@@ -273,32 +283,53 @@ namespace WiresShadows
                 // moment, then ranked as usual.
                 t.LitAt = Time.time;
                 _activationReassign = true;
-                t.Instant = true;
+                // one the game shows from here; one only streaming in far off waits its turn as usual
+                Camera view = Utils.GetMainCamera();
+                if (view != null && Shows(t, view))
+                {
+                    t.Instant = true;
+                    s_justLit.Add(t);
+                }
                 return;
             }
-            // Its map is there from the first lit frame. LightLod grows the
-            // light's range as it fades it in: these start where the range is. A light switched off
-            // and on again keeps its full range (LightLod's loop stops while
-            // it's off), so it snaps on, shadows included.
-            bool snapFromLoading = ScreenOpaque();
+            // Its map is there from the first lit frame, at full strength: a shadow still fading in
+            // under a light already on lets it through the walls for that moment.
             if (!t.Ready || t.Dirty || t.Face >= 0)
             {
-                if (!t.Ready) t.Instant = true;
+                if (!t.Ready) { t.Instant = true; s_justLit.Add(t); }
                 c.WakeAt(Time.frameCount + 1);
                 if (!t.Ready) return;
             }
-            t.Fade = snapFromLoading ? 1f : LitFade(t);
+            t.Fade = 1f;
         }
 
-        // How far a light has faded in: its range grown so far.
-        private static float LitFade(Tracked t)
+        private static readonly List<Tracked> s_justLit = new List<Tracked>();
+
+        // A light lit this frame draws its map before the frame is drawn: with the renders starting a
+        // frame or two later it shone through everything until then, a flash.
+        private void DrawJustLit()
         {
-            float baseRange = t.Lod != null && t.Lod.m_lightLod ? LodBaseRange(t.Lod) : 0f;
-            return baseRange <= 0f ? 1f : Mathf.Clamp01(t.Light.range / baseRange);
+            // (what's being taken apart is still there until the frame ends: the next one)
+            if (s_removing) return;
+            Camera main = Utils.GetMainCamera();
+            if (_active && main != null)
+                foreach (Tracked t in s_justLit)
+                {
+                    if (t.Light == null || t.Slot < 0 || t.Face >= 0 || !Shows(t, main)) continue;
+                    if (!t.Ready) RenderNow(t);
+                    // a map kept from before it went out: the sides that changed since
+                    else for (int i = 0; i < 6 && t.DirtyFaces != 0; i++) RedrawFace(t);
+                }
+            s_justLit.Clear();
         }
 
-        private static readonly AccessTools.FieldRef<LightLod, float> LodBaseRange =
-            AccessTools.FieldRefAccess<LightLod, float>("m_baseRange");
+        // Whether the game shows this light at all: LightLod keeps it off beyond its own distance from you.
+        private static bool Shows(Tracked t, Camera view)
+        {
+            if (t.Lod == null || !t.Lod.m_lightLod) return true;
+            Vector3 from = Player.m_localPlayer != null && !GameCamera.InFreeFly() ? Player.m_localPlayer.transform.position : view.transform.position;
+            return Vector3.Distance(t.Light.transform.position, from) < t.Lod.m_lightDistance;
+        }
 
         // Lights that move every frame (a torch in a hand, a rolling glowing
         // item, the building preview's light): Unity's per-frame shadows,
@@ -391,6 +422,7 @@ namespace WiresShadows
 
         private static int s_playerPlacementFrame = -1;
         private static bool PlacedThisFrame => s_playerPlacementFrame == Time.frameCount;
+        internal static bool Yours => s_interaction > 0; // inside something you're doing
 
         [HarmonyPatch(typeof(Player), nameof(Player.PlacePiece))]
         private static class PlacedByPlayer

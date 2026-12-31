@@ -23,13 +23,17 @@ namespace WiresShadows
         private static SkyRuntime s_run;
         private static Driver s_driver;
         private static readonly List<ZNetView> s_new = new List<ZNetView>();
+        private static readonly HashSet<ZNetView> s_yours = new HashSet<ZNetView>(); // of those, what you just placed
         private static readonly HashSet<SkyThing> s_changed = new HashSet<SkyThing>();
         private static readonly Dictionary<SkyThing, int> s_doors = new Dictionary<SkyThing, int>();
+        private static readonly HashSet<SkyThing> s_afloat = new HashSet<SkyThing>(); // they move by themselves
         private sealed class Ground { internal Heightmap Map; internal float[] Heights; internal Vector3 At; internal int Width; internal float Scale; internal Color32[] Colours; internal bool[] Lava; }
         private static int s_drawing; // zones whose ground colours are on their way back
         private static readonly HashSet<SkyThing> s_lit = new HashSet<SkyThing>();
         private static readonly List<Vector4> s_points = new List<Vector4>();
         private static float s_nextLights;
+        private const float Look = 1f; // seconds between looks round the lights and see-through things
+        private static float s_nextLook; // the see-through things
         // The lamps in s_points, and the colour each is handed to the bounced light at: the most it
         // has shone, so that dimming, flicker and changes of colour need no ray cast again (w: the bit
         // a probe marks it by, its own for 32 lamps in a row).
@@ -104,7 +108,10 @@ namespace WiresShadows
         [HarmonyPatch(typeof(EnvMan), "SetEnv")]
         private static class SunSet
         {
-            private static void Postfix() => ShareSun();
+            private static void Postfix(EnvMan __instance)
+            {
+                ShareSun();
+            }
         }
 
         // shbench's "gi" off runs: GI is put aside, what it built is kept
@@ -142,6 +149,7 @@ namespace WiresShadows
                 foreach (ComputeShader cs in bundle.LoadAllAssets<ComputeShader>())
                     if (cs.name == "WireSkyGrid") s_grid = cs;
                     else if (cs.name == "WireSkyFill") s_fill = cs;
+                    else if (cs.name == "WireGiAt") GiPoints.Shader = cs;
                 foreach (Shader s in bundle.LoadAllAssets<Shader>())
                     if (s.name == "Hidden/WireSkyApply") s_apply = s;
             }
@@ -171,6 +179,7 @@ namespace WiresShadows
             if (s_run == null) return;
             Camera.onPreRender -= PreRender;
             Detach();
+            GiClear.Release();
             s_run.Dispose();
             s_run = null;
             SkyTone.Release();
@@ -181,7 +190,7 @@ namespace WiresShadows
                 UnityEngine.Object.Destroy(w);
             if (s_driver != null) UnityEngine.Object.Destroy(s_driver.gameObject);
             s_driver = null;
-            s_new.Clear(); s_changed.Clear(); s_doors.Clear(); s_ground.Clear(); s_lit.Clear(); s_points.Clear(); s_lamps.Clear(); s_shone.Clear(); s_standing.Clear(); s_movers.Clear();
+            s_new.Clear(); s_yours.Clear(); s_changed.Clear(); s_doors.Clear(); s_afloat.Clear(); s_ground.Clear(); s_lit.Clear(); s_points.Clear(); s_lamps.Clear(); s_shone.Clear(); s_standing.Clear(); s_movers.Clear();
         }
 
         // ---- the ground ----
@@ -320,7 +329,7 @@ namespace WiresShadows
             if (min.x > max.x) return;
             var box = new Bounds();
             box.SetMinMax(min, max);
-            s_run.Dirty(box);
+            s_run.Edited(box);
         }
 
         // is the ground another colour by this vertex, or lava where it wasn't
@@ -350,6 +359,8 @@ namespace WiresShadows
         {
             if (go.GetComponent<Character>() || go.GetComponent<ItemDrop>() || go.GetComponent<Fish>() || go.GetComponent<Projectile>() ||
                 go.GetComponent<Ship>() || go.GetComponent<Vagon>()) return false;
+            // what Valheim sends the position of moves about (wisps, birds); leviathans are followed
+            if (go.GetComponent<ZSyncTransform>() && !go.GetComponent<Piece>() && !go.GetComponent<Leviathan>()) return false;
             var body = go.GetComponent<Rigidbody>();
             return !body || body.isKinematic;
         }
@@ -371,6 +382,9 @@ namespace WiresShadows
             s_renderers.Clear();
             s_renderers.AddRange(s_kept);
             s_kept.Clear();
+            // a windmill's sails never stop turning: left out, not caught at one angle
+            Windmill mill = go.GetComponent<Windmill>();
+            if (mill && mill.m_propeller) s_renderers.RemoveAll(r => r.transform.IsChildOf(mill.m_propeller));
             return s_renderers;
         }
 
@@ -418,9 +432,11 @@ namespace WiresShadows
             int nonsolid = LayerMask.NameToLayer("piece_nonsolid");
             go.GetComponentsInChildren(false, s_colliders);
             s_boxes.Clear();
+            Windmill mill = go.GetComponent<Windmill>();
+            Transform sails = mill ? mill.m_propeller : null;
             foreach (Collider c in s_colliders)
             {
-                if (!c.enabled || c.isTrigger || c.gameObject.layer == nonsolid) continue;
+                if (!c.enabled || c.isTrigger || c.gameObject.layer == nonsolid || sails && c.transform.IsChildOf(sails)) continue;
                 if (c is BoxCollider box) s_boxes.Add(SkyRuntime.BoxOf(box.transform, box.center, box.size));
                 else if (c is MeshCollider shaped && SkyRuntime.Fill(shaped.sharedMesh, shaped.transform.lossyScale) is (Vector3 centre, Vector3 size)[] parts)
                     foreach (var part in parts) s_boxes.Add(SkyRuntime.BoxOf(shaped.transform, part.centre, part.size));
@@ -438,11 +454,20 @@ namespace WiresShadows
             if (!Stands(go))
             {
                 foreach (Light light in go.GetComponentsInChildren<Light>(true)) Seen(light);
+                GiClear.TakeMoving(go);
                 return;
             }
             var t = go.AddComponent<SkyThing>();
             t.Natural = !go.GetComponent<Piece>();
-            t.Thing = s_run.Add(Renderers(go, Parts.TypeOf(view)), t.Natural, Boxes(go, t.Natural));
+            List<MeshRenderer> renderers = Renderers(go, Parts.TypeOf(view));
+            t.Thing = s_run.Add(renderers, t.Natural, Boxes(go, t.Natural), s_yours.Contains(view));
+            GiClear.Take(renderers);
+            // leviathans ride the water and dive: followed (Drifted)
+            if (go.GetComponent<Leviathan>() && (t.Body = go.GetComponentInChildren<MeshRenderer>()))
+            {
+                t.At = t.Body.bounds;
+                s_afloat.Add(t);
+            }
             // the point lights it carries, lit or not just now
             foreach (Light light in go.GetComponentsInChildren<Light>(true)) Holds(t, light);
             if (t.Lights.Count > 0) { s_lit.Add(t); s_nextLights = 0f; }
@@ -528,9 +553,17 @@ namespace WiresShadows
         // the sun or moon, Valheim's ambient colour, and the point lights that are on round the player
         private static void Lighting(Vector3 player)
         {
+            // (on their own clock: a lamp switching asks for the lights again, not for these)
+            if (Time.time >= s_nextLook)
+            {
+                s_nextLook = Time.time + Look;
+                Camera view = Utils.GetMainCamera();
+                if (view != null) GiClear.Ask(view.transform.position);
+            }
+            else if (GiClear.Fresh && Utils.GetMainCamera() is Camera eye) GiClear.Ask(eye.transform.position);
             if (Time.time >= s_nextLights)
             {
-                s_nextLights = Time.time + 1f;
+                s_nextLights = Time.time + Look;
                 s_points.Clear();
                 s_maps.Clear();
                 s_lamps.Clear();
@@ -636,8 +669,11 @@ namespace WiresShadows
             }
             if (!t.Again && SkyRuntime.Signature(renderers) == t.Thing.Signature) return;
             t.Again = false;
-            s_run.Remove(t.Thing);
-            t.Thing = s_run.Add(renderers, t.Natural, Boxes(t.gameObject, t.Natural));
+            bool yours = t.Mined;
+            t.Mined = false;
+            s_run.Remove(t.Thing, yours);
+            t.Thing = s_run.Add(renderers, t.Natural, Boxes(t.gameObject, t.Natural), yours);
+            GiClear.Take(renderers);
         }
 
         internal static void Changed(Component c)
@@ -683,15 +719,19 @@ namespace WiresShadows
         internal sealed class SkyThing : MonoBehaviour
         {
             internal SkyRuntime.Thing Thing;
-            internal bool Natural, Again;
+            internal bool Natural, Again, Mined;
+            internal MeshRenderer Body; // of one that moves by itself, and where it was read
+            internal Bounds At;
             internal readonly List<Light> Lights = new List<Light>();
             private void OnDestroy()
             {
-                s_run?.Remove(Thing);
+                // broken or felled, not just unloaded as you move away
+                s_run?.Remove(Thing, !StreamingRemoval.IsUnloading(this));
                 // a mined deposit's model is its own: nothing else will ever ask for it
                 if (s_run != null && TryGetComponent(out MineRock5 _) && TryGetComponent(out MeshFilter filter) && filter.sharedMesh)
                     s_run.Forget(filter.sharedMesh);
                 s_lit.Remove(this);
+                s_afloat.Remove(this);
             }
         }
 
@@ -708,6 +748,7 @@ namespace WiresShadows
                     foreach (ZNetView view in s_new)
                         try { Track(view); } catch (System.Exception e) { Plugin.Log.LogError(e); }
                     s_new.Clear();
+                    s_yours.Clear();
                 }
                 if (s_changed.Count > 0)
                 {
@@ -720,6 +761,7 @@ namespace WiresShadows
                 if (shot != s_menuShot) { s_menuShot = shot; s_menuNew = true; }
                 if (s_menuNew) TrackMenu();
                 if (s_doors.Count > 0) Doors();
+                if (s_afloat.Count > 0) Drifted();
                 Player player = Player.m_localPlayer;
                 Camera camera = Utils.GetMainCamera();
                 // round you, or round the camera in the main menu
@@ -736,6 +778,20 @@ namespace WiresShadows
                 s_run.Tick(at);
                 Attach(camera);
                 if (s_pass != null) FullShade();
+            }
+
+            // read again each time one has moved a cell of GI's finest grid since
+            private void Drifted()
+            {
+                const float Step = SkyRuntime.FinestCell * SkyRuntime.FinestCell;
+                foreach (SkyThing t in s_afloat)
+                {
+                    if (t == null || !t.Body) continue;
+                    Bounds now = t.Body.bounds;
+                    if ((now.min - t.At.min).sqrMagnitude < Step && (now.max - t.At.max).sqrMagnitude < Step) continue;
+                    t.At = now;
+                    Read(t);
+                }
             }
 
             // a swinging door is read once it has stopped
@@ -792,6 +848,7 @@ namespace WiresShadows
         {
             GiveShadeBack();
             SkyRuntime.Off();
+            GiClear.GiveBack();
             if (s_pass == null) return;
             AmbientOcclusion.ForGI(null);
             if (s_camera != null)
@@ -816,7 +873,9 @@ namespace WiresShadows
         // Shadows' own hooks call these, where it sees the same changes
         internal static void Appeared(ZNetView view)
         {
-            if (s_run != null) s_new.Add(view);
+            if (s_run == null) return;
+            s_new.Add(view);
+            if (ShadowCache.Yours) s_yours.Add(view);
         }
 
         internal static void Swung(Door door)
@@ -835,6 +894,7 @@ namespace WiresShadows
             var t = rock.GetComponent<SkyThing>();
             if (t == null) return;
             t.Again = true;
+            t.Mined = true;
             s_changed.Add(t);
         }
 

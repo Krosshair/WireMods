@@ -382,11 +382,12 @@ namespace WiresShadows
             t.WaitSince = -1f;
             if (ReuseKept(t, slot))
             {
-                t.Instant = false;
-                // its map is already prepared: fade in immediately, without a new capture
+                // its map is already prepared: no new capture. A light that just came on has its
+                // shadows in full at once; one you walked back to fades them in.
                 t.Dirty = false;
                 t.Ready = true;
-                t.Fade = ScreenOpaque() || !t.Light.enabled ? 1f : 0f;
+                t.Fade = ScreenOpaque() || !t.Light.enabled || t.Instant ? 1f : 0f;
+                t.Instant = false;
                 return;
             }
             ClearDirtyFaces(t); // a kept map had its changed sides marked; a new one is drawn whole

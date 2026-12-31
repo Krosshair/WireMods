@@ -5,7 +5,7 @@ namespace WiresShadows
 {
     // Trees, rocks and bushes are drawn into the cached maps like buildings. One that's chopped down,
     // broken or picked left its shadow there; now the lights reaching it are redrawn, the way edited
-    // ground does it (AreaChanged). Felled logs roll and get pushed, so they're in the moving maps.
+    // ground does it (AreaChanged). Felled logs, carts and ships move, so they're in the moving maps.
     internal sealed partial class ShadowCache
     {
         // A networked object is really gone (not unloaded with its zone, which doesn't come through
@@ -81,12 +81,15 @@ namespace WiresShadows
             }
         }
 
-        // ---- Logs ----
+        // ---- Logs, carts, ships ----
+        // What rolls, is pulled or floats never goes into a cached map: its shadow stayed behind when
+        // it left. It's drawn into the moving maps, once while it lies still (the pose is the hash).
 
         private sealed class Log
         {
-            internal TreeLog Of;
-            internal Renderer[] Renderers;
+            internal Component Of;
+            internal TreeLog Tree;              // null: a cart or a ship
+            internal Renderer[] Renderers, Shown;
             internal ZNetView View;
             internal Rigidbody Body;
             internal bool InBatch;
@@ -96,17 +99,24 @@ namespace WiresShadows
         private static readonly List<Log> Logs = new List<Log>(16);
         private static readonly HashSet<Renderer> LogHidden = new HashSet<Renderer>();
 
-        internal static void LogMade(TreeLog log)
+        internal static void LogMade(TreeLog log) => Rolls(log, log);
+        internal static void VehicleMade(Component vehicle) => Rolls(vehicle, null);
+
+        private static void Rolls(Component of, TreeLog tree)
         {
             if (ZNetView.m_forceDisableInit) return;
             var made = new Log
             {
-                Of = log, Renderers = log.GetComponentsInChildren<Renderer>(true),
-                View = log.GetComponent<ZNetView>(), Body = log.GetComponent<Rigidbody>()
+                Of = of, Tree = tree, Renderers = of.GetComponentsInChildren<Renderer>(true),
+                View = of.GetComponent<ZNetView>(), Body = of.GetComponent<Rigidbody>()
             };
+            made.Shown = made.Renderers;
+            // of a ship, what a cached map would have taken: no water, see-through or lower-detail parts
+            if (tree == null)
+                made.Shown = System.Array.FindAll(made.Renderers, r => !SeeThrough(r) && !Liquid(r) && !FarLod(r));
             foreach (Renderer r in made.Renderers) LogHidden.Add(r);
             Logs.Add(made);
-            if (!SettledLog(made.Of, made.View, made.Body))
+            if (tree != null && !SettledLog(tree, made.View, made.Body))
                 foreach (Renderer r in made.Renderers)
                     if (r is MeshRenderer mr) Instancing.RigidRegisterRenderer(mr);
             // a light near it finds its casters anew before its next face, so the log stays out of it
@@ -129,7 +139,7 @@ namespace WiresShadows
         internal static void RegisterRigidLogs()
         {
             foreach (Log log in Logs)
-                if (log.Of != null && !SettledLog(log.Of, log.View, log.Body))
+                if (log.Tree != null && !SettledLog(log.Tree, log.View, log.Body))
                     foreach (Renderer r in log.Renderers)
                         if (r is MeshRenderer mr) Instancing.RigidRegisterRenderer(mr);
         }
@@ -146,7 +156,8 @@ namespace WiresShadows
             {
                 Log log = Logs[i];
                 if (log.Of == null) { RemoveLog(i, log); continue; }
-                bool settled = SettledLog(log.Of, log.View, log.Body);
+                if (log.Tree == null) continue;
+                bool settled = SettledLog(log.Tree, log.View, log.Body);
                 if (!settled && !log.InBatch) continue;
                 if (settled)
                 {
@@ -183,7 +194,7 @@ namespace WiresShadows
                 if ((pos - cam).sqrMagnitude > far2) continue;
                 Bounds b = default;
                 bool any = false;
-                foreach (Renderer r in l.Renderers)
+                foreach (Renderer r in l.Shown)
                 {
                     if (r == null || !CastsHere(r)) continue;
                     if (any) b.Encapsulate(r.bounds);
@@ -191,7 +202,7 @@ namespace WiresShadows
                 }
                 if (any)
                     AddGroup(b.center, b.extents.magnitude, Quantize(pos, 200f) * 7 + Quantize(tr.eulerAngles, 2f),
-                        false, l.Renderers, true, KindDrop);
+                        false, l.Shown, true, l.Tree != null ? KindDrop : KindSwing);
             }
         }
     }

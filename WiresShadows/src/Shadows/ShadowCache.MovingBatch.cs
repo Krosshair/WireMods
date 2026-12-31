@@ -692,6 +692,7 @@ namespace WiresShadows
                     AddGroup(p.Center, p.Radius, p.Hash, false, p.Renderers, true, KindSwing, placement: true, owner: p.Root);
             AddParticleGroups(cam, far2);
             AddLogGroups(cam, far2);
+            AddCorpseGroups(cam, far2);
             // A broken piece's falling chunks, for the few seconds they last: one group per piece (not
             // one per chunk), redrawn every frame only while a chunk still moves, at rest drawn once.
             // Breaking a lot would make dozens of chunk groups, each redrawn every frame in every light.
@@ -813,6 +814,54 @@ namespace WiresShadows
             last.Bodies.Add(go.GetComponent<Rigidbody>());
         }
 
+
+        // The dead. A ragdoll is on the "effect" layer, which the cached maps never draw, and it's
+        // networked, so it isn't a broken piece's chunk either: into the moving maps, redrawn while
+        // any of it still moves.
+        private sealed class Corpse
+        {
+            internal GameObject Go;
+            internal Rigidbody[] Bodies;
+            internal Renderer[] Renderers;
+            internal int Parts;
+            internal Vector3 At;
+        }
+        private static readonly List<Corpse> Corpses = new List<Corpse>(16);
+
+        internal static void CorpseMade(Ragdoll ragdoll)
+        {
+            if (!ZNetView.m_forceDisableInit)
+                Corpses.Add(new Corpse { Go = ragdoll.gameObject, Bodies = ragdoll.GetComponentsInChildren<Rigidbody>() });
+        }
+
+        private void AddCorpseGroups(Vector3 cam, float far2)
+        {
+            for (int i = Corpses.Count - 1; i >= 0; i--)
+            {
+                Corpse c = Corpses[i];
+                if (c.Go == null) { Corpses[i] = Corpses[Corpses.Count - 1]; Corpses.RemoveAt(Corpses.Count - 1); continue; }
+                // what it wore is put on it after it appears
+                if (c.Go.transform.hierarchyCount != c.Parts)
+                {
+                    c.Parts = c.Go.transform.hierarchyCount;
+                    c.Renderers = System.Array.FindAll(c.Go.GetComponentsInChildren<Renderer>(true), r => !SeeThrough(r));
+                }
+                Bounds b = default;
+                bool any = false;
+                foreach (Renderer r in c.Renderers)
+                {
+                    if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) continue;
+                    if (any) b.Encapsulate(r.bounds);
+                    else { b = r.bounds; any = true; }
+                }
+                if (!any || (b.center - cam).sqrMagnitude > far2) continue;
+                bool moving = b.center != c.At;
+                c.At = b.center;
+                foreach (Rigidbody body in c.Bodies)
+                    if (body != null && !body.IsSleeping()) { moving = true; break; }
+                AddGroup(b.center, b.extents.magnitude, moving ? Time.frameCount : c.Go.GetInstanceID(), true, c.Renderers, true, KindCharacter);
+            }
+        }
 
         private void AddStandGroup(StandCaster s)
         {
