@@ -838,20 +838,20 @@ namespace WiresShadows
             AmbientOcclusion.ForGI(camera);
         }
 
-        // The sky's shine in the reflections buffer, shut out where its light doesn't come.
+        // The sky's shine in the reflections buffer, shut out where its light doesn't come. The water's reflections
+        // pass, over solid surfaces, puts what's round each spot there as bright as it finds that buffer.
         private static void Shine()
         {
-            // with Valheim's probes off there is no sheen to shut out
-            if (Reflections.Probes.AreOff)
-            {
-                if (s_shine == null) return;
-                s_camera.RemoveCommandBuffer(CameraEvent.AfterReflections, s_shine);
-                s_shine.Release();
-                s_shine = null;
-                return;
-            }
             if (s_shine != null) return;
             s_shine = s_run.ShineCommands();
+            s_camera.AddCommandBuffer(CameraEvent.AfterReflections, s_shine);
+        }
+
+        // behind whatever else was put at that point since
+        internal static void ShineLast()
+        {
+            if (s_shine == null || s_camera == null) return;
+            s_camera.RemoveCommandBuffer(CameraEvent.AfterReflections, s_shine);
             s_camera.AddCommandBuffer(CameraEvent.AfterReflections, s_shine);
         }
 

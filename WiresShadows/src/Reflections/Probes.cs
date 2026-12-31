@@ -4,9 +4,9 @@ using UnityEngine.Rendering;
 
 namespace WiresShadows.Reflections
 {
-    // With reflections on, Valheim's two reflection probes don't render. Solid surfaces reflect what is round them
-    // on screen (Object SSR), water the live sky and what is on screen. Where water finds neither, and for the
-    // see-through things, one plain colour stands in: Valheim's fog, what its sky fades to at the horizon.
+    // With reflections on, Valheim's two reflection probes don't render. One plain colour stands in for them:
+    // Valheim's fog, what its sky fades to at the horizon. Object SSR takes its brightness from it and its colour
+    // from what is round each spot on screen; water has the live sky and the screen first.
     internal static class Probes
     {
         private static ReflectionUpdate s_owner;   // whose probes are off
@@ -38,7 +38,8 @@ namespace WiresShadows.Reflections
                 RenderSettings.customReflectionTexture = s_flat;
                 SkyTone.Taken();
             }
-            Hook(Utils.GetMainCamera());
+            // (Object SSR takes the stand-in off itself, keeping its brightness)
+            Hook(Want.Objects ? null : Utils.GetMainCamera());
         }
 
         // Back to Valheim's way.
@@ -61,7 +62,7 @@ namespace WiresShadows.Reflections
             Unhook();
         }
 
-        // Unity still lays the stand-in colour over every solid surface: wiped before it reaches the picture.
+        // Unity lays the stand-in colour over every solid surface: without Object SSR it is wiped, not shown.
         private static void Hook(Camera main)
         {
             if (main == s_camera) return;

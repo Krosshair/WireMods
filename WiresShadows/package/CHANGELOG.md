@@ -1,3 +1,7 @@
+## 1.2.1
+
+* Fixed: with reflections on, Object SSR shows on surfaces again.
+
 ## 1.2.0
 
 * Fixed: flames, glows, smoke and splashes on pieces and ships no longer pop in as you walk up: they show as far as the thing they belong to does (the artisan table's blue glow, hearths, braziers, furnaces).

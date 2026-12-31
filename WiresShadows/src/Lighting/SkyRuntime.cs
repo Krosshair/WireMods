@@ -1945,6 +1945,7 @@ namespace WiresShadows
             cb.SetGlobalTexture("_WireSkyDepth", BuiltinRenderTextureType.ResolvedDepth);
             cb.SetGlobalTexture("_WireSkyNormal", BuiltinRenderTextureType.GBuffer2);
             cb.SetGlobalTexture("_WireSkyShine", shine);
+            cb.SetGlobalFloat("_WireShineCut", 1f); // for Object SSR (WireScreenReflections.shader)
             cb.SetRenderTarget(BuiltinRenderTextureType.Reflections);
             cb.DrawProcedural(Matrix4x4.identity, apply, 2, MeshTopology.Triangles, 3);
             return cb;
