@@ -1,3 +1,9 @@
+## 1.2.2
+
+* Fixed: with global illumination on, a portal lighting up no longer floods the ground with its colour for a moment.
+* Fixed: with global illumination on, a short flash, such as a lightning weapon's hit, no longer lights or darkens a patch of ground round it.
+* Removed: the pop-in change for flames, glows, smoke and splashes on pieces and ships.
+
 ## 1.2.1
 
 * Fixed: with reflections on, Object SSR shows on surfaces again.

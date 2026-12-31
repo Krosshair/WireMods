@@ -361,6 +361,8 @@ namespace WiresShadows
         {
             if (go.GetComponent<Character>() || go.GetComponent<ItemDrop>() || go.GetComponent<Fish>() || go.GetComponent<Projectile>() ||
                 go.GetComponent<Ship>() || go.GetComponent<Vagon>()) return false;
+            // a spawned effect (a hit's flash, a blast) is soon gone: its light is a moving one, not a lamp put up
+            if ((go.GetComponent<TimedDestruction>() || go.GetComponent<Aoe>()) && !go.GetComponent<Piece>()) return false;
             // what Valheim sends the position of moves about (wisps, birds); leviathans are followed
             if (go.GetComponent<ZSyncTransform>() && !go.GetComponent<Piece>() && !go.GetComponent<Leviathan>()) return false;
             var body = go.GetComponent<Rigidbody>();
@@ -635,7 +637,8 @@ namespace WiresShadows
 
         private static void Point(Light light, Vector3 player, List<Vector4> into)
         {
-            if (!light || !light.isActiveAndEnabled) return;
+            // (at no range it lights nothing: Valheim has it out, whatever else switches it on)
+            if (!light || !light.isActiveAndEnabled || light.range <= 0f) return;
             Vector3 at = light.transform.position;
             float range = ShadowCache.FullRange(light); // one just lit is still growing
             if ((at - player).sqrMagnitude > (48f + range) * (48f + range)) return;
@@ -643,10 +646,23 @@ namespace WiresShadows
             var flicker = ShadowCache.FlickerOf(light);
             // where it hangs, whether it sways or not (StationaryFireFlicker)
             if (flicker) { Vector3 hung = HungAt(flicker); at = light.transform.parent ? light.transform.parent.TransformPoint(hung) : hung; }
-            float intensity = flicker ? ShadowCache.FlickerBaseIntensity(flicker) : light.intensity;
+            float intensity = Full(light, flicker);
             if (intensity <= 0f) return;
             into.Add(new Vector4(at.x, at.y, at.z, range));
             into.Add((Vector4)(light.color * intensity).linear);
+        }
+
+        private static readonly AccessTools.FieldRef<EffectFade, Light> Faded = AccessTools.FieldRefAccess<EffectFade, Light>("m_light");
+        private static readonly AccessTools.FieldRef<EffectFade, float> FadedTo = AccessTools.FieldRefAccess<EffectFade, float>("m_lightBaseIntensity");
+
+        // How bright a lamp is once it is fully lit: what each frame's strength is scaled against. Read off one
+        // half way through fading in, the rest of the fade would count many times over. A flash (a flicker that
+        // runs out) has no such strength: its bounce follows it.
+        private static float Full(Light light, LightFlicker flicker)
+        {
+            if (flicker) return flicker.m_ttl > 0f ? light.intensity : ShadowCache.FlickerBaseIntensity(flicker);
+            EffectFade fade = light.GetComponentInParent<EffectFade>();
+            return fade && Faded(fade) == light ? FadedTo(fade) : light.intensity;
         }
 
         // lights that nothing standing holds: carried, dropped, on a cart. Read every frame, as

@@ -195,6 +195,17 @@ namespace WiresShadows
         private static void Postfix() { Sky.LightsChanged(); ShadowCache.RankAgain(); }
     }
 
+    // A portal's lamp (and others that fade) is switched by its own fade, not by the lamp's distance.
+    [HarmonyPatch(typeof(EffectFade), "Update")]
+    internal static class LampFaded
+    {
+        private static void Prefix(Light ___m_light, out bool __state) => __state = ___m_light && ___m_light.enabled;
+        private static void Postfix(Light ___m_light, bool __state)
+        {
+            if ((___m_light && ___m_light.enabled) != __state) Sky.LightsChanged();
+        }
+    }
+
     // Valheim grows a lamp from nothing over a second the first time it lights it, but one put out
     // keeps its range and is back at full at once. Set back, it comes on the same way every time.
     [HarmonyPatch(typeof(LightLod), "OnDisable")]
