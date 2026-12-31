@@ -10,6 +10,7 @@
 * Changed: other players' pickup, drop and item upgrade sounds now go by Valheim's own range for them.
 * Changed: several of the same looping sound, such as two bubbling cauldrons, start spread evenly through the recording instead of at random points, so they don't play in step.
 * Fixed: with HRTF on, stereo sounds such as the wind sounded smeared and swirled as you turned.
+* Changed: wind, rain and other outdoor sounds now react to walls, doors and roofs as quickly as other sounds do.
 * New icon.
 
 ## 0.12.6

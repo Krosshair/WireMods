@@ -874,6 +874,8 @@ namespace WiresAcoustics
         // 6 dB each time the distance doubles, from their own full-volume distance. Unity's Doppler
         // off (it blipped whenever the listener jumped): ours instead (Doppler.cs). The game's
         // settings are kept and put back.
+        internal const float GlideTime = .15f; // how quickly muffling changes are heard (the DSP's glide)
+
         private bool m_physical;
         private AudioRolloffMode m_origMode;
         private AnimationCurve m_origCurve;

@@ -50,6 +50,7 @@ namespace WiresAcoustics
         private struct VanillaZone { internal AudioReverbZone Zone; internal bool Enabled; }
         private static readonly List<VanillaZone> VanillaZones = new List<VanillaZone>(48);
         private static bool s_roomDirty = true, s_haveCast, s_restoreComplete;
+        private static int s_castFrame;
         private static bool s_environmentSelected;
         private static Vector3 s_lastCastPosition;
         // Preserve the safety fallback for changes made by external mods
@@ -57,7 +58,7 @@ namespace WiresAcoustics
         // event coverage causes stale acoustic state at a stationary listener.
         // Stationary, unchanged rooms retain their measured geometry.
         // Known construction, terrain and door events call Invalidate().
-        internal static void Invalidate() { s_roomDirty = true; }
+        internal static void Invalidate() { s_roomDirty = true; s_next = 0f; } // the game changed something: now
 
         // Measured, smoothed (read by Occlusion for the per-sound reverb send).
         internal static float Enclosure;
@@ -206,7 +207,7 @@ namespace WiresAcoustics
                 // vanilla + custom reverb could overlap for 30 seconds.
                 if (roomReverb && !s_wasRoomReverb) { s_nextScan = 0f; Room.Invalidate(); }
                 s_wasRoomReverb = roomReverb;
-                Echo.Step(roomReverb, 1f - Mathf.Pow(1f - Smooth, Time.deltaTime / Interval));
+                Echo.Step(roomReverb, 1f - Mathf.Exp(-Time.deltaTime / AcousticFilter.GlideTime));
                 if (s_wasHrtf && !hrtf) { Directions.Flush(); AcousticFilter.ReleaseHrtf(); }
                 if (s_wasOn && !on) { PortalLoop.Clear(); Batch.Flush(); Starts.Flush(); AcousticFilter.ReleaseAll(); PlayerSounds.RestoreAll(); Ambience.RestorePlaced(); Follow.Clear(); }
                 bool muffling = on && Plugin.Occlusion.Value;
@@ -269,6 +270,11 @@ namespace WiresAcoustics
                     return;
                 }
                 s_restoreComplete = false;
+                if (s_pending && Time.frameCount != s_castFrame)
+                {
+                    s_pending = false;
+                    Measure();
+                }
                 float now = Time.time;
                 if (now < s_next) return;
                 s_next = now + Interval;
@@ -287,12 +293,6 @@ namespace WiresAcoustics
                 AudioListener listener = __instance.GetActiveAudioListener();
                 if (listener == null) return;
 
-                if (s_pending)
-                {
-                    s_pending = false;
-
-                    Measure();
-                }
                 if (!Plugin.RoomReverb.Value) { RestoreZones(); EnsureArrays(); }
                 else Setup(listener.transform);
                 Vector3 from = Hearing.At;
@@ -323,6 +323,7 @@ namespace WiresAcoustics
                 }
                 RayJobs.Submit(s_cmds, s_hits, 16, 1);
                 s_pending = true;
+                s_castFrame = Time.frameCount;
             }
         }
 

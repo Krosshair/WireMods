@@ -67,7 +67,6 @@ namespace WiresAcoustics
         // grace period covers several room scans, but doors and geometry
         // changes still invalidate the detection on the next measurements.
         private const float OpeningGrace = .6f;
-        private static float s_insideAt = -1f;
         private static GameObject s_root;
 
         private static void RememberPan(AudioSource src)
@@ -122,7 +121,7 @@ namespace WiresAcoustics
         internal static void Pan(AudioMan man, Transform listener, float dt)
         {
             Fade(dt);
-            Glide(man, dt);
+            Beds(man);
             Vector3 windFrom = Vector3.zero;
             float windAmount = 0f;
             if (EnvMan.instance != null)
@@ -138,7 +137,7 @@ namespace WiresAcoustics
                     if (Plugin.Occlusion.Value && Room.WindSurveyReady &&
                         Vector3.Dot(windFrom, s_exposureWindFrom) < .992f)
                     {
-                        s_exposureTarget = Room.Exposure(windFrom, out Vector3 way);
+                        s_exposure = Room.Exposure(windFrom, out Vector3 way);
                         s_windWay = way.sqrMagnitude > 0f ? way : windFrom;
                         s_exposureWindFrom = windFrom;
                     }
@@ -270,12 +269,8 @@ namespace WiresAcoustics
         internal static void Update(AudioMan man, float closed)
         {
             float s = AcousticMath.OcclusionStrength;
-            // glided there over a second (a room ray or two changing near a window moved it in
-            // steps, so the bed jumped)
-            float insideNow = s > 0f ? Mathf.Clamp01(closed) : 0f;
-            if (s_insideAt < 0f) s_inside = insideNow; // initial measurement starts at the true room state
-            s_insideAt = Time.time;
-            s_insideTarget = insideNow;
+            // taken as measured: the audio filter's own short glide is all the smoothing, as for any muffling
+            s_inside = s > 0f ? Mathf.Clamp01(closed) : 0f;
             AudioSource amb = AmbientLoop(man), wind = WindLoop(man);
             // A new room survey can rebind the ambient source immediately.
             // If Valheim is still crossfading with zero source volume,
@@ -298,9 +293,8 @@ namespace WiresAcoustics
                 s_windWay = way.sqrMagnitude > 0f ? Vector3.Slerp(s_windWay.sqrMagnitude > 0f ? s_windWay : way, way, .5f) : windFrom;
             }
             s_exposureWindFrom = windFrom;
-            s_exposureTarget = exposure;
+            s_exposure = exposure;
             s_bedGain = s_windGain = -1f; // applied again at least this often (a filter may have been reset)
-            // the beds themselves glide every frame (Glide), not in steps at each measurement
             for (int i = RandomAmbients.Count - 1; i >= 0; i--)
             {
                 AcousticFilter f = RandomAmbients[i];
@@ -309,7 +303,7 @@ namespace WiresAcoustics
                 Need(f);
             }
             // the openings
-            int n = s_insideTarget > .001f ?
+            int n = s_inside > .001f ?
                 Mathf.Min(Openings, Portals.List.Count) : 0;
             Vector3 listener = Hearing.At;
             // Portals are ordered by aperture ray count. That does NOT
@@ -394,7 +388,7 @@ namespace WiresAcoustics
                 if (ambientCopy != null && ambientCopy.Target > 0f)
                     openingEnergy += ambientCopy.Target * ambientCopy.Target;
             }
-            s_openingMixTarget = Mathf.Sqrt(Mathf.Clamp01(openingEnergy));
+            s_openingMix = Mathf.Sqrt(Mathf.Clamp01(openingEnergy));
             for (int j = 0; j < Slots; j++)
                 if (!Used[j])
                 {
@@ -402,7 +396,7 @@ namespace WiresAcoustics
                     // disappeared. Retain its position and original loop
                     // through short detection gaps, but never keep a window
                     // after the room transitions back to open air.
-                    bool grace = Placed[j] && s_insideTarget > .05f &&
+                    bool grace = Placed[j] && s_inside > .05f &&
                         LastWorldGen[j] == Occlusion.WorldGen &&
                         Time.time - LastSeen[j] < OpeningGrace;
                     if (!grace)
@@ -455,42 +449,14 @@ namespace WiresAcoustics
             Mathf.Clamp01(s_exposure) : 1f;
         private static Vector3 s_windWay;
         private static Vector3 s_exposureWindFrom;
-        private static float s_insideTarget, s_exposureTarget = 1f;
         private static float s_bestOpening; // measured external access for debug reports
-        private static float s_openingMixTarget, s_openingMix;
+        private static float s_openingMix;
         private static AudioClip s_routedAmbientClip; // bound when the weather recording really starts
         private static AudioClip s_lastRainClip; // suppress rain copies while vanilla fades weather out
         private static float s_bedGain = -1f, s_windGain = -1f;
         private static Tone s_bedCut, s_windCut;
-        // Room measurements update discretely (~5 Hz). Give the
-        // distributed exterior field its own smooth time response before
-        // the existing 150 ms audio-thread filter glide. Ordinary placed
-        // SFX and immediate build-piece geometry remain unchanged.
-        private const float FieldTau = .38f;
-        private static float s_fieldGain = 1f;
-        private static Tone s_fieldCutoff = new Tone(22000f, 1f);
-        private static bool s_fieldPrimed;
-        // Roof rays fluctuate when the 64-direction room survey intersects
-        // a beam or seam. Attack fairly promptly, but hold the effect
-        // perceptually by releasing more slowly across missed surveys.
-        private const float RoofAttackTau = .42f, RoofReleaseTau = 1.25f;
-        private static float s_roofPresence;
-
-        // How closed in you are and how much wind reaches you are measured 5 times a second; set
-        // straight from those, the ambience and wind stepped (each measurement half way there, then
-        // the filter's 0.15 s glide, then nothing till the next): "stepping through tiers". They
-        // glide every frame now at the same speed: closed in at most a whole step a second as
-        // before, the wind's exposure half way every 0.2 s as before, as a smooth curve
-        // (time constant 0.2 s / ln 2).
-        private const float ExposureTau = .2885f;
-        private static void Glide(AudioMan man, float dt)
+        private static void Beds(AudioMan man)
         {
-            s_inside = Mathf.MoveTowards(s_inside, s_insideTarget, dt);
-            // Fast enough to react to a new roof/door in about .25 s, while
-            // the general environmental bed retains its original smoothness.
-            s_openingMix = Mathf.MoveTowards(s_openingMix,
-                s_openingMixTarget, 2f * dt);
-            s_exposure += (s_exposureTarget - s_exposure) * (1f - Mathf.Exp(-dt / ExposureTau));
             float s = AcousticMath.OcclusionStrength;
             float k = Mathf.Min(1f, s) * s_inside;
             s_gain = Mathf.Clamp(Mathf.Lerp(1f, Mathf.Pow(Room.WallBed, s), s_inside), 0f, 1f);
@@ -512,7 +478,7 @@ namespace WiresAcoustics
             // geometry. Rebind the existing opening sources from this
             // already-running audio update when the audible clip changes.
             // One identity comparison; no new frame hook, casts or poll job.
-            if (Room.WindSurveyReady && s_insideTarget > .001f &&
+            if (Room.WindSurveyReady && s_inside > .001f &&
                 outdoor != null && outdoor.clip != null &&
                 outdoor.isPlaying && outdoor.volume > .0001f &&
                 !ReferenceEquals(outdoor.clip, s_routedAmbientClip))
@@ -536,47 +502,13 @@ namespace WiresAcoustics
             // Field validity can briefly drop between room surveys.
             // Keep the one rain clip and its roof coloration continuous.
             // The standard room bed is a temporary field fallback.
-            if (rainPlaying)
-            {
-                if (!s_fieldPrimed)
-                {
-                    s_fieldGain = s_bedGain >= 0f ? s_bedGain : 1f;
-                    s_fieldCutoff = s_bedCut.Cut >= 80f ? s_bedCut : 22000f;
-                    s_fieldPrimed = true;
-                }
-                float fallbackGain = s_gain *
-                    (1f - Mathf.Clamp01(s_openingMix));
-                float fieldGainTarget = fieldActive ?
-                    EnvironmentalField.Gain : fallbackGain;
-                Tone fieldCutTarget = fieldActive ?
-                    EnvironmentalField.Cutoff : s_cutoff;
-                float response = 1f - Mathf.Exp(
-                    -Mathf.Max(0f, dt) / FieldTau);
-                s_fieldGain = Mathf.Lerp(s_fieldGain,
-                    fieldGainTarget, response);
-                s_fieldCutoff = Tone.Between(
-                    s_fieldCutoff, fieldCutTarget, response);
-            }
-            else s_fieldPrimed = false;
-
-            // Same old built-roof response, but mixed *after* the general
-            // environment field, using ONE original rain recording.
-            // Asymmetric exponential transition avoids intermittent roof
-            // patter "starting/stopping" after a missed room ray.
-            float roofTarget = rainPlaying ?
-                WeatherAcoustics.RoofRainPresence(
-                    Room.BuiltRoof, Room.Enclosure) : 0f;
-            float roofTau = roofTarget > s_roofPresence ?
-                RoofAttackTau : RoofReleaseTau;
-            float roofResponse = 1f - Mathf.Exp(
-                -Mathf.Max(0f, dt) / roofTau);
-            s_roofPresence = Mathf.Lerp(s_roofPresence,
-                roofTarget, roofResponse);
-            float rainGain = s_fieldGain;
-            Tone rainCut = s_fieldCutoff;
+            float rainGain = 1f;
+            Tone rainCut = 22000f;
             if (rainPlaying)
                 WeatherAcoustics.BlendRoof(
-                    s_fieldGain, s_fieldCutoff, s_roofPresence,
+                    fieldActive ? EnvironmentalField.Gain : s_gain * (1f - Mathf.Clamp01(s_openingMix)),
+                    fieldActive ? EnvironmentalField.Cutoff : s_cutoff,
+                    WeatherAcoustics.RoofRainPresence(Room.BuiltRoof, Room.Enclosure),
                     out rainGain, out rainCut);
             Tone ambientCut = rainPlaying ?
                 rainCut :
@@ -642,9 +574,8 @@ namespace WiresAcoustics
             Budget.Note(f, (At[o] - listener).magnitude);
         }
 
-        // Every frame: each copy's level glides to its opening's (half a second for all of it, so an
-        // opening found or lost, or a door shut, fades instead of cutting), and follows the game's
-        // own level for its loop (its fades, the weather).
+        // Every frame: each copy's level glides to its opening's as quickly as any muffling does, and
+        // follows the game's own level for its loop (its fades, the weather).
         private static void Fade(float dt)
         {
             for (int o = 0; o < Slots; o++)
@@ -652,9 +583,8 @@ namespace WiresAcoustics
                 {
                     Copy c = Copies[o, w];
                     if (c == null || c.Src == null || !c.Src.isPlaying) continue;
-                    c.Level = Mathf.MoveTowards(c.Level, c.Target,
-                        2f * dt);
-                    if (c.Level <= 0f && c.Target <= 0f) { c.Src.Stop(); continue; }
+                    c.Level = Mathf.Lerp(c.Level, c.Target, 1f - Mathf.Exp(-dt / AcousticFilter.GlideTime));
+                    if (c.Level <= .001f && c.Target <= 0f) { c.Src.Stop(); continue; }
                     c.Src.volume = (c.Game != null ? c.Game.volume : 0f) * c.Level;
                     // Wind copies share the same authored gust/direction gain,
                     // without ever writing back into vanilla's source volume.
@@ -723,21 +653,18 @@ namespace WiresAcoustics
             RestorePlaced();
             EnvironmentalField.Reset();
             RandomAmbients.Clear();
-            s_gain = 1f; s_cutoff = 22000f; s_inside = 0f; s_windLean = 0f; s_windModulation = 1f; s_insideAt = -1f;
+            s_gain = 1f; s_cutoff = 22000f; s_inside = 0f; s_windLean = 0f; s_windModulation = 1f;
  
-            s_insideTarget = 0f; s_bestOpening = 0f;
-            s_openingMixTarget = s_openingMix = 0f;
+            s_bestOpening = 0f;
+            s_openingMix = 0f;
             s_routedAmbientClip = s_lastRainClip = null;
             s_placeLoop = false;
             s_identifiedWindClip = null; s_identifiedIsWind = false;
             s_exposureWindFrom = Vector3.zero; s_windWay = Vector3.zero;
-            s_exposureTarget = s_exposure = 1f;
+            s_exposure = 1f;
             s_bedGain = s_windGain = -1f;
             s_bedCut = s_windCut = default;
-            s_fieldGain = 1f; s_fieldCutoff = 22000f;
             Climate.Reset();
-            s_fieldPrimed = false;
-            s_roofPresence = 0f;
             for (int o = 0; o < Slots; o++)
             {
                 Placed[o] = false;
