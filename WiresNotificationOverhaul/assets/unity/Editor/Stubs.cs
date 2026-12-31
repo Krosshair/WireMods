@@ -127,7 +127,6 @@ namespace WiresNotificationOverhaul
         internal static Sprite CurrentStationIcon => null;
         // set by the clip around the messages of eating and fuelling, as the mod's patches do
         internal static Sprite Subject;
-        internal static string Deposit;
         internal static bool TryTakeFishIcon(string raw, string localized, out Sprite sprite) { sprite = null; return false; }
     }
 

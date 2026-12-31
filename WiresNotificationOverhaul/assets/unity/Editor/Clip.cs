@@ -168,20 +168,14 @@ public static class Clip
         void Pickup(float t, string token, string icon, int amount = 1) =>
             At(t, () => Send(MessageHud.MessageType.TopLeft, "$msg_added " + token, amount, Item(icon)));
         // putting something in a smelter or kiln
-        void Load(float t, string token, string called) => At(t, () =>
-        {
-            ContextIconCapture.Deposit = called;
-            Send(MessageHud.MessageType.Center, "$msg_added " + token);
-            ContextIconCapture.Deposit = null;
-        });
+        void Load(float t, string token) =>
+            At(t, () => Send(MessageHud.MessageType.Center, "$msg_added " + token));
         // a message sent while eating or fuelling: the mod takes the icon from what is being used
         void Using(float t, string icon, string text) => At(t, () =>
         {
             ContextIconCapture.Subject = Item(icon);
-            ContextIconCapture.Deposit = icon == "wood" ? "Fueled" : null;
             Send(MessageHud.MessageType.Center, text);
             ContextIconCapture.Subject = null;
-            ContextIconCapture.Deposit = null;
         });
         // hammer messages, passed on as the mod's own patch does
         void Hammer(float t, MessageHud.MessageType type, string text, string piece, bool repair, string brief) =>
@@ -202,9 +196,9 @@ public static class Clip
 
         // home: dropping some wood by the kiln, filling it, feeding the campfire
         At(7.9f, () => Send(MessageHud.MessageType.TopLeft, "$msg_dropped $item_wood", 10, Item("wood")));
-        Load(9.0f, "$item_wood", "Filled kiln");
-        Load(9.4f, "$item_wood", "Filled kiln");
-        Load(9.8f, "$item_wood", "Filled kiln");
+        Load(9.0f, "$item_wood");
+        Load(9.4f, "$item_wood");
+        Load(9.8f, "$item_wood");
         Using(11.0f, "wood", Localization.instance.Localize("$msg_fireadding", "$item_wood"));
 
         // eating, then resting by the fire
@@ -221,9 +215,9 @@ public static class Clip
         // the kiln's coal goes into the smelter with copper ore; out comes a bar
         Pickup(29.5f, "$item_coal", "coal");
         Pickup(29.7f, "$item_coal", "coal");
-        Load(31.0f, "$item_coal", "Fueled");
-        Load(31.3f, "$item_coal", "Fueled");
-        Load(31.8f, "$item_copperore", "Filled smelter");
+        Load(31.0f, "$item_coal");
+        Load(31.3f, "$item_coal");
+        Load(31.8f, "$item_copperore");
         Pickup(36.4f, "$item_copper", "copper");
 
         // the first bronze bar at the forge

@@ -233,7 +233,8 @@ namespace WiresNotificationOverhaul
                 // Valheim sends a zero quantity for single-item machine deposits.
                 if (amount == 0)
                     amount = 1;
-                contextCompact = ContextIconCapture.Deposit;
+                // Compact Mode needs only the verb; the icon says what.
+                contextCompact = "Added";
             }
 
             // Once grouped unlocks are active, the vanilla leftover
@@ -263,7 +264,7 @@ namespace WiresNotificationOverhaul
             // Actions and toggles represent separate user inputs.
             // Never swallow another repair or snapping change.
             Notice existing = neverMerge ? null :
-                FindExisting(localized, center, kind, contextCompact);
+                FindExisting(localized, center, kind);
 
             if (existing != null)
             {
@@ -569,7 +570,7 @@ namespace WiresNotificationOverhaul
 
         private static Notice FindExisting(
             string localizedText,
-            bool isCenter, CompactFormat.Kind kind, string contextCompact)
+            bool isCenter, CompactFormat.Kind kind)
         {
             LinkedListNode<Notice> node =
                 ActiveNotifications.First;
@@ -583,10 +584,6 @@ namespace WiresNotificationOverhaul
                     node.Value.IsCenter == isCenter &&
                     (node.Value.Kind == CompactFormat.Kind.Deposited) ==
                         (kind == CompactFormat.Kind.Deposited) &&
-                    // Coal as fuel and coal loaded into a machine stay apart.
-                    (kind != CompactFormat.Kind.Deposited ||
-                     !CompactLocalization.IsEnglish ||
-                     node.Value.CompactOverride == contextCompact) &&
                     node.Value.Text == localizedText)
                     return node.Value;
 

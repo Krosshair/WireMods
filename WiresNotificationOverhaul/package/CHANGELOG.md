@@ -1,3 +1,8 @@
+## 1.2.1
+
+- Compact mode: putting fuel, ore, food or ammunition into something now reads "Added".
+- Fixed: putting food in an oven or on a cooking station now also shows its message with center notifications left where Valheim shows them.
+
 ## 1.2.0
 
 - Notifications now start higher, where Valheim shows its own message. A position you set yourself stays as it is.

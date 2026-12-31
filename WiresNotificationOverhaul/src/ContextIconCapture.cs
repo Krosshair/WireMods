@@ -25,16 +25,8 @@ namespace WiresNotificationOverhaul
 
         internal static Sprite Subject => _subject;
 
-        // What to call putting something in, while the game's method for it
-        // runs: "Fueled", "Filled kiln" or "Loaded ballista" (Compact Mode, English).
-        [ThreadStatic] private static string _deposit;
-
-        internal static string Deposit => _deposit;
-
-        private static readonly string[] PlainNames = { "kiln", "oven", "cooking station" };
-
         // The game says nothing when food goes into an oven or onto a cooking
-        // station. Say it in the stack, the way it says "Added" for a smelter.
+        // station. Say "Added", as it does for a smelter.
         [HarmonyPatch(typeof(CookingStation), "CookItem")]
         private static class FoodIn
         {
@@ -49,56 +41,8 @@ namespace WiresNotificationOverhaul
             private static void Postfix(Humanoid user, ItemDrop.ItemData item, int __state)
             {
                 if (__state > 0 && user.GetInventory().CountItems(item.m_shared.m_name, -1, false) < __state)
-                    NotificationSystem.TryHandleMessage(MessageHud.instance,
-                        MessageHud.MessageType.Center, "$msg_added " + item.m_shared.m_name,
-                        0, null, false);
+                    user.Message(MessageHud.MessageType.Center, "$msg_added " + item.m_shared.m_name);
             }
-        }
-
-        [HarmonyPatch]
-        private static class Deposits
-        {
-            private static IEnumerable<MethodBase> TargetMethods()
-            {
-                yield return AccessTools.Method(typeof(Fireplace), "Interact");
-                yield return AccessTools.Method(typeof(Fireplace), "UseItem");
-                yield return AccessTools.Method(typeof(Smelter), "OnAddFuel");
-                yield return AccessTools.Method(typeof(Smelter), "OnAddOre");
-                yield return AccessTools.Method(typeof(CookingStation), "OnAddFuelSwitch");
-                yield return AccessTools.Method(typeof(CookingStation), "CookItem");
-                yield return AccessTools.Method(typeof(ShieldGenerator), "OnAddFuel");
-                yield return AccessTools.Method(typeof(Turret), "UseItem");
-            }
-
-            [HarmonyPrefix]
-            private static void Prefix(MonoBehaviour __instance, MethodBase __originalMethod, out string __state)
-            {
-                __state = _deposit;
-                // Ammunition loads the ballista, ore and food fill their station,
-                // and the rest is fuel.
-                bool ballista = __instance is Turret;
-                if (!ballista && __originalMethod.Name != "OnAddOre" &&
-                    __originalMethod.Name != "CookItem")
-                {
-                    _deposit = "Fueled";
-                    return;
-                }
-                Piece piece = __instance.GetComponent<Piece>();
-                if (piece == null || Localization.instance == null)
-                {
-                    _deposit = null;
-                    return;
-                }
-                string name = Localization.instance.Localize(piece.m_name).ToLower();
-                // "Charcoal kiln" is just the kiln, "stone oven" the oven.
-                foreach (string plain in PlainNames)
-                    if (name.EndsWith(" " + plain, StringComparison.Ordinal))
-                        name = plain;
-                _deposit = (ballista ? "Loaded " : "Filled ") + name;
-            }
-
-            [HarmonyFinalizer]
-            private static void Finalizer(string __state) => _deposit = __state;
         }
 
         private static void Enter(Sprite icon, out Sprite before)
