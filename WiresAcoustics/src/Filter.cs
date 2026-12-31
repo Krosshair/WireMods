@@ -210,7 +210,7 @@ namespace WiresAcoustics
         internal Transform Player;                 // a player's own 2D sound, made placed (PlayerSounds)
         // Reversible conversion snapshots live only as long as this filter.
         internal bool ConvertedPlayer, OldPlayerBypass, SavedAmbientPan;
-        internal float OldPlayerBlend, OldPlayerMin, OldPlayerMax, OriginalAmbientPan;
+        internal float OldPlayerBlend, OriginalAmbientPan;
         internal bool Cue;                         // a game cue, not a sound in the world (a skill level-up): left unplaced
         private volatile float m_nativeDistanceGain = 1f;
         internal float DistanceGain
@@ -925,9 +925,7 @@ namespace WiresAcoustics
                 m_origMin = Source.minDistance;
                 m_origMax = Source.maxDistance;
                 m_origDoppler = Source.dopplerLevel;
-                // Valheim's own range, also for a player sound PlayerSounds had to give a wider one
-                float min = Mathf.Max(.5f, Carry(m_origMode, m_origCurve,
-                    ConvertedPlayer ? OldPlayerMin : m_origMin, ConvertedPlayer ? OldPlayerMax : m_origMax)), max = min * 200f;
+                float min = Mathf.Max(.5f, Carry(m_origMode, m_origCurve, m_origMin, m_origMax)), max = min * 200f;
                 if (m_origDoppler != 0f) Source.dopplerLevel = 0f;
                 if (m_origMin != min) Source.minDistance = min;
                 if (m_origMax != max) Source.maxDistance = max;

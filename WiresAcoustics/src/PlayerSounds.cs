@@ -5,8 +5,8 @@ namespace WiresAcoustics
     // The game plays some of a player's own sounds unplaced (2D), "in the camera" (picking things up,
     // some tool and item sounds). Any unplaced sound on a player, or spawned right at one, is made
     // placed instead (heard from the player, through the HRTF and walls like any sound) and follows
-    // that player (Follow). You hear from your character's head, so your own stay as loud as the
-    // game made them; the near distance is kept at 1 m at least. Interface sounds, ambience and the game's cues that aren't
+    // that player (Follow), over Valheim's own range. You hear from your character's head, so your
+    // own stay as loud as the game made them. Interface sounds, ambience and the game's cues that aren't
     // sounds in the world (skill level-up, the adrenaline and perfect dodge cues) stay as they are.
     internal static class PlayerSounds
     {
@@ -24,8 +24,6 @@ namespace WiresAcoustics
                 {
                     src.spatialBlend = f.OldPlayerBlend;
                     src.bypassReverbZones = f.OldPlayerBypass;
-                    src.minDistance = f.OldPlayerMin;
-                    src.maxDistance = f.OldPlayerMax;
                 }
                 f.ConvertedPlayer = false;
                 f.Player = null;
@@ -50,14 +48,10 @@ namespace WiresAcoustics
             {
                 f.ConvertedPlayer = true;
                 f.OldPlayerBlend = src.spatialBlend;
-                f.OldPlayerMin = src.minDistance;
-                f.OldPlayerMax = src.maxDistance;
                 f.OldPlayerBypass = src.bypassReverbZones;
             }
             src.spatialBlend = 1f;
             src.bypassReverbZones = false; // the game skips the reverb for unplaced sounds
-            src.minDistance = Mathf.Max(src.minDistance, 1f); // no source: a judgement value
-            src.maxDistance = Mathf.Max(src.maxDistance, 40f);
             f.Player = p.transform;
             return true;
         }
