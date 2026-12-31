@@ -104,6 +104,11 @@ namespace WiresAcoustics
                     float max = src.maxDistance, min = src.minDistance;
                     fall = Mathf.Clamp01((max - d) / Mathf.Max(.01f, max - min));
                 }
+                else if (f.Shaped) // AcousticFilter.Shape
+                {
+                    float max = src.maxDistance, min = src.minDistance;
+                    fall = d <= min ? 1f : Mathf.Clamp01(min * (max - d) / (d * Mathf.Max(.01f, max - min)));
+                }
             }
             return fall * f.DistanceGain * f.SourceLevel;
         }

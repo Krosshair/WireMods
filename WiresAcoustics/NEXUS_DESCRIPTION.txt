@@ -21,7 +21,7 @@ Rays are cast from your character's head to measure the surrounding space. Each 
 [size=5][b]Sound propagation[/b][/size]
 
 [list]
-[*][b]Realistic distance:[/b] Sounds fade naturally beyond their vanilla range.
+[*][b]Realistic distance:[/b] Sounds fall off like real sound and end at their vanilla range.
 [*][b]Travel time:[/b] Accounts for distance and temperature.
 [*][b]Doppler effect[/b]
 [*][b]Air and ground absorption[/b]
@@ -111,7 +111,7 @@ The following are approximations and tuning decisions.
 [*][b]Wind:[/b] Up to 12 dB attenuation and an 800 Hz low-pass filter in sheltered areas. Gusts vary by ±4 dB. Full wind assumed at 12 m/s.
 [*][b]Frequency bands:[/b] Lows, 2 kHz and 16 kHz represent the frequency spectrum, calculated independently.
 [*][b]Obstacles:[/b] A continuous wall counts once regardless of piece count. Additional rays are offset by 8 cm. Alternative paths are searched up to 5.5 m along walls.
-[*][b]Distance:[/b] Inverse-distance attenuation (6 dB per doubling), never under Valheim's own level within its range. Local ground approximates the ground along the sound path.
+[*][b]Distance:[/b] Inverse-distance attenuation brought to silence at Valheim's range, as loud over that range as Valheim's own. Local ground approximates the ground along the sound path.
 [*][b]Climate:[/b] Biomes blend over 150 m. Temperature peaks at 14:00 and reaches its minimum at sunrise. Dungeons have 100% humidity and follow outdoor weather by 10%.
 [*][b]Atmospheric refraction:[/b] Clear nights approximate a 2.4 m/s favourable wind, with the opposite effect under a high sun. Disabled during rain, snow and winds of 6 m/s or more.
 [*][b]Footsteps:[/b] 5 cm minimum foot lift and 1 cm ground contact threshold. Volume depends on foot velocity and the square root of relative creature weight.

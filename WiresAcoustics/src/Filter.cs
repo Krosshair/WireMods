@@ -868,12 +868,12 @@ namespace WiresAcoustics
             Budget.Clear();
         }
 
-        // Realistic distance (setting): the game's rolloff (linear and custom curves that reach silence
-        // within a few metres, logarithmic ones that stop getting quieter at their range) replaced by
-        // the inverse-distance law, 6 dB quieter each time the distance doubles, from where that is
-        // nowhere under the game's own fall-off (Carry), out to 200 times that, as Unity's own fall-off (from the listener, at
-        // your character's head as the game has it). Unity's Doppler off (it blipped whenever the
-        // listener jumped): ours instead (Doppler.cs). The game's settings are kept and put back.
+        // Realistic distance (setting): Valheim's linear and custom fall-offs replaced by the
+        // inverse-distance law brought down to silence at Valheim's own range (Shape), as loud over
+        // that range as theirs. Its logarithmic ones never go silent, so those carry on falling,
+        // 6 dB each time the distance doubles, from their own full-volume distance. Unity's Doppler
+        // off (it blipped whenever the listener jumped): ours instead (Doppler.cs). The game's
+        // settings are kept and put back.
         private bool m_physical;
         private AudioRolloffMode m_origMode;
         private AnimationCurve m_origCurve;
@@ -898,21 +898,53 @@ namespace WiresAcoustics
             return s_line;
         }
 
-        // The distance an inverse fall (6 dB each doubling) has to start at to be nowhere under the game's own
-        // fall-off. For most creature and weapon sounds Valheim's minimum distance is only where its curve
-        // begins: taken as how loud the thing is, they came out up to 20 dB quieter than in the game.
-        private static float Carry(AudioRolloffMode mode, AnimationCurve curve, float min, float max)
+        // The inverse fall that reaches silence at the range: level = min(1, s * (range / d - 1)).
+        // s is picked so its average over the range is that of the game's fall-off, so a sound is as
+        // loud as Valheim has it and stops where Valheim stops it.
+        private static float Shape(AudioRolloffMode mode, AnimationCurve curve, float min, float max)
         {
-            if (mode == AudioRolloffMode.Logarithmic || max <= min) return min;
-            float carry = 0f;
-            for (int i = 1; i <= 64; i++)
+            float mean = 0f;
+            for (int i = 0; i < 64; i++)
             {
-                float d = max * i / 64f;
-                float level = mode == AudioRolloffMode.Linear ? (max - d) / (max - min) : curve.Evaluate(i / 64f);
-                carry = Mathf.Max(carry, d * Mathf.Clamp01(level));
+                float x = (i + .5f) / 64f;
+                mean += Mathf.Clamp01(mode == AudioRolloffMode.Linear
+                    ? (max - x * max) / Mathf.Max(.01f, max - min) : curve.Evaluate(x)) / 64f;
             }
-            return carry;
+            // the shape's own average is s * ln(1 + 1/s), rising with s: halve in on it
+            float low = 0f, high = 16f;
+            for (int i = 0; i < 24; i++)
+            {
+                float s = (low + high) * .5f;
+                if (s * Mathf.Log(1f + 1f / s) < mean) low = s; else high = s;
+            }
+            return high;
         }
+
+        private static readonly Dictionary<int, AnimationCurve> s_falls = new Dictionary<int, AnimationCurve>();
+        private static AnimationCurve Fall(float s)
+        {
+            int id = Mathf.RoundToInt(s * 1000f);
+            if (s_falls.TryGetValue(id, out AnimationCurve curve)) return curve;
+            float full = s / (1f + s); // full volume up to here, as a share of the range
+            var keys = new Keyframe[34];
+            keys[0] = new Keyframe(0f, 1f, 0f, 0f);
+            for (int i = 1; i < keys.Length; i++)
+            {
+                float x = full * Mathf.Pow(1f / full, (i - 1) / (keys.Length - 2f));
+                keys[i] = new Keyframe(x, Mathf.Clamp01(s * (1f / x - 1f)));
+            }
+            // straight from key to key: smoothed tangents would overshoot at the bend
+            for (int i = 1; i < keys.Length; i++)
+            {
+                float slope = (keys[i].value - keys[i - 1].value) / (keys[i].time - keys[i - 1].time);
+                keys[i - 1].outTangent = slope;
+                keys[i].inTangent = slope;
+            }
+            return s_falls[id] = new AnimationCurve(keys);
+        }
+
+        // Ours is on the source in place of the game's: full up to minDistance, silent at maxDistance.
+        internal bool Shaped;
 
         internal void Physical(bool on, bool line = false)
         {
@@ -925,14 +957,23 @@ namespace WiresAcoustics
                 m_origMin = Source.minDistance;
                 m_origMax = Source.maxDistance;
                 m_origDoppler = Source.dopplerLevel;
-                float min = Mathf.Max(.5f, Carry(m_origMode, m_origCurve, m_origMin, m_origMax)), max = min * 200f;
+                Shaped = !line && m_origMode != AudioRolloffMode.Logarithmic && m_origMax > 0f;
+                float min = Mathf.Max(.5f, m_origMin), max = min * 200f, s = 0f;
+                if (Shaped)
+                {
+                    s = Shape(m_origMode, m_origCurve, m_origMin, m_origMax);
+                    max = m_origMax;
+                    min = max * s / (1f + s);
+                }
                 if (m_origDoppler != 0f) Source.dopplerLevel = 0f;
-                if (m_origMin != min) Source.minDistance = min;
                 if (m_origMax != max) Source.maxDistance = max;
-                if (line)
+                if (m_origMin != min) Source.minDistance = min;
+                if (Shaped || line)
                 {
                     Source.rolloffMode = AudioRolloffMode.Custom;
-                    Source.SetCustomCurve(AudioSourceCurveType.CustomRolloff, Line());
+                    Source.SetCustomCurve(AudioSourceCurveType.CustomRolloff, Shaped ? Fall(s) : Line());
+                    // a pooled source is put back from its template, which can't tell our curve from its own
+                    if (Source.TryGetComponent(out PooledSoundRelay relay)) relay.Curved = true;
                 }
                 else if (m_origMode != AudioRolloffMode.Logarithmic) Source.rolloffMode = AudioRolloffMode.Logarithmic;
                 m_line = line;
@@ -945,6 +986,7 @@ namespace WiresAcoustics
                 Source.maxDistance = m_origMax;
                 Source.dopplerLevel = m_origDoppler;
                 m_origCurve = null;
+                Shaped = false;
                 Doppler = 1f;
                 if (OtherPitchKnown) { Source.pitch = OtherBase; OtherPitchKnown = false; } // our shift taken back
             }

@@ -4,7 +4,7 @@
 * Fixed: with Muffling off, the sea was still muffled behind walls, and on an open beach too when Room reverb was off as well.
 * Fixed: switching Muffling off mid-game left ship, shield and some looping sounds muffled until they restarted.
 * Fixed: with Voice chat off, voices weren't muffled at all. The voice chat mod's own muffling now works.
-* Fixed: creature calls, attacks and many other sounds were far too quiet a few steps away. With Realistic distance, how far off something is no longer makes it quieter than Valheim has it, and past Valheim's range sounds now fade as they would in the open, instead of twice as fast.
+* Fixed: creature calls, attacks and many other sounds were far too quiet a few steps away. With Realistic distance, sounds are now as loud as Valheim has them, fall off like real sound and go silent at Valheim's range.
 * Fixed: hearths and other large sources could be heard through walls, especially walls of several pieces or ones they reach into. A fire now also sounds from its flames, not from the whole of what holds them.
 * Changed: fires with a short range in Valheim, such as the iron fire pit, are no longer turned down a second time.
 * Changed: other players' pickup, drop and item upgrade sounds now go by Valheim's own range for them.

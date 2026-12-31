@@ -44,7 +44,7 @@ namespace WiresAcoustics
             RoomReverb = Setting("General", "Room reverb", true,
                 "Reverb from the space you're in: rays measure how enclosed it is, how big and what it's made of (stone rings, wood is warmer, soil and open sky swallow sound). Replaces the game's own reverb everywhere; out in the open it goes dry. Valheim's own echo on sound effects follows what's around you (Windows).");
             RealDistance = Setting("General", "Realistic distance", true,
-                "Sounds get quieter with distance the way real sound does (6 dB each time the distance doubles, never quieter than the game has them within its range), instead of the game's own curves, which cut many sounds off within a few metres (a hearth is silent 10 m away). The air still dulls them on top.");
+                "Sounds get quieter with distance the way real sound does: quickly near the source, gently further off. They are as loud as the game has them and go silent at the game's range. The air still dulls them on top.");
             Occlusion = Setting("General", "Muffling", true, "Sounds behind walls, buildings or hills are muffled and quieter, more so through several layers.");
             Hrtf = Setting("General", "HRTF (headphones)", true,
                 "Where a sound is around your head, by how real heads and ears change it from that direction (delay, level and tone at each ear), instead of plain left/right panning. Made for headphones; turn off on speakers. On surround (5.1, 7.1) output the game's own panning is used.");

@@ -80,7 +80,8 @@ namespace WiresAcoustics
                 else
                 {
                     relay.transform.SetParent(owner.transform, false);
-                    Restore(relay.Source, Authored);
+                    Restore(relay.Source, Authored, relay.Curved);
+                    relay.Curved = false;
                 }
                 relay.transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
                 relay.transform.localScale = Vector3.one;
@@ -114,7 +115,7 @@ namespace WiresAcoustics
 
         // All scalar changes made by ZSFX and Acoustics are reset to the authored state.
         // Clone the original AudioSource rather than constructing its mixer/curve configuration.
-        private static void Restore(AudioSource s, AudioSource a)
+        private static void Restore(AudioSource s, AudioSource a, bool curved)
         {
             if (s.clip != a.clip) s.clip = a.clip;
             if (s.pitch != a.pitch) s.pitch = a.pitch;
@@ -140,7 +141,7 @@ namespace WiresAcoustics
             if (s.spatialize != a.spatialize) s.spatialize = a.spatialize;
             if (s.spatializePostEffects != a.spatializePostEffects) s.spatializePostEffects = a.spatializePostEffects;
             if (s.velocityUpdateMode != a.velocityUpdateMode) s.velocityUpdateMode = a.velocityUpdateMode;
-            if (s.rolloffMode != a.rolloffMode)
+            if (s.rolloffMode != a.rolloffMode || curved)
             {
                 if (a.rolloffMode == AudioRolloffMode.Custom)
                     s.SetCustomCurve(AudioSourceCurveType.CustomRolloff, a.GetCustomCurve(AudioSourceCurveType.CustomRolloff));
@@ -578,6 +579,7 @@ namespace WiresAcoustics
         internal AudioSource Source;
         internal PooledSoundOwner Owner;
         internal int ReturnedFrame;
+        internal bool Curved; // Realistic distance put its own fall-off on the source
         private volatile AcousticFilter m_current;
         private volatile bool m_armed;
         internal AcousticFilter Current
