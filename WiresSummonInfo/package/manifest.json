@@ -1,7 +1,7 @@
 {
     "name": "WiresSummonInfo",
     "description": "Summoning count under each summon staff in your hotbar.",
-    "version_number": "1.0.0",
+    "version_number": "1.0",
     "website_url": "",
     "dependencies": [
         "denikson-BepInExPack_Valheim-5.4.2350"

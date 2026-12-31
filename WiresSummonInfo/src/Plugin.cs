@@ -18,7 +18,7 @@ namespace WiresSummonInfo
     {
         public const string Guid = "wire.valheim.summoninfo";
         public const string Name = "Wire's Summon Info";
-        public const string Version = "1.0.0";
+        public const string Version = "1.0";
 
         private Harmony _harmony;
 
