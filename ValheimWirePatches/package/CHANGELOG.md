@@ -1,3 +1,7 @@
+# 0.1.8
+
+* Fixed: the lag spike when opening or closing the build menu, or going back to All in it, is shorter.
+
 # 0.1.7
 
 * Fixed: low FPS while holding a building piece in big bases. Pieces snap as before.

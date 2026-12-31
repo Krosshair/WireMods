@@ -18,6 +18,14 @@ Cause: every frame, the search for something to snap to goes through every piece
 
 Fix: only pieces close enough to snap to are looked at. They snap as before.
 
+### Build menu lag
+
+Opening the build menu causes a lag spike, and so does going back to All in it.
+
+Cause: closing the menu switches all of it off, hundreds of buttons, and opening switches every one back on. Each time it also shuffles which button shows which piece, forces its layout to be rebuilt on the spot for controller navigation (also with mouse and keyboard), and translates every piece's search words again.
+
+Fix: the menu stays switched on while closed, just not drawn and with everything in it paused. Buttons keep their pieces, controller navigation is set up only when you use a controller, and search words are remembered. It looks and searches the same.
+
 ## In Valheim Community Patch now
 
 Valheim Community Patch has these too. They're still in this mod, but off. You can turn them on in the settings.
@@ -66,7 +74,7 @@ Fix: a render that would land during a flash waits until the flash is over.
 
 ## Performance
 
-Nothing runs every frame, apart from the snap search while you hold a building piece, which gets cheaper, and a quick check while rugs load in or you move a rug's build preview. The fixes only act when you click a button, join a world, change the rug setting, teleport, spawn, or when lightning flashes, and during a teleport the game renders fewer probes than it normally would.
+Nothing runs every frame, apart from the snap search while you hold a building piece, which gets cheaper, a quick check while rugs load in or you move a rug's build preview, and one for a controller while the build menu is open. The fixes only act when you click a button, join a world, change the rug setting, teleport, spawn, or when lightning flashes, and during a teleport the game renders fewer probes than it normally would.
 
 
 

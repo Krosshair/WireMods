@@ -12,7 +12,7 @@ namespace ValheimWirePatches
     {
         public const string Guid = "wire.valheimwirepatches";
         public const string Name = "Valheim Wire Patches";
-        public const string Version = "0.1.7";
+        public const string Version = "0.1.8";
 
         internal static Plugin Instance;
 
@@ -22,6 +22,7 @@ namespace ValheimWirePatches
         internal static ConfigEntry<bool> RugsOnFloor;
         internal static ConfigEntry<bool> AshlandsGrass;
         internal static ConfigEntry<bool> SnapSearch;
+        internal static ConfigEntry<bool> BuildMenuLag;
 
         private Harmony _harmony;
 
@@ -45,6 +46,9 @@ namespace ValheimWirePatches
                 "Ashlands grass flickers black here and there as it sways. It keeps its colour.");
             SnapSearch = Config.Bind("Fixes", "Low FPS while building", true,
                 "Holding a building piece in a big base costs a lot of FPS. It costs much less, and pieces snap as before.");
+            BuildMenuLag = Config.Bind("Fixes", "Build menu lag", true,
+                "Opening the build menu, and going back to All in it, causes a lag spike. It's shorter.");
+            Localization.OnLanguageChange += BuildMenu.LanguageChanged;
 
             foreach (string old in new[] { "Floating rugs", "Double click sound", "Lighting after teleporting", "Lighting stuck on lightning flashes", "Black flecks in Ashlands grass" })
                 Config.Remove(Config.Bind("Fixes", old, false, "Removed.").Definition);
@@ -55,6 +59,7 @@ namespace ValheimWirePatches
             RugsOnFloor.SettingChanged += (_, __) => RugFloor.Toggle();
 
             AshlandsGrass.SettingChanged += (_, __) => AshGrass.Apply();
+            BuildMenuLag.SettingChanged += (_, __) => BuildMenu.SettingChanged();
 
             _harmony = new Harmony(Guid);
             foreach (Type type in AccessTools.GetTypesFromAssembly(typeof(Plugin).Assembly))
@@ -73,6 +78,10 @@ namespace ValheimWirePatches
         internal void ReflectionTerrainTimeout() => ReflectionSnapshots.TerrainTimeout();
         internal void ReflectionFadeBack() => ReflectionSnapshots.RestoreFade();
 
-        private void OnDestroy() => _harmony?.UnpatchSelf();
+        private void OnDestroy()
+        {
+            Localization.OnLanguageChange -= BuildMenu.LanguageChanged;
+            _harmony?.UnpatchSelf();
+        }
     }
 }
