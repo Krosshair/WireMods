@@ -12,7 +12,7 @@ Rays are cast from your character's head to measure the surrounding space. Each 
 
 [list]
 [*][b]Dynamic reverb:[/b] Calculated from the size, shape and materials of your surroundings.
-[*][b]Echo:[/b] Valheim's own echo, following what's around you: trees, buildings and hills.
+[*][b]Echo:[/b] Sounds echo off what's around you, from its side: trees, buildings and hills.
 [*][b]Muffling:[/b] Obstacles absorb different frequencies depending on their size and material.
 [*][b]Diffraction:[/b] Sound travels around corners, over obstacles and through openings.
 [*][b]Volumetric sound sources:[/b] Larger objects emit sound across their surface and can be partially obstructed.

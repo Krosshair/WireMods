@@ -1,6 +1,6 @@
 ## 0.12.7
 
-* New: echo. Valheim's own reverb tails, one on every sound effect and a longer one on large ones such as thunder and bosses, no longer sound the same everywhere. With Room reverb on (Windows) they follow what's around you, from trees and buildings to hills a few hundred metres off: more there is louder, farther is later. Open ground and sea have none, and indoors you hear the room.
+* New: echo. Valheim's own reverb tails, the same everywhere, are replaced by echoes of your surroundings (Room reverb on, Windows): from each side, as late as trees, buildings, rock or hills are far, duller the further off and the softer the surface. Open ground and sea have none, and indoors you hear the room.
 * Fixed: with Muffling off, the sea was still muffled behind walls, and on an open beach too when Room reverb was off as well.
 * Fixed: switching Muffling off mid-game left ship, shield and some looping sounds muffled until they restarted.
 * Fixed: with Voice chat off, voices weren't muffled at all. The voice chat mod's own muffling now works.

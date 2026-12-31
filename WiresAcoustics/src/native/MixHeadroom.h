@@ -14,11 +14,13 @@ static std::atomic<unsigned> mixSeen{0};
 
 EXPORT void WireSetMixEnabled(int value){mixEnabled.store(value!=0,std::memory_order_release);}
 // Valheim's own two reverbs, built into the mixer on SFX and SFX_LARGE. While the room's is on they are
-// the surroundings' echo: their level and lateness come from the mod (Echo.cs), the tails stay Valheim's.
-static std::atomic<bool> echoOn{false};
-static std::atomic<float> echoLevel{-10000.f},echoDelay{0.f}; // millibels on top of Valheim's, seconds
-EXPORT void WireSetMixerEcho(int on,float level,float delay){
- echoLevel.store(level,std::memory_order_relaxed);echoDelay.store(delay,std::memory_order_relaxed);echoOn.store(on!=0,std::memory_order_release);
+// silent, and our echoes of the surroundings play instead (EchoBus.h), at the level theirs had.
+#include "EchoBus.h"
+static std::atomic<bool> echoOn{false},echoReady{false}; // ready: the point our echoes play at is hooked
+static std::atomic<float> echoBase[2]{{0.f},{0.f}};
+EXPORT void WireSetMixerEcho(int on,const EchoTap* taps){
+ if(on&&taps)echoSet(taps);
+ echoOn.store(on!=0,std::memory_order_release);
 }
 // where the mixer keeps each one's Room, Reflections, Reflect Delay, Reverb and Reverb Delay
 static int reverbAt[10]={-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
@@ -98,9 +100,8 @@ struct MixOverride {
   auto dirty=at<unsigned char*>(m,0x40);
   if(!v||!prev||!dirty)return false;
   current=v;changed=dirty;
-  // Written as they come when the room's reverb is off, so Valheim's are back at once. With nothing
-  // around, all three levels at the bottom: Room alone leaves a trace.
-  float level=echoLevel.load(std::memory_order_relaxed),delay=echoDelay.load(std::memory_order_relaxed);
+  // Written as they come when the room's reverb is off, so Valheim's are back at once. Ours takes its
+  // level from theirs (Room and Reverb, millibels); all three at the bottom: Room alone leaves a trace.
   for(int e=0;e<2;e++){
    const int* r=reverbAt+e*5;
    bool known=true;
@@ -109,12 +110,8 @@ struct MixOverride {
    float was[5];
    for(int k=0;k<5;k++){keep(v,dirty,r[k]);was[k]=v[r[k]];}
    if(echo){
-    if(level<=-10000.f){v[r[0]]=v[r[1]]=v[r[3]]=-10000.f;}
-    else{
-     v[r[0]]=std::max(-10000.f,was[0]+level);
-     v[r[2]]=std::min(.3f,std::max(was[2],delay)); // the effect's longest
-     v[r[4]]=std::min(.1f,was[4]+std::max(0.f,delay-.3f));
-    }
+    echoBase[e].store(was[0]<=-10000.f?0.f:std::pow(10.f,(was[0]+was[3])/2000.f),std::memory_order_relaxed);
+    v[r[0]]=v[r[1]]=v[r[3]]=-10000.f;
    }
    for(int k=0;k<5;k++)dirty[r[k]]=dirty[r[k]]||v[r[k]]!=prev[r[k]];
   }
@@ -145,7 +142,7 @@ static void skipHighpass(char* effect,const void* memory,bool skip){
 static void ApplyHeadroom(void* system,const void* constant,void* memory,float delta){
  MixOverride edit;
  bool on=g_enabled.load(std::memory_order_acquire);
- bool tuned=edit.prepare(constant,memory,on&&mixEnabled.load(std::memory_order_acquire),on&&echoOn.load(std::memory_order_acquire));
+ bool tuned=edit.prepare(constant,memory,on&&mixEnabled.load(std::memory_order_acquire),on&&echoReady.load(std::memory_order_acquire)&&echoOn.load(std::memory_order_acquire));
  originalMixApply(system,constant,memory,delta);
  edit.restore();
  if(tuned&&!mixSeen.load(std::memory_order_relaxed))mixSeen.store(1,std::memory_order_relaxed);

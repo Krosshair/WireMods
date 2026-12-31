@@ -55,18 +55,23 @@ static float traceStats(const float* a,unsigned frames,int ch,float* rms){
 static thread_local PeakGuard masterPeak;
 static thread_local void* masterOwner=nullptr;
 static thread_local float inputCopy[32768];
+static EchoBus echoBus[2]; // sound effects, and the large ones
 using CompressorReadFn=int(*)(void*,float*,float*,unsigned,int,int);
 static CompressorReadFn originalCompressor=nullptr;
 static char* compressorSite=nullptr;
 static unsigned char compressorPatched[8]{};
 static constexpr unsigned char compressorOriginal[8]={0xE9,0x0B,0,0,0,0xCC,0xCC,0xCC};
 static int CompressorTap(void* object,float* in,float* out,unsigned frames,int ch,int outch){
+ // our echoes join each sound effect mix where its compressor puts it out
+ int bus=object==traceSfx.load(std::memory_order_acquire)?0:object==traceLarge.load(std::memory_order_acquire)?1:-1;
+ bool echo=bus>=0&&echoOn.load(std::memory_order_acquire)&&g_enabled.load(std::memory_order_relaxed);
+ if(bus>=0&&!echo)echoBus[bus].stop();
  bool tracing=traceOn.load(std::memory_order_relaxed);
  bool enabled=object&&mixEnabled.load(std::memory_order_relaxed)&&g_enabled.load(std::memory_order_relaxed);
  bool candidate=enabled&&object==traceSfx.load(std::memory_order_acquire);
  bool master=enabled&&masterPeakOn.load(std::memory_order_relaxed)&&object==traceMaster.load(std::memory_order_acquire);
  if(object==masterOwner&&!master)masterOwner=nullptr;
- if(!object||!in||!out||!frames||ch<1||ch>8||ch!=outch||frames>32768u/(unsigned)ch||(!tracing&&!candidate&&!master))
+ if(!object||!in||!out||!frames||ch<1||ch>8||ch!=outch||frames>32768u/(unsigned)ch||(!tracing&&!candidate&&!master&&!echo))
  {
   return originalCompressor(object,in,out,frames,ch,outch);
  }
@@ -79,7 +84,7 @@ static int CompressorTap(void* object,float* in,float* out,unsigned frames,int c
   p.kind=object==traceSfx.load(std::memory_order_acquire)?1:object==traceMaster.load(std::memory_order_acquire)?2:object==traceAmbient.load(std::memory_order_acquire)?3:object==traceLarge.load(std::memory_order_acquire)?4:5;
   p.prePeak=traceStats(in,frames,ch,p.pre);p.native=traceNative;p.fallback=traceFallback;p.disabled=traceDisabled;p.registered=g_registered.load(std::memory_order_relaxed);
  }
- if(candidate||master){bool valid=finite(in,(int)frames*ch);candidate&=valid;master&=valid;if(valid)cp(in,inputCopy,(int)frames*ch);}
+ if(candidate||master||echo){bool valid=finite(in,(int)frames*ch);candidate&=valid;master&=valid;echo&=valid;if(valid)cp(in,inputCopy,(int)frames*ch);}
  int result=originalCompressor(object,in,out,frames,ch,outch);
  if(!result&&(candidate||master)){
   if(tracing){float tmp[8];p.originalPeak=traceStats(out,frames,ch,tmp);}
@@ -95,6 +100,7 @@ static int CompressorTap(void* object,float* in,float* out,unsigned frames,int c
    if(!masterSeen.load(std::memory_order_relaxed))masterSeen.store(1,std::memory_order_relaxed);
   }
  }
+ if(!result&&echo)echoBus[bus].run(inputCopy,out,frames,ch,std::max(8000,g_rate.load(std::memory_order_relaxed)),echoBase[bus].load(std::memory_order_relaxed));
  if((result||!master)&&object==masterOwner)masterOwner=nullptr;
  if(tracing){if(!result)p.postPeak=traceStats(out,frames,ch,p.post);p.frame=result;tracePublish(p);}
  return result;
@@ -110,6 +116,7 @@ static bool compressorWrite(char* site,const unsigned char* expected,const unsig
 EXPORT int WireInstallCompressorHook(){
  if(compressorSite)return 1;
  if(!mixSite||GetCurrentThreadId()!=installThread)return 0;
+ for(EchoBus& b:echoBus)b.ready();
  auto b=(char*)GetModuleHandleW(L"UnityPlayer.dll");if(!b)return 0;
  const unsigned char callback[]={0x33,0xC0,0x4C,0x8D,0x51,0xC8,0x48,0x85,0xC9,0x4C,0x0F,0x44,0xD0,0x49,0x8B,0xCA};
  if(!match(b,0x17E4450,callback,sizeof(callback))||!match(b,0x17E4460,compressorOriginal,8))return 0;
@@ -123,10 +130,10 @@ EXPORT int WireInstallCompressorHook(){
  unsigned char next[8]={0xE9,0,0,0,0,0xCC,0xCC,0xCC};put(next,1,(int32_t)d);
  originalCompressor=(CompressorReadFn)(b+0x17E4470);
  if(!compressorWrite(site,compressorOriginal,next)){VirtualFree(page,0,MEM_RELEASE);return 0;}
- memcpy(compressorPatched,next,8);compressorSite=site;return 1;
+ memcpy(compressorPatched,next,8);compressorSite=site;echoReady.store(true,std::memory_order_release);return 1;
 }
 EXPORT int WireRestoreCompressorHook(){
  if(!compressorSite)return 1;
  if(GetCurrentThreadId()!=installThread||!compressorWrite(compressorSite,compressorPatched,compressorOriginal))return 0;
- compressorSite=nullptr;traceOn.store(false);masterPeakOn.store(false);return 1;
+ compressorSite=nullptr;echoReady.store(false);traceOn.store(false);masterPeakOn.store(false);return 1;
 }

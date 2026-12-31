@@ -42,7 +42,7 @@ namespace WiresAcoustics
             Log = Logger;
             Enabled = Setting("General", "Enabled", true, "Master switch. Off: the game's own reverb and no muffling.");
             RoomReverb = Setting("General", "Room reverb", true,
-                "Reverb from the space you're in: rays measure how enclosed it is, how big and what it's made of (stone rings, wood is warmer, soil and open sky swallow sound). Replaces the game's own reverb everywhere; out in the open it goes dry. Valheim's own echo on sound effects follows what's around you (Windows).");
+                "Reverb from the space you're in: rays measure how enclosed it is, how big and what it's made of (stone rings, wood is warmer, soil and open sky swallow sound). Replaces the game's own reverb everywhere; out in the open it goes dry. On Windows, sound effects also echo off what's around you, in place of the game's own echo.");
             RealDistance = Setting("General", "Realistic distance", true,
                 "Sounds get quieter with distance the way real sound does: quickly near the source, gently further off. They are as loud as the game has them and go silent at the game's range. The air still dulls them on top.");
             Occlusion = Setting("General", "Muffling", true, "Sounds behind walls, buildings or hills are muffled and quieter, more so through several layers.");

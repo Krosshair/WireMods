@@ -629,7 +629,7 @@ namespace WiresAcoustics
                     if (s != null && s.Wall) { bedSum += s.First * s.First; bedHigh += SpectralPaths.HighEnergy(s.First, s.Cut); bedTop += SpectralPaths.TopEnergy(s.First, s.Cut); bedWalls++; }
                 }
                 escaped += 1f - solidFraction;
-                Echo.Ray(Dirs[i], (Tree[i] ? TreeWeight : 1f) * solidFraction, Dist[i]);
+                Echo.Ray(Dirs[i], (Tree[i] ? TreeWeight : 1f) * solidFraction, Dist[i], Alpha[i], Tree[i], Built[i]);
                 if (solidFraction <= 0f) continue;
                 hits += solidFraction;
                 float d = Dist[i];
