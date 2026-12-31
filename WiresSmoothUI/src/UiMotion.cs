@@ -8,11 +8,9 @@ namespace WiresSmoothUI
     // animations: panels fading in, crafting rows and details sliding in, pops.
     //
     // Each animated transform has a single entry, so two animations on the same
-    // object combine instead of fighting over it. Every frame the entry first
-    // takes back what it applied last frame, keeping anything the game changed
-    // meanwhile, then applies the new frame. Only the properties an animation
-    // actually uses are touched: a pop never writes position, a slide never
-    // writes scale.
+    // object combine instead of fighting over it. Place and size go on top of
+    // what the game set (Pose.cs); only the properties an animation actually
+    // uses are touched: a pop never writes position, a slide never writes scale.
     //
     // Nothing here runs unless something is animating; the driver sleeps
     // otherwise.
@@ -25,15 +23,10 @@ namespace WiresSmoothUI
             internal Transform Root;
             internal CanvasGroup Group;
 
-            internal Vector3 BasePosition;
-            internal Vector3 BaseScale;
-            internal float BaseAlpha = 1f;
+            internal Pose Pose;
 
-            internal Vector3 AppliedOffset;
-            internal float AppliedScale = 1f;
+            internal float BaseAlpha = 1f;
             internal float AppliedAlpha = 1f;
-            internal bool PositionApplied;
-            internal bool ScaleApplied;
             internal bool AlphaApplied;
 
             internal Action Done;
@@ -176,10 +169,9 @@ namespace WiresSmoothUI
                     continue;
                 }
 
-                Restore(e);
-
                 if (!e.Root.gameObject.activeInHierarchy || Advance(e, dt))
                 {
+                    Restore(e);
                     Finish(e);
                     continue;
                 }
@@ -217,13 +209,10 @@ namespace WiresSmoothUI
         {
             Transform root = e.Root;
 
-            if (e.Slide)
-            {
-                Vector3 offset = e.SlideFrom * (1f - WiresSmoothUIPlugin.EaseOutCubic(Progress(e.SlideTime, e.SlideDelay, e.SlideDuration)));
-                root.localPosition = e.BasePosition + offset;
-                e.AppliedOffset = offset;
-                e.PositionApplied = true;
-            }
+            Vector3 offset = e.Slide
+                ? e.SlideFrom * (1f - WiresSmoothUIPlugin.EaseOutCubic(Progress(e.SlideTime, e.SlideDelay, e.SlideDuration)))
+                : Vector3.zero;
+            e.Pose.Move(root, offset);
 
             if (e.Scale != ScaleKind.None)
             {
@@ -234,54 +223,44 @@ namespace WiresSmoothUI
                     : t < peakTime
                         ? Mathf.Lerp(e.ScaleStart, e.ScalePeak, WiresSmoothUIPlugin.EaseOutCubic(t / peakTime))
                         : Mathf.Lerp(e.ScalePeak, 1f, Mathf.SmoothStep(0f, 1f, (t - peakTime) / (1f - peakTime)));
-                root.localScale = e.BaseScale * scale;
-                e.AppliedScale = scale;
-                e.ScaleApplied = true;
+                e.Pose.Size(root, scale);
+            }
+            else
+            {
+                e.Pose.Unsize(root);
             }
 
             if (e.Fade && e.Group != null)
             {
+                // someone else set it since: that's its alpha now
+                if (e.AlphaApplied && Mathf.Abs(e.Group.alpha - e.AppliedAlpha) >= 0.002f)
+                    e.BaseAlpha = e.Group.alpha;
                 float alpha = e.BaseAlpha * WiresSmoothUIPlugin.EaseOutCubic(Progress(e.FadeTime, e.FadeDelay, e.FadeDuration));
                 e.Group.alpha = alpha;
                 e.AppliedAlpha = alpha;
                 e.AlphaApplied = true;
             }
+            else
+            {
+                RestoreAlpha(e);
+            }
         }
 
-        // Takes back last frame's values. If the game changed a value since,
-        // that becomes the new rest value instead.
         private static void Restore(Entry e)
         {
-            Transform root = e.Root;
-            if (root == null)
+            e.Pose.Off(e.Root);
+            RestoreAlpha(e);
+        }
+
+        private static void RestoreAlpha(Entry e)
+        {
+            if (!e.AlphaApplied || e.Group == null)
                 return;
-
-            if (e.PositionApplied)
-            {
-                if ((root.localPosition - (e.BasePosition + e.AppliedOffset)).sqrMagnitude < 0.0009f)
-                    root.localPosition = e.BasePosition;
-                else
-                    e.BasePosition = root.localPosition - e.AppliedOffset;
-                e.PositionApplied = false;
-            }
-
-            if (e.ScaleApplied)
-            {
-                if ((root.localScale - e.BaseScale * e.AppliedScale).sqrMagnitude < 0.0009f)
-                    root.localScale = e.BaseScale;
-                else if (e.AppliedScale > 0.001f)
-                    e.BaseScale = root.localScale / e.AppliedScale;
-                e.ScaleApplied = false;
-            }
-
-            if (e.AlphaApplied && e.Group != null)
-            {
-                if (Mathf.Abs(e.Group.alpha - e.AppliedAlpha) < 0.002f)
-                    e.Group.alpha = e.BaseAlpha;
-                else
-                    e.BaseAlpha = e.Group.alpha;
-                e.AlphaApplied = false;
-            }
+            if (Mathf.Abs(e.Group.alpha - e.AppliedAlpha) < 0.002f)
+                e.Group.alpha = e.BaseAlpha;
+            else
+                e.BaseAlpha = e.Group.alpha;
+            e.AlphaApplied = false;
         }
 
         // ---- Bookkeeping ----
@@ -293,18 +272,8 @@ namespace WiresSmoothUI
 
             if (!Entries.TryGetValue(t, out Entry e))
             {
-                e = new Entry
-                {
-                    Root = t,
-                    BasePosition = t.localPosition,
-                    BaseScale = t.localScale
-                };
+                e = new Entry { Root = t };
                 Entries.Add(t, e);
-            }
-            else
-            {
-                // Settle to rest before layering a new animation on top.
-                Restore(e);
             }
 
             if (needsGroup && e.Group == null)

@@ -543,6 +543,8 @@ namespace WiresSmoothUI
 
             private readonly List<Target> _targets =
                 new List<Target>();
+            private readonly HashSet<Graphic> _seen =
+                new HashSet<Graphic>();
 
             private float _factor;
             private float _hideTimer;
@@ -557,34 +559,38 @@ namespace WiresSmoothUI
                 IEnumerable<Graphic> graphics,
                 bool startHidden)
             {
-                HashSet<Graphic> seen =
-                    new HashSet<Graphic>();
-
-                if (graphics != null)
-                {
-                    foreach (Graphic graphic in graphics)
-                    {
-                        if (graphic == null ||
-                            !seen.Add(graphic))
-                            continue;
-
-                        _targets.Add(
-                            new Target
-                            {
-                                Graphic = graphic,
-                                BaseRendererAlpha =
-                                    graphic.canvasRenderer != null
-                                        ? graphic.canvasRenderer.GetAlpha()
-                                        : 1f,
-                                BaseRaycastTarget =
-                                    graphic.raycastTarget
-                            });
-                    }
-                }
+                Add(graphics);
 
                 _factor = startHidden ? 0f : 1f;
                 _hideTimer = startHidden ? 999f : 0f;
                 Apply();
+            }
+
+            internal bool Contains(Graphic graphic) => _seen.Contains(graphic);
+
+            internal void Add(IEnumerable<Graphic> graphics)
+            {
+                if (graphics == null)
+                    return;
+
+                foreach (Graphic graphic in graphics)
+                {
+                    if (graphic == null ||
+                        !_seen.Add(graphic))
+                        continue;
+
+                    _targets.Add(
+                        new Target
+                        {
+                            Graphic = graphic,
+                            BaseRendererAlpha =
+                                graphic.canvasRenderer != null
+                                    ? graphic.canvasRenderer.GetAlpha()
+                                    : 1f,
+                            BaseRaycastTarget =
+                                graphic.raycastTarget
+                        });
+                }
             }
 
             internal void Update(
@@ -814,6 +820,52 @@ namespace WiresSmoothUI
                 new HudVisibilityReworkSystem.GraphicFadeSet(
                     forsakenGraphics,
                     WiresSmoothUIPlugin.DynamicForsakenPower.Value);
+
+            _graphicCount = CountHudGraphics();
+        }
+
+        private readonly List<Graphic> _counted = new List<Graphic>();
+        private int _graphicCount;
+
+        private int CountHudGraphics()
+        {
+            int count = 0;
+            if (_hud.m_healthPanel != null)
+            {
+                _hud.m_healthPanel.GetComponentsInChildren(true, _counted);
+                count += _counted.Count;
+            }
+            if (_hud.m_gpRoot != null)
+            {
+                _hud.m_gpRoot.GetComponentsInChildren(true, _counted);
+                count += _counted.Count;
+            }
+            return count;
+        }
+
+        // Images another mod adds to these parts after the HUD was bound fade with them too.
+        private void PickUpNewGraphics()
+        {
+            if (_foodSet == null || _healthSet == null || _forsakenSet == null)
+                return;
+            int count = CountHudGraphics();
+            if (count == _graphicCount)
+                return;
+            _graphicCount = count;
+
+            HashSet<Graphic> food = CollectFoodGraphics();
+            HashSet<Graphic> health = CollectHealthGraphics(food);
+            var forsaken = new HashSet<Graphic>();
+            AddGraphicsUnder(_hud.m_gpRoot, forsaken);
+
+            // one already in a set stays there: its own alpha may be faded right now
+            food.RemoveWhere(g => _healthSet.Contains(g) || _forsakenSet.Contains(g));
+            health.RemoveWhere(g => _foodSet.Contains(g) || _forsakenSet.Contains(g));
+            forsaken.RemoveWhere(g => _foodSet.Contains(g) || _healthSet.Contains(g));
+
+            _foodSet.Add(food);
+            _healthSet.Add(health);
+            _forsakenSet.Add(forsaken);
         }
 
         private HashSet<Graphic> CollectFoodGraphics()
@@ -1258,6 +1310,7 @@ namespace WiresSmoothUI
                 _hud.m_rootObject.transform;
 
             BindCdevQuickSlots();
+            PickUpNewGraphics();
 
             // AzuEPI's public HotkeyBars property does not point at the same
             // visible quick-access root that Smooth UI historically faded.

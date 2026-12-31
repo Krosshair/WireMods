@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1
+- Fixed: the inventory could blink or flash fully open for a moment while opening.
+- Fixed: with dynamic status effects, the icons could blink when an effect was added or ran out.
+- Fixed: the dynamic minimap could put itself back in its old place after the map was moved.
+- Fixed: a build menu category button could stay slightly enlarged after switching tabs.
+- Fixed: a chest you had just closed could show while the inventory opened again.
+- Fixed: items could pop in or slide around when opening the inventory or a chest.
 ## 0.7.0
 - Crafting from the inventory, the materials now line up on the left, where a station would show its level.
 - Fixed: empty boxes could show among the materials in the inventory after crafting at a workbench or forge.

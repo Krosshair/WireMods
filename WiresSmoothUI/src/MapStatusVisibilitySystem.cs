@@ -66,7 +66,8 @@ namespace WiresSmoothUI
         internal sealed class MinimapSlideGate
         {
             private readonly RectTransform _root;
-            private readonly Vector2 _basePosition;
+            private Vector2 _basePosition;
+            private Vector2 _placed;
             private readonly float _slideDistance;
 
             private float _progress;
@@ -98,6 +99,7 @@ namespace WiresSmoothUI
                     return;
 
                 _basePosition = _root.anchoredPosition;
+                _placed = _basePosition;
                 float width =
                     Mathf.Abs(_root.rect.width);
 
@@ -196,9 +198,14 @@ namespace WiresSmoothUI
                     _slideDistance *
                     (1f - Mathf.Clamp01(_progress));
 
+                // moved by something else since (another mod, a new screen size): that's home now
+                if (_root.anchoredPosition != _placed)
+                    _basePosition = _root.anchoredPosition;
+
                 _root.anchoredPosition =
                     _basePosition +
                     Vector2.right * offset;
+                _placed = _root.anchoredPosition;
             }
         }
 
@@ -317,6 +324,7 @@ namespace WiresSmoothUI
             internal RectTransform Root;
             internal CanvasGroup Group;
             internal float BaseAlpha;
+            internal float Alpha; // kept here: Valheim rebuilds every icon when one comes or goes
             internal bool BaseInteractable;
             internal bool BaseBlocksRaycasts;
             internal float RevealUntil;
@@ -776,25 +784,46 @@ namespace WiresSmoothUI
                                 .AddComponent<CanvasGroup>();
                     }
 
+                    // the same effect's new icon carries on where the old one was
+                    EffectVisual was = visual;
+                    bool hide = was == null &&
+                        WiresSmoothUIPlugin.HudEnabled.Value &&
+                        WiresSmoothUIPlugin.DynamicStatusEffects.Value;
+
+                    // An icon another effect was using may be hidden right now: what's
+                    // normal for it is what that one remembered, not what it reads.
+                    EffectVisual holder = was;
+                    if (holder == null)
+                    {
+                        foreach (EffectVisual other in _effects.Values)
+                        {
+                            if (other.Group == group)
+                            {
+                                holder = other;
+                                break;
+                            }
+                        }
+                    }
+
                     visual =
                         new EffectVisual
                         {
                             Hash = hash,
                             Root = rect,
                             Group = group,
-                            BaseAlpha = group.alpha,
-                            BaseInteractable = group.interactable,
-                            BaseBlocksRaycasts = group.blocksRaycasts,
-                            RevealUntil = 0f,
+                            BaseAlpha = holder != null ? holder.BaseAlpha : group.alpha,
+                            BaseInteractable = holder != null ? holder.BaseInteractable : group.interactable,
+                            BaseBlocksRaycasts = holder != null ? holder.BaseBlocksRaycasts : group.blocksRaycasts,
+                            RevealUntil = was != null ? was.RevealUntil : 0f,
                             Ending = false
                         };
+                    visual.Alpha = was != null ? was.Alpha : hide ? 0f : group.alpha;
 
                     _effects[hash] = visual;
 
-                    if (WiresSmoothUIPlugin.HudEnabled.Value &&
-                        WiresSmoothUIPlugin.DynamicStatusEffects.Value)
+                    group.alpha = visual.Alpha;
+                    if (visual.Alpha <= 0.02f)
                     {
-                        group.alpha = 0f;
                         group.interactable = false;
                         group.blocksRaycasts = false;
                     }
@@ -882,15 +911,17 @@ namespace WiresSmoothUI
                         WiresSmoothUIPlugin.StatusActivatorFadeSeconds.Value;
                 }
 
-                visual.Group.alpha =
+                visual.Alpha =
                     Mathf.MoveTowards(
-                        visual.Group.alpha,
+                        visual.Alpha,
                         target,
                         Mathf.Max(0.01f, visual.BaseAlpha) *
                         (fadeSeconds <= 0f ? 1f : dt / fadeSeconds));
 
+                visual.Group.alpha = visual.Alpha;
+
                 bool visible =
-                    visual.Group.alpha > 0.02f;
+                    visual.Alpha > 0.02f;
 
                 visual.Group.interactable =
                     visible &&
@@ -947,6 +978,7 @@ namespace WiresSmoothUI
                     visual.Group == null)
                     continue;
 
+                visual.Alpha = visual.BaseAlpha;
                 visual.Group.alpha = visual.BaseAlpha;
                 visual.Group.interactable =
                     visual.BaseInteractable;

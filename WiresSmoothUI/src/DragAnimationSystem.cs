@@ -13,15 +13,13 @@ namespace WiresSmoothUI
         private static readonly AccessTools.FieldRef<InventoryGui, ItemDrop.ItemData> DragItem =
             AccessTools.FieldRefAccess<InventoryGui, ItemDrop.ItemData>("m_dragItem");
         private static Vector3 _smoothPosition;
-        private static Vector3 _baseScale = Vector3.one;
-        private static Quaternion _baseRotation = Quaternion.identity;
+        private static Pose _pose;
 
         private static Vector2 _physicsOffset;
         private static Vector2 _physicsVelocity;
         private static float _rotation;
         private static float _rotationVelocity;
         private static float _spawnTimer;
-        private static bool _applied;
 
         internal static bool IsDragging => _current != null;
 
@@ -69,8 +67,6 @@ namespace WiresSmoothUI
             if (ZInput.instance != null && ZInput.IsMouseActive())
                 drag.transform.position = _smoothPosition;
 
-            _baseScale = drag.transform.localScale;
-            _baseRotation = drag.transform.localRotation;
             _physicsOffset = Vector2.zero;
             _physicsVelocity = Vector2.zero;
             _rotation = 0f;
@@ -83,19 +79,6 @@ namespace WiresSmoothUI
             GameObject drag = _current;
             if (drag == null)
                 return;
-
-            if (_applied)
-            {
-                Vector3 expectedScale = _baseScale * CurrentScale();
-                Quaternion expectedRotation =
-                    _baseRotation * Quaternion.Euler(0f, 0f, _rotation);
-
-                if ((drag.transform.localScale - expectedScale).sqrMagnitude > 0.0009f)
-                    _baseScale = drag.transform.localScale;
-
-                if (Quaternion.Angle(drag.transform.localRotation, expectedRotation) > 0.05f)
-                    _baseRotation = drag.transform.localRotation;
-            }
 
             if (!WiresSmoothUIPlugin.ItemAnimations.Value)
             {
@@ -159,10 +142,9 @@ namespace WiresSmoothUI
                 _rotationVelocity = 0f;
             }
 
-            drag.transform.localScale = _baseScale * CurrentScale();
-            drag.transform.localRotation =
-                _baseRotation * Quaternion.Euler(0f, 0f, _rotation);
-            _applied = true;
+            // Valheim puts it at the cursor each frame, so its place is simply set above.
+            _pose.Size(drag.transform, CurrentScale());
+            _pose.Turn(drag.transform, _rotation);
         }
 
         private static float Spring(
@@ -195,13 +177,10 @@ namespace WiresSmoothUI
 
         internal static void Restore()
         {
-            if (_current != null && _applied)
-            {
-                _current.transform.localScale = _baseScale;
-                _current.transform.localRotation = _baseRotation;
-            }
+            if (_current != null)
+                _pose.Off(_current.transform);
+            _pose = default;
 
-            _applied = false;
             _physicsOffset = Vector2.zero;
             _physicsVelocity = Vector2.zero;
             _rotation = 0f;

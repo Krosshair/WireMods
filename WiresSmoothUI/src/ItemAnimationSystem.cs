@@ -21,13 +21,7 @@ namespace WiresSmoothUI
         {
             internal Transform Transform;
             internal PartKind Kind;
-            internal Vector3 BasePosition;
-            internal Vector3 BaseScale;
-            internal Quaternion BaseRotation;
-            internal Vector3 AppliedPosition;
-            internal float AppliedScale = 1f;
-            internal float AppliedRotation;
-            internal bool Applied;
+            internal Pose Pose;
         }
 
         private sealed class ItemState
@@ -62,6 +56,7 @@ namespace WiresSmoothUI
             internal readonly List<ItemState> States = new List<ItemState>();
             internal readonly List<ItemState> Occupied = new List<ItemState>();
             internal bool Dirty = true;
+            internal bool Quiet = true; // next refresh takes what's there as it is
             internal int Generation;
         }
 
@@ -132,6 +127,7 @@ namespace WiresSmoothUI
 
             context.Inventory = inventory;
             context.Dirty = true;
+            context.Quiet = true;
 
             if (inventory != null)
             {
@@ -204,23 +200,23 @@ namespace WiresSmoothUI
             }
         }
 
-        internal static void CaptureGrid(InventoryGrid grid)
+        // The window was just opened: what's in it has been there all along. Only changes made
+        // from now on animate. (Valheim also reloads a closed chest from its save, which turns
+        // every item into a new object.)
+        internal static void Opened()
         {
-            if (grid == null || !Grids.TryGetValue(grid, out GridContext context))
-                return;
-
-            if (context.Dirty)
-                RefreshGrid(context);
-
-            if (Active.Count == 0)
-                return;
-
-            for (int i = 0; i < Active.Count; i++)
+            foreach (GridContext context in Grids.Values)
             {
-                ItemState state = Active[i];
-                if (state.Grid == grid && state.Element != null)
-                    CaptureBaselines(state);
+                context.Dirty = true;
+                context.Quiet = true;
             }
+        }
+
+        // After the game (and any mod that lays out slots) has updated the grid.
+        internal static void Refresh(InventoryGrid grid)
+        {
+            if (grid != null && Grids.TryGetValue(grid, out GridContext context) && context.Dirty)
+                RefreshGrid(context);
         }
 
         private static void RefreshGrid(GridContext context)
@@ -307,6 +303,18 @@ namespace WiresSmoothUI
                 ItemState state = context.Occupied[i];
                 if (state == null || state.Element == null || state.Generation != generation)
                     ClearItemState(state);
+            }
+
+            if (context.Quiet)
+            {
+                context.Quiet = false;
+                for (int i = 0; i < context.Occupied.Count; i++)
+                {
+                    ItemState state = context.Occupied[i];
+                    RestoreState(state);
+                    Deactivate(state);
+                    ResetTimers(state);
+                }
             }
 
             Gone.Clear();
@@ -493,18 +501,9 @@ namespace WiresSmoothUI
             if (element == null || !element.gameObject.activeInHierarchy)
                 return false;
 
-            // A slot whose icon is mid-animation reports its resting spot.
-            if (States.TryGetValue(element, out ItemState other) && other.Parts.Count > 0
-                && element.m_icon != null && other.Parts[0].Transform == element.m_icon.transform)
-            {
-                Transform icon = element.m_icon.transform;
-                world = icon.parent != null
-                    ? icon.parent.TransformPoint(other.Parts[0].BasePosition)
-                    : icon.position;
-                return true;
-            }
-
-            world = element.m_icon != null ? element.m_icon.transform.position : element.transform.position;
+            world = States.TryGetValue(element, out ItemState other)
+                ? GetPrimaryWorld(other)
+                : element.m_icon != null ? element.m_icon.transform.position : element.transform.position;
             return true;
         }
 
@@ -560,12 +559,18 @@ namespace WiresSmoothUI
             state.Equipped = false;
             state.Queued = false;
             state.HasStatusSnapshot = false;
+            ResetTimers(state);
+            RemoveOccupied(state);
+        }
+
+        // Nothing left to play.
+        private static void ResetTimers(ItemState state)
+        {
             state.AppearTimer = 999f;
             state.MoveTimer = 999f;
             state.PulseTimer = 999f;
             state.EquipTimer = 999f;
             state.QueueTimer = 999f;
-            RemoveOccupied(state);
         }
 
         internal static void UnregisterElement(InventoryElement element)
@@ -629,7 +634,6 @@ namespace WiresSmoothUI
             AddPart(state, element.m_noteleport != null ? element.m_noteleport.transform : null, PartKind.Other);
             AddPart(state, element.m_food != null ? element.m_food.transform : null, PartKind.Other);
             AddPart(state, element.m_durability != null ? element.m_durability.transform : null, PartKind.Other);
-            CaptureBaselines(state);
             return state;
         }
 
@@ -638,32 +642,7 @@ namespace WiresSmoothUI
             if (transform == null)
                 return;
 
-            state.Parts.Add(new PartState
-            {
-                Transform = transform,
-                Kind = kind,
-                BasePosition = transform.localPosition,
-                BaseScale = transform.localScale,
-                BaseRotation = transform.localRotation
-            });
-        }
-
-        private static void CaptureBaselines(ItemState state)
-        {
-            for (int i = 0; i < state.Parts.Count; i++)
-            {
-                PartState part = state.Parts[i];
-                if (part.Transform == null)
-                    continue;
-
-                part.BasePosition = part.Transform.localPosition;
-                part.BaseScale = part.Transform.localScale;
-                part.BaseRotation = part.Transform.localRotation;
-                part.Applied = false;
-                part.AppliedPosition = Vector3.zero;
-                part.AppliedScale = 1f;
-                part.AppliedRotation = 0f;
-            }
+            state.Parts.Add(new PartState { Transform = transform, Kind = kind });
         }
 
         internal static bool Busy => Active.Count > 0;
@@ -832,24 +811,23 @@ namespace WiresSmoothUI
                     case PartKind.QueueMarker: partScale *= queueMarkerScale; break;
                 }
 
-                transform.localPosition = part.BasePosition + localMove;
-                transform.localScale = part.BaseScale * partScale;
-                transform.localRotation = appliedRotation != 0f
-                    ? part.BaseRotation * Quaternion.Euler(0f, 0f, appliedRotation)
-                    : part.BaseRotation;
-
-                part.AppliedPosition = localMove;
-                part.AppliedScale = partScale;
-                part.AppliedRotation = appliedRotation;
-                part.Applied = true;
+                part.Pose.Set(transform, localMove, partScale, appliedRotation);
             }
         }
 
+        // Where the slot's icon rests, whatever it is doing right now.
         private static Vector3 GetPrimaryWorld(ItemState state)
         {
-            if (state.Element != null && state.Element.m_icon != null)
-                return state.Element.m_icon.transform.position;
-            return state.Element != null ? state.Element.transform.position : Vector3.zero;
+            InventoryElement element = state.Element;
+            if (element == null)
+                return Vector3.zero;
+            if (element.m_icon == null)
+                return element.transform.position;
+
+            Transform icon = element.m_icon.transform;
+            if (icon.parent == null || state.Parts.Count == 0 || state.Parts[0].Transform != icon)
+                return icon.position;
+            return icon.parent.TransformPoint(icon.localPosition - state.Parts[0].Pose.Shift);
         }
 
         private static void RestoreState(ItemState state)
@@ -860,34 +838,7 @@ namespace WiresSmoothUI
             for (int i = 0; i < state.Parts.Count; i++)
             {
                 PartState part = state.Parts[i];
-                Transform transform = part.Transform;
-                if (transform == null || !part.Applied)
-                    continue;
-
-                Vector3 expectedPosition = part.BasePosition + part.AppliedPosition;
-                Vector3 expectedScale = part.BaseScale * part.AppliedScale;
-                Quaternion expectedRotation =
-                    part.BaseRotation * Quaternion.Euler(0f, 0f, part.AppliedRotation);
-
-                if ((transform.localPosition - expectedPosition).sqrMagnitude < 0.0009f)
-                    transform.localPosition = part.BasePosition;
-                else
-                    part.BasePosition = transform.localPosition;
-
-                if ((transform.localScale - expectedScale).sqrMagnitude < 0.0009f)
-                    transform.localScale = part.BaseScale;
-                else
-                    part.BaseScale = transform.localScale;
-
-                if (Quaternion.Angle(transform.localRotation, expectedRotation) < 0.05f)
-                    transform.localRotation = part.BaseRotation;
-                else
-                    part.BaseRotation = transform.localRotation;
-
-                part.Applied = false;
-                part.AppliedPosition = Vector3.zero;
-                part.AppliedScale = 1f;
-                part.AppliedRotation = 0f;
+                part.Pose.Off(part.Transform);
             }
         }
 

@@ -4,8 +4,9 @@ using UnityEngine;
 namespace WiresSmoothUI
 {
     // Valheim slides the inventory's three panels in from the screen edges and out again. With
-    // menu animations on they stay where they are: they fade in, growing into place a beat
-    // apart, and fade out shrinking a little.
+    // menu animations on that slide never plays: its animator only holds a still pose (open, or
+    // the first frame of closing), and the panels fade in, growing into place a beat apart, and
+    // fade out shrinking a little.
     internal static class InventoryMotion
     {
         private const float Duration = 0.18f;
@@ -15,13 +16,13 @@ namespace WiresSmoothUI
         {
             internal RectTransform Rect;
             internal CanvasGroup Group;
-            internal Vector2 Rest;          // where Valheim's animation leaves it
             internal Vector3 Scale;
             internal float Late;
             internal float Alpha = 1f, Size = 1f, FromAlpha, FromSize;
         }
 
         private static Panel[] _panels;
+        private static Animator _animator;
         private static float _time;
         private static bool _open;
 
@@ -39,15 +40,22 @@ namespace WiresSmoothUI
                 var rect = gui.transform.Find(paths[i]) as RectTransform;
                 if (rect == null)
                     return; // not the inventory we know: leave Valheim's slide
-                found[i] = new Panel { Rect = rect, Rest = rect.anchoredPosition, Late = 0.03f * i };
+                found[i] = new Panel { Rect = rect, Late = 0.03f * i };
             }
             _panels = found;
         }
 
-        internal static void Start(bool open)
+        // Valheim has just set its animator's "visible"; this takes over from there.
+        internal static void Start(bool open, Animator animator)
         {
-            if (_panels == null || !PanelMotionSystem.On)
+            if (_panels == null || !PanelMotionSystem.On || !animator.isActiveAndEnabled)
                 return;
+            _animator = animator;
+            // Open: straight to the end of Valheim's slide. Closing: held at its first frame,
+            // still on screen. Applied now, so the panels are never drawn anywhere else.
+            animator.speed = open ? 1f : 0f;
+            animator.Play(open ? "inventory_show" : "inventory_hide", 0, open ? 1f : 0f);
+            animator.Update(0f);
             foreach (Panel p in _panels)
             {
                 if (p.Rect == null)
@@ -62,8 +70,6 @@ namespace WiresSmoothUI
                 {
                     // at rest: whatever it is now is what it goes back to
                     p.Scale = p.Rect.localScale;
-                    if (!open)
-                        p.Rest = p.Rect.anchoredPosition;
                     p.Alpha = open ? 0f : 1f;
                     p.Size = open ? Small : 1f;
                 }
@@ -78,7 +84,6 @@ namespace WiresSmoothUI
             SmoothUIDriver.Wake();
         }
 
-        // Runs after Valheim's animation each frame, so what is written here is what shows.
         internal static void Tick()
         {
             if (!Busy)
@@ -92,8 +97,7 @@ namespace WiresSmoothUI
                     Busy = false;
                     return;
                 }
-                // closing holds until Valheim has switched the inventory off
-                if (_open ? _time < p.Late + Duration : p.Rect.gameObject.activeInHierarchy)
+                if (_time < (_open ? p.Late : 0f) + Duration)
                     done = false;
             }
             if (done)
@@ -111,7 +115,6 @@ namespace WiresSmoothUI
                 p.Size = Mathf.Lerp(p.FromSize, _open ? 1f : Small, k);
                 p.Group.alpha = p.Alpha;
                 p.Rect.localScale = p.Scale * p.Size;
-                p.Rect.anchoredPosition = p.Rest;
             }
         }
 
@@ -120,6 +123,16 @@ namespace WiresSmoothUI
             if (!Busy)
                 return;
             Busy = false;
+            // switched off first, so a faded panel is never drawn solid again
+            if (_animator != null)
+            {
+                _animator.speed = 1f;
+                if (!_open && _animator.isActiveAndEnabled)
+                {
+                    _animator.Play("inventory_hidden", 0, 0f);
+                    _animator.Update(0f);
+                }
+            }
             foreach (Panel p in _panels)
             {
                 if (p.Rect == null || p.Group == null)
@@ -146,10 +159,15 @@ namespace WiresSmoothUI
         private static void Prefix(Animator ___m_animator, out bool __state) => __state = ___m_animator.GetBool("visible");
 
         [HarmonyPostfix]
-        private static void Postfix(bool __state)
+        private static void Postfix(InventoryGui __instance, Container container, Animator ___m_animator, bool __state)
         {
+            // The chest just closed is still switched on until Valheim's next frame: opening
+            // without one must not fade it back in.
+            if (container == null)
+                __instance.m_container.gameObject.SetActive(false);
+            ItemAnimationSystem.Opened();
             if (!__state)
-                InventoryMotion.Start(true);
+                InventoryMotion.Start(true, ___m_animator);
         }
     }
 
@@ -157,10 +175,13 @@ namespace WiresSmoothUI
     internal static class SmoothUIInventoryMotionHidePatch
     {
         [HarmonyPrefix]
-        private static void Prefix(Animator ___m_animator)
+        private static void Prefix(Animator ___m_animator, out bool __state) => __state = ___m_animator.GetBool("visible");
+
+        [HarmonyPostfix]
+        private static void Postfix(Animator ___m_animator, bool __state)
         {
-            if (___m_animator.GetBool("visible"))
-                InventoryMotion.Start(false);
+            if (__state)
+                InventoryMotion.Start(false, ___m_animator);
         }
     }
 }

@@ -11,10 +11,8 @@ namespace WiresSmoothUI
         internal sealed class State
         {
             internal Button Button;
-            internal Vector3 BaseScale;
             internal float Scale = 1f;
-            internal float AppliedScale = 1f;
-            internal bool Applied;
+            internal Pose Pose;
             internal bool Hovered;
             internal bool Pressed;
             internal int ActiveIndex = -1;
@@ -38,11 +36,7 @@ namespace WiresSmoothUI
                 || BuildMenuAnimationSystem.OwnsButton(button))
                 return;
 
-            State state = new State
-            {
-                Button = button,
-                BaseScale = button.transform.localScale
-            };
+            State state = new State { Button = button };
 
             States.Add(button, state);
             ButtonMotionHook hook = button.GetComponent<ButtonMotionHook>();
@@ -107,8 +101,6 @@ namespace WiresSmoothUI
                     continue;
                 }
 
-                RestoreState(state);
-
                 if (!button.gameObject.activeInHierarchy || !button.interactable)
                 {
                     state.Hovered = false;
@@ -129,43 +121,26 @@ namespace WiresSmoothUI
                 if (!state.Hovered && !state.Pressed && Mathf.Abs(state.Scale - 1f) < 0.001f)
                 {
                     state.Scale = 1f;
-                    button.transform.localScale = state.BaseScale;
+                    RestoreState(state);
                     DeactivateAt(i);
                     continue;
                 }
 
                 // Reached the hover/press size: hold it without ticking until the
                 // pointer leaves or lets go.
-                if (Mathf.Abs(state.Scale - target) < 0.001f)
-                {
+                bool there = Mathf.Abs(state.Scale - target) < 0.001f;
+                if (there)
                     state.Scale = target;
-                    state.AppliedScale = target;
-                    button.transform.localScale = state.BaseScale * target;
-                    state.Applied = true;
+                state.Pose.Size(button.transform, state.Scale);
+                if (there)
                     DeactivateAt(i);
-                    continue;
-                }
-
-                state.AppliedScale = state.Scale;
-                button.transform.localScale = state.BaseScale * state.AppliedScale;
-                state.Applied = true;
             }
         }
 
         private static void RestoreState(State state)
         {
-            if (state == null || state.Button == null || !state.Applied)
-                return;
-
-            Transform transform = state.Button.transform;
-            Vector3 expected = state.BaseScale * state.AppliedScale;
-            if ((transform.localScale - expected).sqrMagnitude < 0.0009f)
-                transform.localScale = state.BaseScale;
-            else
-                state.BaseScale = transform.localScale;
-
-            state.Applied = false;
-            state.AppliedScale = 1f;
+            if (state != null && state.Button != null)
+                state.Pose.Off(state.Button.transform);
         }
 
         private static void Activate(State state)

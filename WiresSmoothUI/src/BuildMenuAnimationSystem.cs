@@ -11,15 +11,8 @@ namespace WiresSmoothUI
         private sealed class State
         {
             internal Transform Root;
-            internal Transform Parent;
             internal Button Button;
-            internal Vector3 BasePosition;
-            internal Vector3 BaseScale;
-            internal Quaternion BaseRotation;
-            internal Vector3 AppliedPosition;
-            internal float AppliedScale = 1f;
-            internal float AppliedRotation;
-            internal bool Applied;
+            internal Pose Pose;
             internal bool Hovered;
             internal bool Pressed;
             internal bool Selected;
@@ -65,7 +58,6 @@ namespace WiresSmoothUI
                 Root = root,
                 Button = button
             };
-            CaptureBase(state);
             States.Add(root, state);
 
             BuildMenuMotionHook hook = owner.GetComponent<BuildMenuMotionHook>();
@@ -82,6 +74,19 @@ namespace WiresSmoothUI
             RestoreState(state);
             Deactivate(state);
             States.Remove(root);
+        }
+
+        // Back to its own size at once, and nothing animating it until the pointer returns.
+        internal static void Rest(Transform root)
+        {
+            if (root == null || !States.TryGetValue(root, out State state))
+                return;
+
+            RestoreState(state);
+            Deactivate(state);
+            state.Hovered = false;
+            state.Pressed = false;
+            state.Selected = false;
         }
 
         internal static void SetHovered(Transform root, bool value)
@@ -124,7 +129,6 @@ namespace WiresSmoothUI
             if (state.Root == null || !state.Root.gameObject.activeInHierarchy)
                 return;
 
-            CaptureBase(state);
             state.Scale = 1f;
             state.Sway = Vector2.zero;
             state.Rotation = 0f;
@@ -162,12 +166,6 @@ namespace WiresSmoothUI
                     DeactivateAt(i);
                     continue;
                 }
-
-                RestoreState(state);
-
-                // moved to another parent since its rest size was taken (pooled and reused): take it again
-                if (root.parent != state.Parent)
-                    CaptureBase(state);
 
                 bool mouse = state.Hovered && ZInput.instance != null && ZInput.IsMouseActive();
                 bool gamepad = state.Selected && ZInput.instance != null && ZInput.IsExclusiveGamepadActive();
@@ -213,74 +211,11 @@ namespace WiresSmoothUI
 
         private static void ApplyState(State state)
         {
-            Transform root = state.Root;
-            if (root == null)
-                return;
-
-            Vector3 offset = new Vector3(state.Sway.x, state.Sway.y, 0f);
-            root.localPosition = state.BasePosition + offset;
-            root.localScale = state.BaseScale * state.Scale;
-            root.localRotation =
-                state.BaseRotation * Quaternion.Euler(0f, 0f, state.Rotation);
-
-            state.AppliedPosition = offset;
-            state.AppliedScale = state.Scale;
-            state.AppliedRotation = state.Rotation;
-            state.Applied = true;
+            if (state.Root != null)
+                state.Pose.Set(state.Root, state.Sway, state.Scale, state.Rotation);
         }
 
-        private static void CaptureBase(State state)
-        {
-            if (state?.Root == null)
-                return;
-
-            state.Parent = state.Root.parent;
-            state.BasePosition = state.Root.localPosition;
-            state.BaseScale = state.Root.localScale;
-            state.BaseRotation = state.Root.localRotation;
-            state.Applied = false;
-            state.AppliedPosition = Vector3.zero;
-            state.AppliedScale = 1f;
-            state.AppliedRotation = 0f;
-        }
-
-        private static void RestoreState(State state)
-        {
-            if (state?.Root == null || !state.Applied)
-                return;
-
-            Transform root = state.Root;
-            if (root.parent != state.Parent)
-            {
-                CaptureBase(state);
-                return;
-            }
-
-            Vector3 expectedPosition = state.BasePosition + state.AppliedPosition;
-            Vector3 expectedScale = state.BaseScale * state.AppliedScale;
-            Quaternion expectedRotation =
-                state.BaseRotation * Quaternion.Euler(0f, 0f, state.AppliedRotation);
-
-            if ((root.localPosition - expectedPosition).sqrMagnitude < 0.0009f)
-                root.localPosition = state.BasePosition;
-            else
-                state.BasePosition = root.localPosition;
-
-            if ((root.localScale - expectedScale).sqrMagnitude < 0.0009f)
-                root.localScale = state.BaseScale;
-            else
-                state.BaseScale = root.localScale;
-
-            if (Quaternion.Angle(root.localRotation, expectedRotation) < 0.05f)
-                root.localRotation = state.BaseRotation;
-            else
-                state.BaseRotation = root.localRotation;
-
-            state.Applied = false;
-            state.AppliedPosition = Vector3.zero;
-            state.AppliedScale = 1f;
-            state.AppliedRotation = 0f;
-        }
+        private static void RestoreState(State state) => state?.Pose.Off(state.Root);
 
         private static void Deactivate(State state)
         {
@@ -390,6 +325,20 @@ namespace WiresSmoothUI
         private static void Postfix(BuildUiPieceButton __instance)
         {
             BuildMenuAnimationSystem.Register(__instance);
+        }
+    }
+
+    // Switching tabs takes the category buttons out of the menu into a pool. They have to be at
+    // their own size when that happens, or the size they were hovered at goes with them.
+    [HarmonyPatch(typeof(BuildUi), "ReturnAllTagButtonsToPool")]
+    internal static class SmoothUIBuildTagPoolPatch
+    {
+        [HarmonyPrefix]
+        private static void Prefix(List<BuildUiTagButton> ___m_tagButtons)
+        {
+            foreach (BuildUiTagButton button in ___m_tagButtons)
+                if (button != null)
+                    BuildMenuAnimationSystem.Rest(button.transform);
         }
     }
 

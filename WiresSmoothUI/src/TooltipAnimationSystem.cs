@@ -12,11 +12,9 @@ namespace WiresSmoothUI
         private static GameObject _tooltip;
         private static Transform _visual;
         private static CanvasGroup _group;
-        private static Vector3 _baseScale = Vector3.one;
+        private static Pose _pose;
         private static float _baseAlpha = 1f;
         private static float _timer;
-        private static float _appliedScale = 1f;
-        private static float _appliedAlpha = 1f;
         private static bool _applied;
         private static bool _started;
         private static bool _finished;
@@ -60,14 +58,11 @@ namespace WiresSmoothUI
                 return;
             }
 
-            RestoreApplied();
-
             float duration = Mathf.Max(0.01f, WiresSmoothUIPlugin.TooltipDuration.Value);
             _timer += WiresSmoothUIPlugin.Dt;
             if (_timer >= duration)
             {
-                _visual.localScale = _baseScale;
-                _group.alpha = _baseAlpha;
+                RestoreApplied();
                 _finished = true;
                 return;
             }
@@ -78,10 +73,8 @@ namespace WiresSmoothUI
                 0.75f,
                 1f);
 
-            _appliedScale = Mathf.Lerp(startScale, 1f, t);
-            _appliedAlpha = Mathf.Lerp(0f, _baseAlpha, t);
-            _visual.localScale = _baseScale * _appliedScale;
-            _group.alpha = _appliedAlpha;
+            _pose.Size(_visual, Mathf.Lerp(startScale, 1f, t));
+            _group.alpha = Mathf.Lerp(0f, _baseAlpha, t);
             _applied = true;
         }
 
@@ -95,7 +88,6 @@ namespace WiresSmoothUI
             if (_group == null)
                 _group = _tooltip.AddComponent<CanvasGroup>();
 
-            _baseScale = _visual.localScale;
             _baseAlpha = _group.alpha;
             _timer = 0f;
             _started = true;
@@ -106,26 +98,10 @@ namespace WiresSmoothUI
             if (!_applied)
                 return;
 
-            if (_visual != null)
-            {
-                Vector3 expected = _baseScale * _appliedScale;
-                if ((_visual.localScale - expected).sqrMagnitude < 0.0009f)
-                    _visual.localScale = _baseScale;
-                else
-                    _baseScale = _visual.localScale;
-            }
-
+            _pose.Off(_visual);
             if (_group != null)
-            {
-                if (Mathf.Abs(_group.alpha - _appliedAlpha) < 0.002f)
-                    _group.alpha = _baseAlpha;
-                else
-                    _baseAlpha = _group.alpha;
-            }
-
+                _group.alpha = _baseAlpha;
             _applied = false;
-            _appliedScale = 1f;
-            _appliedAlpha = _baseAlpha;
         }
 
         internal static void Restore()
