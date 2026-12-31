@@ -99,6 +99,11 @@ namespace WiresNotificationOverhaul
             new Rule(@"^You need (?:a |an )?(.+) to (?:craft|build|repair) (.+)[.!]?$",
                 "Need $1 for $2"),
 
+            new Rule(@"^You can.t eat more (.+?)[.!]?$",
+                "Already ate $1"),
+            new Rule(@"^You can.t add more (.+?)[.!]?$",
+                "Max $1"),
+
             // Saves, survival, travel and world notifications.
             new Rule(@"^(?:World (?:is )?saving|Saving (?:the )?world)(?:\.{0,3})$",
                 "Saving world"),

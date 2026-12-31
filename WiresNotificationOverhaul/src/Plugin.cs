@@ -12,7 +12,7 @@ namespace WiresNotificationOverhaul
     {
         public const string PluginGuid = "wire.valheim.notificationoverhaul";
         public const string PluginName = "Wire's Notification Overhaul";
-        public const string PluginVersion = "1.1.12";
+        public const string PluginVersion = "1.2.0";
 
         internal enum Toggle
         {
@@ -75,6 +75,7 @@ namespace WiresNotificationOverhaul
             // once on upgrade, when HUD geometry is available. Afterwards
             // the coordinates remain freely editable.
             bool previousPresetSemantics = false;
+            System.Version priorVersion = null;
             try
             {
                 if (File.Exists(Config.ConfigFilePath))
@@ -84,7 +85,7 @@ namespace WiresNotificationOverhaul
                         string header = reader.ReadLine();
                         int idx = header == null ? -1 : header.LastIndexOf(" v", StringComparison.Ordinal);
                         if (idx >= 0 &&
-                            System.Version.TryParse(header.Substring(idx + 2), out System.Version priorVersion))
+                            System.Version.TryParse(header.Substring(idx + 2), out priorVersion))
                             previousPresetSemantics = priorVersion < new System.Version(1, 0, 64);
                     }
                 }
@@ -97,6 +98,15 @@ namespace WiresNotificationOverhaul
             try { PositionSettingsMigration.Migrate(Config); }
             catch (Exception e) { Logger.LogWarning("Position config migration failed; continuing with defaults: " + e.Message); }
             BindConfig();
+
+            // 1.2.0 moved the default position up. Settings from before it that
+            // are still on the old default move along; a chosen position stays,
+            // and so does the old one if picked again from now on.
+            if (priorVersion != null && priorVersion < new System.Version(1, 2, 0) &&
+                Placement.Value == PositionPreset.Default &&
+                NotificationsPosition.Value == new Vector2(40f, -160f))
+                NotificationsPosition.Value = NotificationSystem.DefaultPosition;
+
             _pendingPreviousPresetMigration =
                 previousPresetSemantics && Placement.Value != PositionPreset.Default;
 
@@ -116,14 +126,11 @@ namespace WiresNotificationOverhaul
                 Toggle.Off,
                 "Show short, icon-first notification text. Yellow center-screen messages are compacted only when moved into the left stack.");
 
-
             GroupUnlockNotifications = Config.Bind(
                 "3- Notification Sources",
                 "Grouped Unlock Notifications",
                 Toggle.On,
                 "Replace vanilla unlock popups and generic new-unlocks count with one stacked message per actual crafting station/category, cycling the icons of the exact unlocks every 0.5 seconds. Unlocks and compendium history remain intact.");
-
-
 
             Placement = Config.Bind(
                 "3- Position",
@@ -149,21 +156,21 @@ namespace WiresNotificationOverhaul
                     "Size of notification icons in UI units, in all placements.",
                     new AcceptableValueRange<float>(12f, 72f)));
 
-            NotificationDuration = BindLocal(
+            NotificationDuration = Config.Bind(
                 "2- General",
                 "Notification Duration",
                 4f,
-                "How long the notification stays visible.",
-                new AcceptableValueRange<float>(0.1f, 10f));
+                new ConfigDescription("How long the notification stays visible.",
+                    new AcceptableValueRange<float>(0.1f, 10f)));
 
-            MaxVisibleNotifications = BindLocal(
+            MaxVisibleNotifications = Config.Bind(
                 "2- General",
                 "Max Visible Notifications",
                 5,
-                "How many notifications are visible at the same time.",
-                new AcceptableValueRange<int>(1, 10));
+                new ConfigDescription("How many notifications are visible at the same time.",
+                    new AcceptableValueRange<int>(1, 10)));
 
-            PickupNotificationsOnly = BindLocal(
+            PickupNotificationsOnly = Config.Bind(
                 "2- General",
                 "Pickup Notifications Only",
                 Toggle.Off,
@@ -172,30 +179,30 @@ namespace WiresNotificationOverhaul
             NotificationsPosition = Config.Bind(
                 "3- Position",
                 "Notification Panel Position",
-                new Vector2(40f, -160f),
+                NotificationSystem.DefaultPosition,
                 new ConfigDescription(
                     "Editable hard panel coordinates. The selected preset fills in this value once; editing it later moves the notifications without being overridden.",
                     null, new ConfigurationManagerAttributes { Order = 100 }));
 
-            NotificationsFontSize = BindLocal(
+            NotificationsFontSize = Config.Bind(
                 "2- General",
                 "Text Font Size",
                 18f,
                 "Notification panel text font size.");
 
-            NotificationTextColor = BindLocal(
+            NotificationTextColor = Config.Bind(
                 "2- General",
                 "Text Color",
                 Color.white,
                 "Notification text color.");
 
-            MoveCenterNotifications = BindLocal(
+            MoveCenterNotifications = Config.Bind(
                 "3- Notification Sources",
                 "Move Center Notifications To Stack",
                 Toggle.On,
                 "Move Valheim's large yellow center-screen notifications into the left notification stack instead.");
 
-            PreserveCenterMessageColor = BindLocal(
+            PreserveCenterMessageColor = Config.Bind(
                 "3- Notification Sources",
                 "Preserve Center Message Color",
                 Toggle.On,
@@ -222,10 +229,10 @@ namespace WiresNotificationOverhaul
             if (TakeOrphan("3- Notification Sources", "Show Current / Required XP", out old))
                 XpProgressNotifications.Value = ParseToggle(old, XpProgressNotifications.Value);
 
-            PickupNotificationsOnly.SettingChanged += OnPositionSettingChanged;
             NotificationsPosition.SettingChanged += OnPositionSettingChanged;
             Placement.SettingChanged += OnPresetSettingChanged;
             NotificationAlignment.SettingChanged += OnIconSettingChanged;
+            NotificationAlignment.SettingChanged += OnPositionSettingChanged;
             IconSize.SettingChanged += OnIconSettingChanged;
 
             // Rebuild a notification only after its content or these
@@ -300,18 +307,6 @@ namespace WiresNotificationOverhaul
         {
             Toggle parsed;
             return Enum.TryParse(raw == null ? "" : raw.Trim(), true, out parsed) ? parsed : fallback;
-        }
-
-        // Personal look-and-feel settings: never synced or locked by a server.
-        private ConfigEntry<T> BindLocal<T>(
-            string section,
-            string key,
-            T defaultValue,
-            string description,
-            AcceptableValueBase acceptableValues = null)
-        {
-            return Config.Bind(section, key, defaultValue,
-                new ConfigDescription(description, acceptableValues));
         }
 
         private void OnDestroy()

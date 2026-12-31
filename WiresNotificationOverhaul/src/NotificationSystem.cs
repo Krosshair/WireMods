@@ -20,7 +20,8 @@ namespace WiresNotificationOverhaul
             internal string UnlockCategory;
             internal List<Sprite> UnlockIcons;
             internal int UnlockIconIndex;
-            internal float NextUnlockIconTime;            internal int Amount;
+            internal float NextUnlockIconTime;
+            internal int Amount;
             internal bool IsXp;
             internal bool IsCenter;
             internal bool ForceCenterColor;
@@ -51,8 +52,6 @@ namespace WiresNotificationOverhaul
             internal LayoutElement IconLayout;
             internal LayoutElement TextLayout;
             internal TMP_Text Text;
-            internal string LastMeasuredText;
-            internal float LastMeasuredIconSize = -1f;
             internal Notice RenderedNotice;
             internal int RenderedRevision = -1;
             internal int RenderedAppearanceRevision = -1;
@@ -88,19 +87,33 @@ namespace WiresNotificationOverhaul
         private static CanvasGroup _panelGroup;
         private static Canvas _panelCanvas;
         private static bool _inventoryWasVisible;
-        private static RectTransform _azuQuickbarRect;
+        private static RectTransform _panelRect;
 
-        // A static notification can remain visible for several seconds.
-        // Do not reassign TextMeshPro/UI LayoutElement properties on
-        // every frame: doing so repeatedly dirties the Canvas layout.
+        // Bumped by appearance settings; an entry is only rewritten when this
+        // or its notice changes, so a still stack costs no layout work.
         private static int _appearanceRevision;
 
-        // Cache crosshair/stagger geometry: no global UI search or
-        // RectTransform bounds traversal every notification frame.
-        private static float _nextCrosshairSampleTime;
+        // Last good HUD measurements, for when a preset is picked without a HUD.
         private static Vector2 _cachedCrosshairPosition = new Vector2(-85f, 10f);
-        private static float _nextEdgePaddingSampleTime;
         private static Vector2 _cachedBottomRightPadding = new Vector2(36f, 36f);
+
+        private static bool PickupOnly =>
+            WiresNotificationOverhaulPlugin.PickupNotificationsOnly.Value ==
+            WiresNotificationOverhaulPlugin.Toggle.On;
+
+        // The first line lands where Valheim shows its own top-left message.
+        internal static readonly Vector2 DefaultPosition = new Vector2(40f, -123f);
+
+        private static float RowHeight =>
+            Mathf.Max(32f, WiresNotificationOverhaulPlugin.IconSize.Value);
+
+        private static void Add(Notice notice)
+        {
+            if (ActiveNotifications.Count >=
+                WiresNotificationOverhaulPlugin.MaxVisibleNotifications.Value)
+                ActiveNotifications.RemoveFirst();
+            ActiveNotifications.AddLast(notice);
+        }
 
         private static bool IsRightAligned()
         {
@@ -141,9 +154,7 @@ namespace WiresNotificationOverhaul
                 !showDespiteHiddenHud)
                 return true;
 
-            if (WiresNotificationOverhaulPlugin
-                    .PickupNotificationsOnly.Value ==
-                WiresNotificationOverhaulPlugin.Toggle.On &&
+            if (PickupOnly &&
                 (string.IsNullOrWhiteSpace(text) ||
                  icon == null ||
                  amount < 1))
@@ -166,13 +177,6 @@ namespace WiresNotificationOverhaul
 
                 if (foodNotice == null)
                 {
-                    if (ActiveNotifications.Count >=
-                        WiresNotificationOverhaulPlugin
-                            .MaxVisibleNotifications.Value)
-                    {
-                        ActiveNotifications.RemoveFirst();
-                    }
-
                     foodNotice =
                         new Notice
                         {
@@ -181,8 +185,22 @@ namespace WiresNotificationOverhaul
                             IsFoodStats = true
                         };
 
-                    ActiveNotifications.AddLast(
-                        foodNotice);
+                    Add(foodNotice);
+                }
+
+                // The food's own icon; several foods take turns.
+                Sprite dish = ContextIconCapture.Subject;
+                if (dish != null)
+                {
+                    if (foodNotice.UnlockIcons == null)
+                        foodNotice.UnlockIcons = new List<Sprite>();
+                    if (!foodNotice.UnlockIcons.Contains(dish))
+                    {
+                        foodNotice.UnlockIcons.Add(dish);
+                        foodNotice.Icon = dish;
+                        foodNotice.UnlockIconIndex = foodNotice.UnlockIcons.Count - 1;
+                        foodNotice.NextUnlockIconTime = Time.unscaledTime + 0.5f;
+                    }
                 }
 
                 foodNotice.FoodHealth += foodHealth;
@@ -190,9 +208,6 @@ namespace WiresNotificationOverhaul
                 foodNotice.FoodEitr += foodEitr;
                 foodNotice.Revision++;
                 foodNotice.Age = 0f;
-
-
-
                 return true;
             }
 
@@ -201,16 +216,25 @@ namespace WiresNotificationOverhaul
                     ? Localization.instance.Localize(text)
                     : text;
 
-
-
             // Classify once, then reuse it for unlocks, fortified
             // skill history and the displayed notification.
             CompactFormat.Kind kind =
                 CompactFormat.Detect(text, localized, center);
 
-            // Valheim sends a zero quantity for single-item machine deposits.
-            if (kind == CompactFormat.Kind.Deposited && amount == 0)
-                amount = 1;
+            // "Picked up Wood" instead of "Added Wood". Purchases from a
+            // trader send the same message and keep their wording.
+            if (kind == CompactFormat.Kind.Pickup && CompactLocalization.IsEnglish &&
+                localized.StartsWith("Added ", StringComparison.Ordinal) &&
+                !StoreGui.IsVisible())
+                localized = "Picked up " + localized.Substring("Added ".Length);
+
+            if (kind == CompactFormat.Kind.Deposited)
+            {
+                // Valheim sends a zero quantity for single-item machine deposits.
+                if (amount == 0)
+                    amount = 1;
+                contextCompact = ContextIconCapture.Deposit;
+            }
 
             // Once grouped unlocks are active, the vanilla leftover
             // "N new unlocks" toast must never reappear.
@@ -239,7 +263,7 @@ namespace WiresNotificationOverhaul
             // Actions and toggles represent separate user inputs.
             // Never swallow another repair or snapping change.
             Notice existing = neverMerge ? null :
-                FindExisting(localized, center, kind);
+                FindExisting(localized, center, kind, contextCompact);
 
             if (existing != null)
             {
@@ -249,14 +273,6 @@ namespace WiresNotificationOverhaul
             }
             else
             {
-                if (ActiveNotifications.Count >=
-                    WiresNotificationOverhaulPlugin
-                        .MaxVisibleNotifications.Value)
-                {
-                    ActiveNotifications.RemoveFirst();
-                }
-
-
                 string compactOverride = null;
                 Sprite matchedIcon = null;
                 if (contextCompact != null)
@@ -287,7 +303,7 @@ namespace WiresNotificationOverhaul
                         matchedIcon = null;
                 }
 
-                ActiveNotifications.AddLast(
+                Add(
                     new Notice
                     {
                         Text = localized,
@@ -305,15 +321,14 @@ namespace WiresNotificationOverhaul
                     });
             }
 
-
-
             return true;
         }
 
         internal static bool TryShowGroupedUnlock(
             MessageHud hud, string category, Sprite icon)
         {
-            if (hud == null || Hud.IsUserHidden() ||
+            // Pickups only: leave the unlock to Valheim's own popup.
+            if (PickupOnly || hud == null || Hud.IsUserHidden() ||
                 !EnsurePanel(hud))
                 return false;
 
@@ -334,11 +349,6 @@ namespace WiresNotificationOverhaul
 
             if (grouped == null)
             {
-                if (ActiveNotifications.Count >=
-                    WiresNotificationOverhaulPlugin
-                        .MaxVisibleNotifications.Value)
-                    ActiveNotifications.RemoveFirst();
-
                 grouped = new Notice
                 {
                     UnlockCategory = category,
@@ -347,7 +357,7 @@ namespace WiresNotificationOverhaul
                     Text = "",
                     Original = ""
                 };
-                ActiveNotifications.AddLast(grouped);
+                Add(grouped);
             }
 
             grouped.Amount++;
@@ -402,8 +412,7 @@ namespace WiresNotificationOverhaul
                     : localized + (available ? " available" : " expired");
             }
 
-
-            if (WiresNotificationOverhaulPlugin
+            if (PickupOnly || WiresNotificationOverhaulPlugin
                     .MoveCenterNotifications.Value !=
                 WiresNotificationOverhaulPlugin.Toggle.On)
             {
@@ -419,14 +428,7 @@ namespace WiresNotificationOverhaul
             if (!EnsurePanel(MessageHud.instance))
                 return;
 
-            if (ActiveNotifications.Count >=
-                WiresNotificationOverhaulPlugin
-                    .MaxVisibleNotifications.Value)
-            {
-                ActiveNotifications.RemoveFirst();
-            }
-
-            ActiveNotifications.AddLast(
+            Add(
                 new Notice
                 {
                     Text = message,
@@ -439,7 +441,6 @@ namespace WiresNotificationOverhaul
                     IsCenter = true,
                     ForceCenterColor = true
                 });
-
 
         }
 
@@ -483,13 +484,6 @@ namespace WiresNotificationOverhaul
             }
             else
             {
-                if (ActiveNotifications.Count >=
-                    WiresNotificationOverhaulPlugin
-                        .MaxVisibleNotifications.Value)
-                {
-                    ActiveNotifications.RemoveFirst();
-                }
-
                 string token =
                     "$skill_" +
                     skill.m_skill
@@ -501,7 +495,7 @@ namespace WiresNotificationOverhaul
                         ? Localization.instance.Localize(token)
                         : skill.m_skill.ToString();
 
-                ActiveNotifications.AddLast(
+                Add(
                     new Notice
                     {
                         Text = localized,
@@ -515,7 +509,6 @@ namespace WiresNotificationOverhaul
                         HasXpProgress = hasXpProgress
                     });
             }
-
 
         }
 
@@ -551,7 +544,6 @@ namespace WiresNotificationOverhaul
                 return;
             }
 
-            UpdatePanelPosition();
             RefreshEntries(hud, duration, dt);
         }
 
@@ -577,7 +569,7 @@ namespace WiresNotificationOverhaul
 
         private static Notice FindExisting(
             string localizedText,
-            bool isCenter, CompactFormat.Kind kind)
+            bool isCenter, CompactFormat.Kind kind, string contextCompact)
         {
             LinkedListNode<Notice> node =
                 ActiveNotifications.First;
@@ -591,6 +583,10 @@ namespace WiresNotificationOverhaul
                     node.Value.IsCenter == isCenter &&
                     (node.Value.Kind == CompactFormat.Kind.Deposited) ==
                         (kind == CompactFormat.Kind.Deposited) &&
+                    // Coal as fuel and coal loaded into a machine stay apart.
+                    (kind != CompactFormat.Kind.Deposited ||
+                     !CompactLocalization.IsEnglish ||
+                     node.Value.CompactOverride == contextCompact) &&
                     node.Value.Text == localizedText)
                     return node.Value;
 
@@ -660,8 +656,7 @@ namespace WiresNotificationOverhaul
             Match match =
                 regex.Match(text);
 
-            if (!match.Success ||
-                match.Groups.Count < 2)
+            if (!match.Success)
                 return false;
 
             string number =
@@ -705,7 +700,7 @@ namespace WiresNotificationOverhaul
                 return false;
 
             if (_hud != hud)
-                ResetForHud(hud);
+                Reset(hud);
 
             if (_panel != null &&
                 _panelGroup != null)
@@ -734,7 +729,7 @@ namespace WiresNotificationOverhaul
             _inventoryWasVisible = InventoryGui.IsVisible();
             KeepBehindInventoryPanels();
 
-            RectTransform rect =
+            RectTransform rect = _panelRect =
                 _panel.GetComponent<RectTransform>();
 
             rect.anchorMin =
@@ -792,7 +787,7 @@ namespace WiresNotificationOverhaul
                 _panelCanvas.sortingOrder = targetOrder;
         }
 
-        private static void ResetForHud(
+        private static void Reset(
             MessageHud hud)
         {
             if (_panel != null)
@@ -800,17 +795,16 @@ namespace WiresNotificationOverhaul
 
             _hud = hud;
             _panel = null;
+            _panelRect = null;
             _panelGroup = null;
             _panelCanvas = null;
             _inventoryWasVisible = false;
-            _azuQuickbarRect = null;
-            _nextCrosshairSampleTime = 0f;
             _cachedCrosshairPosition = new Vector2(-85f, 10f);
-            _nextEdgePaddingSampleTime = 0f;
             _cachedBottomRightPadding = new Vector2(36f, 36f);
             Entries.Clear();
             ActiveNotifications.Clear();
         }
+
         private static EntryView CreateEntry(
             MessageHud hud)
         {
@@ -864,15 +858,14 @@ namespace WiresNotificationOverhaul
                 content.transform,
                 false);
 
-            iconObject.GetComponent<RectTransform>()
-                .sizeDelta =
-                    new Vector2(28f, 28f);
-
             Image icon =
                 iconObject.GetComponent<Image>();
+            icon.preserveAspect = true;
 
             LayoutElement iconLayout =
                 iconObject.AddComponent<LayoutElement>();
+            iconLayout.flexibleWidth = 0f;
+            iconLayout.flexibleHeight = 0f;
 
             GameObject textObject =
                 UnityEngine.Object.Instantiate(
@@ -882,24 +875,19 @@ namespace WiresNotificationOverhaul
 
             textObject.name = "Text";
 
-            RectTransform textRect =
-                textObject.GetComponent<RectTransform>();
-
-            if (textRect != null)
-                textRect.anchorMin = Vector2.zero;
+            textObject.GetComponent<RectTransform>().anchorMin = Vector2.zero;
 
             TMP_Text text =
                 textObject.GetComponent<TMP_Text>();
+            text.textWrappingMode = TextWrappingModes.NoWrap;
+            text.richText = true;
 
             // Give the horizontal layout a predictable text width in
             // either icon order, without allowing icons to overflow.
-            LayoutElement textLayout =
-                textObject.GetComponent<LayoutElement>() ??
-                textObject.AddComponent<LayoutElement>();
+            if (!textObject.TryGetComponent(out LayoutElement textLayout))
+                textLayout = textObject.AddComponent<LayoutElement>();
             textLayout.minWidth = 0f;
-            textLayout.preferredWidth = 360f;
             textLayout.flexibleWidth = 0f;
-            textLayout.preferredHeight = 32f;
             textLayout.flexibleHeight = 0f;
 
             EntryView view = new EntryView
@@ -927,7 +915,7 @@ namespace WiresNotificationOverhaul
             }
 
             int index = 0;
-            float rowHeight = Mathf.Max(32f, WiresNotificationOverhaulPlugin.IconSize.Value);
+            float rowHeight = RowHeight;
             float height = Mathf.Max(32f, ActiveNotifications.Count * (rowHeight + 4f) - 4f);
             var preset = WiresNotificationOverhaulPlugin.Placement.Value;
             float pivot = preset == WiresNotificationOverhaulPlugin.PositionPreset.BottomRight ? 0f :
@@ -937,23 +925,16 @@ namespace WiresNotificationOverhaul
             // messages, while exiting content slides down toward the edge.
             bool reverse = WiresNotificationOverhaulPlugin.Placement.Value ==
                 WiresNotificationOverhaulPlugin.PositionPreset.BottomRight;
-            LinkedListNode<Notice> node = reverse
-                ? ActiveNotifications.Last : ActiveNotifications.First;
+            while (Entries.Count < ActiveNotifications.Count)
+                Entries.Add(CreateEntry(hud));
 
-            while (node != null)
+            // Oldest first in both directions, so a new notice can join
+            // the motion of the one added before it.
+            for (LinkedListNode<Notice> node = ActiveNotifications.First;
+                 node != null; node = node.Next, index++)
             {
-                EntryView view;
-
-                if (index < Entries.Count)
-                {
-                    view = Entries[index];
-                }
-                else
-                {
-                    view = CreateEntry(hud);
-                    Entries.Add(view);
-                }
-
+                int row = reverse ? ActiveNotifications.Count - 1 - index : index;
+                EntryView view = Entries[row];
                 Notice notice = node.Value;
                 // Only the small Image sprite changes during unlock
                 // cycling. Never rebuild TMP text, hierarchy, or layout
@@ -990,17 +971,14 @@ namespace WiresNotificationOverhaul
                     view.Group.alpha = alpha;
                 // The row's layout position changes instantly; its contents
                 // preserve their previous displayed position and ease to the new one.
-                float target = (1f - pivot) * height - index * (rowHeight + 4f) - rowHeight * 0.5f;
-                float stackOffset = StackMotion(notice, target, pivot, dt);
+                float target = (1f - pivot) * height - row * (rowHeight + 4f) - rowHeight * 0.5f;
+                float stackOffset = StackMotion(notice, node.Previous?.Value, target, pivot, dt);
                 Vector2 offset = new Vector2(0f, stackOffset + (reverse ? -22f * easedFade : 0f));
                 if (view.Content.anchoredPosition != offset)
                     view.Content.anchoredPosition = offset;
 
                 if (!view.Root.activeSelf)
                     view.Root.SetActive(true);
-
-                index++;
-                node = reverse ? node.Previous : node.Next;
             }
 
             for (int i = index;
@@ -1012,23 +990,18 @@ namespace WiresNotificationOverhaul
                     Entries[i].Root.SetActive(false);
             }
 
-            if (_panel != null)
+            // The right/bottom and center anchors need the actual
+            // stack height so it grows in the intended direction.
+            if (!Mathf.Approximately(_panelRect.sizeDelta.y, height))
+                _panelRect.sizeDelta = new Vector2(400f, height);
+            if (!_panel.activeSelf)
             {
-                // The right/bottom and center anchors need the actual
-                // stack height so it grows in the intended direction.
-                RectTransform panelRect = _panel.GetComponent<RectTransform>();
-                if (panelRect != null)
-                {
-
-                    if (!Mathf.Approximately(panelRect.sizeDelta.y, height))
-                        panelRect.sizeDelta = new Vector2(400f, height);
-                }
-                if (!_panel.activeSelf)
-                    _panel.SetActive(true);
+                _panel.SetActive(true);
+                UpdatePanelPosition();
             }
         }
 
-        private static float StackMotion(Notice notice, float target, float pivot, float dt)
+        private static float StackMotion(Notice notice, Notice previous, float target, float pivot, float dt)
         {
             if (!notice.HasStackPosition || notice.StackPivot != pivot)
             {
@@ -1037,7 +1010,15 @@ namespace WiresNotificationOverhaul
                 notice.StackTarget = target;
                 notice.StackOffset = notice.StackStart = 0f;
                 notice.StackElapsed = FadeDuration;
-                return 0f;
+                // While the older rows are still sliding into place, slide
+                // in with them instead of appearing on top of one.
+                if (previous != null && previous.HasStackPosition && previous.StackPivot == pivot)
+                {
+                    notice.StackOffset = previous.StackOffset;
+                    notice.StackStart = previous.StackStart;
+                    notice.StackElapsed = previous.StackElapsed;
+                }
+                return notice.StackOffset;
             }
             if (notice.StackTarget != target)
             {
@@ -1077,12 +1058,8 @@ namespace WiresNotificationOverhaul
             view.Text.alignment =
                 iconsOnRight ? TextAlignmentOptions.Right : TextAlignmentOptions.Left;
 
-            float rowHeight = Mathf.Max(32f,
-                WiresNotificationOverhaulPlugin.IconSize.Value);
-            RectTransform rootRect = view.Root.GetComponent<RectTransform>();
-            if (rootRect != null &&
-                !Mathf.Approximately(rootRect.sizeDelta.y, rowHeight))
-                rootRect.sizeDelta = new Vector2(400f, rowHeight);
+            view.Root.GetComponent<RectTransform>().sizeDelta =
+                new Vector2(400f, RowHeight);
         }
 
         // Called on config changes, including while notifications are visible.
@@ -1094,9 +1071,6 @@ namespace WiresNotificationOverhaul
             foreach (EntryView view in Entries)
             {
                 ApplyIconLayout(view);
-                view.RenderedAppearanceRevision = -1;
-                view.LastMeasuredText = null;
-                view.LastMeasuredIconSize = -1f;
             }
         }
 
@@ -1109,52 +1083,16 @@ namespace WiresNotificationOverhaul
                 return;
 
             bool hasIcon = notice.Icon != null;
-            if (view.Icon.enabled != hasIcon)
-                view.Icon.enabled = hasIcon;
+            view.Icon.enabled = hasIcon;
 
-            if (view.Icon.sprite != notice.Icon)
-                view.Icon.sprite = notice.Icon;
-
-            view.Icon.preserveAspect = true;
-            view.Icon.pixelsPerUnitMultiplier = 1f;
+            view.Icon.sprite = notice.Icon;
 
             float iconSize = WiresNotificationOverhaulPlugin.IconSize.Value;
-            RectTransform iconRect = view.Icon.rectTransform;
-            if (iconRect != null &&
-                (!Mathf.Approximately(iconRect.sizeDelta.x, iconSize) ||
-                 !Mathf.Approximately(iconRect.sizeDelta.y, iconSize)))
-            {
-                iconRect.sizeDelta = new Vector2(iconSize, iconSize);
-            }
-            if (!Mathf.Approximately(view.IconLayout.preferredWidth, iconSize))
-                view.IconLayout.preferredWidth = iconSize;
-            if (!Mathf.Approximately(view.IconLayout.preferredHeight, iconSize))
-                view.IconLayout.preferredHeight = iconSize;
-            if (!Mathf.Approximately(view.IconLayout.minWidth, iconSize))
-                view.IconLayout.minWidth = iconSize;
-            if (!Mathf.Approximately(view.IconLayout.minHeight, iconSize))
-                view.IconLayout.minHeight = iconSize;
-            if (!Mathf.Approximately(view.IconLayout.flexibleWidth, 0f))
-                view.IconLayout.flexibleWidth = 0f;
-            if (!Mathf.Approximately(view.IconLayout.flexibleHeight, 0f))
-                view.IconLayout.flexibleHeight = 0f;
-
-            float availableTextWidth = Mathf.Max(220f, 400f - iconSize - 12f);
-            if (view.TextLayout != null)
-            {
-                if (!Mathf.Approximately(
-                        view.TextLayout.preferredWidth, availableTextWidth))
-                    view.TextLayout.preferredWidth = availableTextWidth;
-                float height = Mathf.Max(32f, iconSize);
-                if (!Mathf.Approximately(
-                        view.TextLayout.preferredHeight, height))
-                    view.TextLayout.preferredHeight = height;
-            }
-
-            float fontSize = WiresNotificationOverhaulPlugin
-                .NotificationsFontSize.Value;
-            if (!Mathf.Approximately(view.Text.fontSize, fontSize))
-                view.Text.fontSize = fontSize;
+            view.Icon.rectTransform.sizeDelta = new Vector2(iconSize, iconSize);
+            view.IconLayout.minWidth = view.IconLayout.preferredWidth = iconSize;
+            view.IconLayout.minHeight = view.IconLayout.preferredHeight = iconSize;
+            view.TextLayout.preferredHeight = RowHeight;
+            view.Text.fontSize = WiresNotificationOverhaulPlugin.NotificationsFontSize.Value;
 
             Color textColor =
                 WiresNotificationOverhaulPlugin
@@ -1176,12 +1114,7 @@ namespace WiresNotificationOverhaul
             // Use the mod's existing golden-yellow accent.
             if (notice.IsRepair)
                 textColor = new Color(231f / 255f, 199f / 255f, 69f / 255f, 1f);
-            if (view.Text.color != textColor)
-                view.Text.color = textColor;
-
-            view.Text.textWrappingMode =
-                TextWrappingModes.NoWrap;
-            view.Text.richText = true;
+            view.Text.color = textColor;
 
             bool compact =
                 WiresNotificationOverhaulPlugin.CompactMode.Value ==
@@ -1191,7 +1124,9 @@ namespace WiresNotificationOverhaul
             {
                 // Count already belongs to the category sentence.
                 // Never append an erroneous " xN" to unlock groups.
-                view.Text.text = notice.Text;
+                view.Text.text = compact && CompactLocalization.IsEnglish
+                    ? notice.Amount + " new (" + notice.UnlockCategory + ")"
+                    : notice.Text;
             }
             else if (notice.IsFoodStats)
             {
@@ -1244,48 +1179,21 @@ namespace WiresNotificationOverhaul
             {
                 view.Text.text = compact &&
                     !string.IsNullOrWhiteSpace(notice.CompactOverride)
-                        ? notice.CompactOverride
+                        ? notice.CompactOverride +
+                            (notice.Amount > 1 ? " x" + notice.Amount : "")
                         : CompactFormat.Text(
                             notice.Kind, notice.Original,
                             notice.Text, notice.Amount, compact,
                             notice.Kind == CompactFormat.Kind.FortifiedLevel
-                                ? SelectionBlue() : "#79B9F0", hasIcon);
+                                ? SelectionBlue() : "#79B9F0");
             }
 
-            // Right-align the content as a group as well as the text:
-            // icons and short messages should sit together immediately
-            // to the left of the crosshair, not fill a 400-unit row.
-            // Recalculate text width only when the message or icon
-            // size changes, never unconditionally every frame.
-            if (IsRightAligned())
-            {
-                string renderedText = view.Text.text;
-                if (!string.Equals(view.LastMeasuredText, renderedText,
-                        StringComparison.Ordinal) ||
-                    !Mathf.Approximately(view.LastMeasuredIconSize, iconSize))
-                {
-                    view.LastMeasuredText = renderedText;
-                    view.LastMeasuredIconSize = iconSize;
-                    float width = view.Text.GetPreferredValues(renderedText).x;
-                    if (view.TextLayout != null)
-                        view.TextLayout.preferredWidth =
-                            Mathf.Clamp(width + 4f, 24f,
-                                Mathf.Max(220f, 400f - iconSize - 12f));
-                }
-            }
-            else
-            {
-                // Restore the original left/right stack layout when the
-                // user changes the placement at runtime.
-                if (view.LastMeasuredText != null)
-                {
-                    view.LastMeasuredText = null;
-                    view.LastMeasuredIconSize = -1f;
-                    if (view.TextLayout != null)
-                        view.TextLayout.preferredWidth =
-                            Mathf.Max(220f, 400f - iconSize - 12f);
-                }
-            }
+            // Right-aligned, icons and short messages sit together at the edge
+            // instead of filling a 400-unit row, so the text takes its own width.
+            float fullWidth = 400f - iconSize - 12f;
+            view.TextLayout.preferredWidth = IsRightAligned()
+                ? Mathf.Clamp(view.Text.GetPreferredValues(view.Text.text).x + 4f, 24f, fullWidth)
+                : fullWidth;
         }
 
         // Match Valheim's own inventory-selection blue whenever its
@@ -1356,61 +1264,10 @@ namespace WiresNotificationOverhaul
             return FallbackSelectionBlue;
         }
 
-        private static float GetAzuQuickbarOffset()
-        {
-            if (_azuQuickbarRect == null)
-            {
-                Hud hud = Hud.instance;
-
-                if (hud == null ||
-                    hud.m_rootObject == null)
-                    return 0f;
-
-                Transform quickbar =
-                    hud.m_rootObject.transform.Find(
-                        "AzuEPI_QuickAccessBar");
-
-                if (quickbar == null)
-                    return 0f;
-
-                _azuQuickbarRect =
-                    quickbar.GetComponent<RectTransform>();
-            }
-
-            if (_azuQuickbarRect == null ||
-                !_azuQuickbarRect.gameObject.activeInHierarchy ||
-                _azuQuickbarRect.childCount == 0)
-            {
-                return 0f;
-            }
-
-            Bounds renderedBounds =
-                RectTransformUtility
-                    .CalculateRelativeRectTransformBounds(
-                        _azuQuickbarRect);
-
-            float rowHeight =
-                Mathf.Max(
-                    _azuQuickbarRect.rect.height,
-                    renderedBounds.size.y);
-
-            return Mathf.Max(
-                0f,
-                rowHeight *
-                Mathf.Abs(_azuQuickbarRect.localScale.y) +
-                8f);
-        }
-
         private static Vector2 NearCrosshairPosition(RectTransform parentRect)
         {
             if (parentRect == null)
                 return _cachedCrosshairPosition;
-            // Sample only a few times a second to track HUD scale changes
-            // without doing transform-bound calculations each frame.
-            if (Time.unscaledTime < _nextCrosshairSampleTime)
-                return _cachedCrosshairPosition;
-
-            _nextCrosshairSampleTime = Time.unscaledTime + 0.4f;
             Hud hud = Hud.instance;
             if (hud == null || hud.m_crosshair == null)
                 return _cachedCrosshairPosition;
@@ -1490,11 +1347,6 @@ namespace WiresNotificationOverhaul
             if (parentRect == null)
                 return _cachedBottomRightPadding;
 
-            if (Time.unscaledTime < _nextEdgePaddingSampleTime)
-                return _cachedBottomRightPadding;
-
-            _nextEdgePaddingSampleTime = Time.unscaledTime + 0.4f;
-
             Hud hud = Hud.instance;
             if (hud == null || hud.m_healthBarRoot == null)
                 return _cachedBottomRightPadding;
@@ -1525,7 +1377,7 @@ namespace WiresNotificationOverhaul
             WiresNotificationOverhaulPlugin.PositionPreset preset)
         {
             if (preset == WiresNotificationOverhaulPlugin.PositionPreset.Default)
-                return new Vector2(40f, -160f);
+                return DefaultPosition;
 
             // Match the parent coordinate space used by alternate presets.
             MessageHud messages = _hud != null ? _hud : MessageHud.instance;
@@ -1539,12 +1391,8 @@ namespace WiresNotificationOverhaul
             }
 
             if (preset == WiresNotificationOverhaulPlugin.PositionPreset.NearCrosshair)
-            {
-                _nextCrosshairSampleTime = 0f;
                 return NearCrosshairPosition(canvasRect);
-            }
 
-            _nextEdgePaddingSampleTime = 0f;
             Vector2 margin = BottomRightPadding(canvasRect);
 
             // BottomRight also puts icons AFTER the right-aligned text.
@@ -1559,10 +1407,7 @@ namespace WiresNotificationOverhaul
             if (_panel == null)
                 return;
 
-            RectTransform rect = _panel.GetComponent<RectTransform>();
-            if (rect == null)
-                return;
-
+            RectTransform rect = _panelRect;
             var preset = WiresNotificationOverhaulPlugin.Placement.Value;
             bool defaultPreset =
                 preset == WiresNotificationOverhaulPlugin.PositionPreset.Default;
@@ -1580,8 +1425,6 @@ namespace WiresNotificationOverhaul
             if (desiredParent != null && rect.parent != desiredParent)
             {
                 rect.SetParent(desiredParent, false);
-                _nextCrosshairSampleTime = 0f;
-                _nextEdgePaddingSampleTime = 0f;
                 KeepBehindInventoryPanels();
             }
 
@@ -1631,7 +1474,8 @@ namespace WiresNotificationOverhaul
         }
         private static void HidePanel()
         {
-            if (_panel != null)
+            // Runs every frame while the stack is empty.
+            if (_panel != null && _panel.activeSelf)
                 _panel.SetActive(false);
         }
 
@@ -1655,37 +1499,13 @@ namespace WiresNotificationOverhaul
         internal static void OnHudDestroyed(
             MessageHud hud)
         {
-            if (_hud != hud)
-                return;
-
-            _hud = null;
-            _panel = null;
-            _panelGroup = null;
-            _panelCanvas = null;
-            _inventoryWasVisible = false;
-            _azuQuickbarRect = null;
-            _nextCrosshairSampleTime = 0f;
-            _cachedCrosshairPosition = new Vector2(-85f, 10f);
-            _nextEdgePaddingSampleTime = 0f;
-            _cachedBottomRightPadding = new Vector2(36f, 36f);
-            Entries.Clear();
-            ActiveNotifications.Clear();
+            if (_hud == hud)
+                Reset(null);
         }
 
         internal static void Shutdown()
         {
-            ClearNotifications();
-
-            if (_panel != null)
-                UnityEngine.Object.Destroy(_panel);
-
-            _hud = null;
-            _panel = null;
-            _panelGroup = null;
-            _panelCanvas = null;
-            _inventoryWasVisible = false;
-            _azuQuickbarRect = null;
-            Entries.Clear();
+            Reset(null);
         }
     }
 }

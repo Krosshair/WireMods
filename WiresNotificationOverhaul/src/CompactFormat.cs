@@ -36,8 +36,13 @@ namespace WiresNotificationOverhaul
                 return Kind.NewUnlocks;
             if (original == "$inventory_full")
                 return Kind.InventoryFull;
-            if (original.StartsWith("$msg_outof ", StringComparison.Ordinal))
+            if (original.StartsWith("$msg_outof ", StringComparison.Ordinal) ||
+                original.StartsWith("$msg_donthaveany ", StringComparison.Ordinal))
                 return Kind.OutOf;
+            // Fuelling a fire arrives already translated.
+            if (value.StartsWith("Adding ", StringComparison.Ordinal) &&
+                value.EndsWith(" to the fire", StringComparison.Ordinal))
+                return Kind.Deposited;
             if (original == "$msg_missingrequirement")
                 return Kind.MissingRequirement;
             if (original == "$msg_needfire")
@@ -80,17 +85,8 @@ namespace WiresNotificationOverhaul
         }
 
         internal static string Text(Kind kind, string original, string localized,
-            int amount, bool compact, string fortifiedBlue = "#79B9F0", bool hasIcon = true)
+            int amount, bool compact, string fortifiedBlue = "#79B9F0")
         {
-            // Center "added" messages describe items supplied to a machine.
-            // If Valheim supplies no icon, retain the localized item name.
-            if (compact && kind == Kind.Deposited)
-            {
-                string count = "-" + Math.Max(1, amount);
-                return hasIcon ? count : count + " " +
-                    CompactLocalization.NativeToken(original.Substring("$msg_added ".Length), localized);
-            }
-
             // All compact replacements below are authored in English.
             // On other game languages, keep the localized sentence
             // unless the abbreviated form is language-neutral.
@@ -159,6 +155,22 @@ namespace WiresNotificationOverhaul
                         return "Snow too deep";
                     case "$msg_nosnow":
                         return "Requires snow";
+                    case "$msg_noroom":
+                        return "Inventory full";
+                    case "$msg_noprocessableitems":
+                        return "Nothing to process";
+                    case "$msg_nocookitems":
+                        return "Nothing to cook";
+                    case "$msg_nocookroom":
+                        return "No room";
+                    case "$msg_isfull":
+                        return "Full";
+                    case "$msg_cantconsume":
+                        return "Can't consume";
+                    case "$msg_cantpickup":
+                        return "Can't pick up";
+                    case "$msg_cantdrop":
+                        return "Can't drop";
                 }
             }
 
@@ -174,24 +186,20 @@ namespace WiresNotificationOverhaul
                     // only; do not alter the log or unlock queue.
                     Match count = Regex.Match(original ?? "", @"^\s*(\d+)\s+\$inventory_logs_new\s*$");
                     return count.Success
-                        ? "+" + count.Groups[1].Value + " new unlocks"
+                        ? count.Groups[1].Value + " new unlocks"
                         : localized;
                 case Kind.InventoryFull:
                     return "Inventory full";
                 case Kind.OutOf:
-                    // "Out of Arrows" is already concise. Keep the
-                    // item name and the natural wording intact.
-                    return localized;
+                    // "You are out of Arrows" -> "Out of Arrows",
+                    // "You don't have any Coal" -> "No Coal".
+                    string wanted = CompactLocalization.NativeToken(
+                        original.Substring(original.IndexOf(' ') + 1), null);
+                    return wanted == null ? localized :
+                        (original.StartsWith("$msg_outof ", StringComparison.Ordinal)
+                            ? "Out of " : "No ") + wanted;
                 case Kind.MissingRequirement:
                     return "Missing requirement";
-                case Kind.NeedFire:
-                    // Retain "nearby" rather than silently changing
-                    // the requirement into a vague "Need fire".
-                    return Regex.IsMatch(localized ?? "", @"^You need a fire nearby[.!]?$", RegexOptions.IgnoreCase) ? "Need nearby fire" : localized;
-                case Kind.NeedStation:
-                    return ShortenMessage(localized);
-                case Kind.StackAll:
-                    return ShortenMessage(localized);
                 case Kind.NothingToStack:
                     return "Nothing to stack";
                 case Kind.SkillsLowered:
@@ -214,12 +222,6 @@ namespace WiresNotificationOverhaul
                         comfort.Groups[1].Value + ")" : "Rested";
                 case Kind.Resting:
                     return "Resting";
-                case Kind.Pin:
-                    return ShortenMessage(localized);
-                case Kind.AutoPickup:
-                    return ShortenMessage(localized);
-                case Kind.Walk:
-                    return ShortenMessage(localized);
                 case Kind.PotionExpired:
                     return "Expired";
                 case Kind.PotionAvailable:
@@ -289,12 +291,9 @@ namespace WiresNotificationOverhaul
                     : "World saved";
             }
 
-            // No other patterns below can match a message that
-            // doesn't start with "You"/"Automatic pickup".
             if (!plain.StartsWith("You ", StringComparison.OrdinalIgnoreCase))
             {
-                if (plain.StartsWith("Automatic pickup", StringComparison.OrdinalIgnoreCase) &&
-                    Regex.IsMatch(plain, @"^automatic pickup\s*:\s*", RegexOptions.IgnoreCase))
+                if (Regex.IsMatch(plain, @"^automatic pickup\s*:\s*", RegexOptions.IgnoreCase))
                     return Regex.Replace(plain, @"^automatic pickup", "Auto pickup",
                         RegexOptions.IgnoreCase);
                 return value;
@@ -318,12 +317,6 @@ namespace WiresNotificationOverhaul
                 return Regex.Replace(plain,
                     @"^you (?:have )?(?:successfully )?",
                     "", RegexOptions.IgnoreCase);
-
-            if (Regex.IsMatch(plain,
-                @"^automatic pickup\s*:\s*", RegexOptions.IgnoreCase))
-                return Regex.Replace(plain,
-                    @"^automatic pickup", "Auto pickup",
-                    RegexOptions.IgnoreCase);
 
             // Generic unknown messages remain complete rather than
             // being truncated. Compact Mode still processes them, but
@@ -411,7 +404,6 @@ namespace WiresNotificationOverhaul
                     ending.Groups[1].Index +
                     ending.Groups[1].Length);
         }
-
 
     }
 }

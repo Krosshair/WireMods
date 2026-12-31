@@ -1,0 +1,45 @@
+[size=6][b]Wire's Notification Overhaul[/b][/size]
+
+[b]Valheim's notifications in one tidy stack, with icons.[/b]
+
+Client side.
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresNotificationOverhaul/images/showcase.webp[/img]
+
+[size=5][b]Notifications[/b][/size]
+
+[list]
+[*][b]One stack:[/b] Pickups and the large center-screen messages share it. Repeats merge instead of piling up.
+[*][b]Icons:[/b] Items, building pieces, food, stations, skills and more.
+[*][b]Unlocks:[/b] New recipes and pieces are grouped by station, cycling through what you unlocked.
+[*][b]Potions and meads:[/b] A notification when one wears off or can be drunk again.
+[/list]
+
+[size=5][b]Optional[/b][/size]
+
+[list]
+[*][b]Compact Mode:[/b] Short, icon-first text.
+[*][b]XP gains:[/b] In the stack, as numbers or percent toward the next level.
+[*][b]In-world XP popups:[/b] XP shown on your character, like damage numbers.
+[*][b]Pickups only:[/b] Keep the stack to pickup notifications.
+[/list]
+
+[size=5][b]Settings[/b][/size]
+
+Position presets: top left, near the crosshair or bottom right.
+
+Duration, number of notifications, icon size, font size and text color are configurable.
+
+[size=5][b]Compatibility[/b][/size]
+
+Explicit support for:
+
+[list]
+[*]FortifySkillsRedux
+[/list]
+
+Source code: [url=https://github.com/Krosshair/WireMods/tree/main/WiresNotificationOverhaul/src]WiresNotificationOverhaul on GitHub[/url]
+
+Development is AI-assisted.
+
+Donations: [url=https://ko-fi.com/krosshair]ko-fi.com/krosshair[/url]

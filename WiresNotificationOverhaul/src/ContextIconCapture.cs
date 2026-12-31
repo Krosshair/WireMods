@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
 using UnityEngine;
 
@@ -16,6 +18,153 @@ namespace WiresNotificationOverhaul
         private static float _fishCapturedAt;
 
         internal static Sprite CurrentStationIcon => _stationIcon;
+
+        // The item or piece the running action is about (eating,
+        // fuelling, loading a smelter), for the messages it shows.
+        [ThreadStatic] private static Sprite _subject;
+
+        internal static Sprite Subject => _subject;
+
+        // What to call putting something in, while the game's method for it
+        // runs: "Fueled", "Filled kiln" or "Loaded ballista" (Compact Mode, English).
+        [ThreadStatic] private static string _deposit;
+
+        internal static string Deposit => _deposit;
+
+        private static readonly string[] PlainNames = { "kiln", "oven", "cooking station" };
+
+        // The game says nothing when food goes into an oven or onto a cooking
+        // station. Say it in the stack, the way it says "Added" for a smelter.
+        [HarmonyPatch(typeof(CookingStation), "CookItem")]
+        private static class FoodIn
+        {
+            [HarmonyPrefix]
+            private static void Prefix(Humanoid user, ItemDrop.ItemData item, out int __state) =>
+                __state = user != null && user == Player.m_localPlayer
+                    ? user.GetInventory().CountItems(item.m_shared.m_name, -1, false) : 0;
+
+            // Counted, because it also succeeds when it only explains why the
+            // food does not belong there.
+            [HarmonyPostfix]
+            private static void Postfix(Humanoid user, ItemDrop.ItemData item, int __state)
+            {
+                if (__state > 0 && user.GetInventory().CountItems(item.m_shared.m_name, -1, false) < __state)
+                    NotificationSystem.TryHandleMessage(MessageHud.instance,
+                        MessageHud.MessageType.Center, "$msg_added " + item.m_shared.m_name,
+                        0, null, false);
+            }
+        }
+
+        [HarmonyPatch]
+        private static class Deposits
+        {
+            private static IEnumerable<MethodBase> TargetMethods()
+            {
+                yield return AccessTools.Method(typeof(Fireplace), "Interact");
+                yield return AccessTools.Method(typeof(Fireplace), "UseItem");
+                yield return AccessTools.Method(typeof(Smelter), "OnAddFuel");
+                yield return AccessTools.Method(typeof(Smelter), "OnAddOre");
+                yield return AccessTools.Method(typeof(CookingStation), "OnAddFuelSwitch");
+                yield return AccessTools.Method(typeof(CookingStation), "CookItem");
+                yield return AccessTools.Method(typeof(ShieldGenerator), "OnAddFuel");
+                yield return AccessTools.Method(typeof(Turret), "UseItem");
+            }
+
+            [HarmonyPrefix]
+            private static void Prefix(MonoBehaviour __instance, MethodBase __originalMethod, out string __state)
+            {
+                __state = _deposit;
+                // Ammunition loads the ballista, ore and food fill their station,
+                // and the rest is fuel.
+                bool ballista = __instance is Turret;
+                if (!ballista && __originalMethod.Name != "OnAddOre" &&
+                    __originalMethod.Name != "CookItem")
+                {
+                    _deposit = "Fueled";
+                    return;
+                }
+                Piece piece = __instance.GetComponent<Piece>();
+                if (piece == null || Localization.instance == null)
+                {
+                    _deposit = null;
+                    return;
+                }
+                string name = Localization.instance.Localize(piece.m_name).ToLower();
+                // "Charcoal kiln" is just the kiln, "stone oven" the oven.
+                foreach (string plain in PlainNames)
+                    if (name.EndsWith(" " + plain, StringComparison.Ordinal))
+                        name = plain;
+                _deposit = (ballista ? "Loaded " : "Filled ") + name;
+            }
+
+            [HarmonyFinalizer]
+            private static void Finalizer(string __state) => _deposit = __state;
+        }
+
+        private static void Enter(Sprite icon, out Sprite before)
+        {
+            before = _subject;
+            if (icon != null)
+                _subject = icon;
+        }
+
+        private static Sprite IconOf(ItemDrop.ItemData item)
+        {
+            Sprite[] icons = item?.m_shared?.m_icons;
+            return icons != null && item.m_variant < icons.Length
+                ? icons[item.m_variant] : null;
+        }
+
+        [HarmonyPatch]
+        private static class ItemActions
+        {
+            private static IEnumerable<MethodBase> TargetMethods()
+            {
+                yield return AccessTools.Method(typeof(Player), "EatFood");
+                yield return AccessTools.Method(typeof(Player), "CanEat");
+                yield return AccessTools.Method(typeof(Player), "CanConsumeItem");
+                yield return AccessTools.Method(typeof(Fireplace), "UseItem");
+            }
+
+            [HarmonyPrefix]
+            private static void Prefix(ItemDrop.ItemData item, out Sprite __state) =>
+                Enter(IconOf(item), out __state);
+
+            [HarmonyFinalizer]
+            private static void Finalizer(Sprite __state) => _subject = __state;
+        }
+
+        [HarmonyPatch(typeof(Fireplace), "Interact")]
+        private static class Fuelling
+        {
+            [HarmonyPrefix]
+            private static void Prefix(Fireplace __instance, out Sprite __state) =>
+                Enter(__instance.m_fuelItem != null
+                    ? IconOf(__instance.m_fuelItem.m_itemData) : null, out __state);
+
+            [HarmonyFinalizer]
+            private static void Finalizer(Sprite __state) => _subject = __state;
+        }
+
+        [HarmonyPatch]
+        private static class SmelterUse
+        {
+            private static IEnumerable<MethodBase> TargetMethods()
+            {
+                yield return AccessTools.Method(typeof(Smelter), "OnAddOre");
+                yield return AccessTools.Method(typeof(Smelter), "OnAddFuel");
+            }
+
+            [HarmonyPrefix]
+            private static void Prefix(Smelter __instance, out Sprite __state)
+            {
+                Piece piece = __instance.GetComponent<Piece>();
+                Enter(piece != null ? piece.m_icon : null, out __state);
+            }
+
+            [HarmonyFinalizer]
+            private static void Finalizer(Sprite __state) => _subject = __state;
+        }
 
         internal static bool TryTakeFishIcon(
             string raw, string localized, out Sprite sprite)

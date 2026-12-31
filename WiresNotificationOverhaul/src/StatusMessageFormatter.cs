@@ -82,40 +82,59 @@ namespace WiresNotificationOverhaul
                         return true;
             }
 
-            if (db.m_items != null)
+            // An equipped item can already be removed when its effect sends a
+            // stop message. Find that item by its effect definition, rather
+            // than guessing from phrases or an arbitrary status name.
+            foreach (ItemEffect entry in EffectsOfItems(db))
             {
-                // An equipped item can already be removed when its
-                // effect sends a stop message. Find that item by
-                // its effect definition, rather than guessing based
-                // on phrases or an arbitrary status name.
-                foreach (GameObject prefab in db.m_items)
-                {
-                    if (prefab == null)
-                        continue;
-                    ItemDrop drop = prefab.GetComponent<ItemDrop>();
-                    if (drop == null || drop.m_itemData == null ||
-                        drop.m_itemData.m_shared == null)
-                        continue;
-
-                    ItemDrop.ItemData data = drop.m_itemData;
-                    if (MatchEffect(data.m_shared.m_equipStatusEffect,
-                        raw, localized, Localize(data.m_shared.m_name),
-                        data.GetIcon(), true, out compactText, out icon))
-                        return true;
-
-                    if (MatchEffect(data.m_shared.m_consumeStatusEffect,
-                        raw, localized, null, null, false,
-                        out compactText, out icon))
-                        return true;
-
-                    if (MatchEffect(data.m_shared.m_setStatusEffect,
-                        raw, localized, null, null, false,
-                        out compactText, out icon))
-                        return true;
-                }
+                ItemDrop.ItemData data = entry.Item;
+                if (MatchEffect(entry.Effect, raw, localized,
+                    entry.Equipment ? Localize(data.m_shared.m_name) : null,
+                    entry.Equipment ? data.GetIcon() : null, entry.Equipment,
+                    out compactText, out icon))
+                    return true;
             }
 
             return false;
+        }
+
+        private struct ItemEffect
+        {
+            internal StatusEffect Effect;
+            internal ItemDrop.ItemData Item;
+            internal bool Equipment;
+        }
+
+        private static readonly List<ItemEffect> ItemEffects = new List<ItemEffect>();
+        private static ObjectDB _effectsFrom;
+
+        // The item effects that can say anything at all, listed once per loaded
+        // world: walking every item prefab on each message is far slower.
+        private static List<ItemEffect> EffectsOfItems(ObjectDB db)
+        {
+            if (_effectsFrom == db)
+                return ItemEffects;
+            _effectsFrom = db;
+            ItemEffects.Clear();
+            foreach (GameObject prefab in db.m_items)
+            {
+                ItemDrop drop = prefab != null ? prefab.GetComponent<ItemDrop>() : null;
+                ItemDrop.ItemData data = drop != null ? drop.m_itemData : null;
+                if (data?.m_shared == null)
+                    continue;
+                Keep(data.m_shared.m_equipStatusEffect, data, true);
+                Keep(data.m_shared.m_consumeStatusEffect, data, false);
+                Keep(data.m_shared.m_setStatusEffect, data, false);
+            }
+            return ItemEffects;
+        }
+
+        private static void Keep(StatusEffect effect, ItemDrop.ItemData item, bool equipment)
+        {
+            if (effect != null && !(string.IsNullOrWhiteSpace(effect.m_startMessage) &&
+                string.IsNullOrWhiteSpace(effect.m_stopMessage) &&
+                string.IsNullOrWhiteSpace(effect.m_repeatMessage)))
+                ItemEffects.Add(new ItemEffect { Effect = effect, Item = item, Equipment = equipment });
         }
 
         private static bool MatchEffect(StatusEffect effect,

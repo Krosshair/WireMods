@@ -68,8 +68,8 @@ namespace WiresNotificationOverhaul
         internal static UpdateState BeginUpdate(
             SEMan seman)
         {
-            if (!IsLocalPlayerSEMan(seman) ||
-                Tracked.Count == 0)
+            if (Tracked.Count == 0 ||
+                !IsLocalPlayerSEMan(seman))
                 return null;
 
             UpdateState state = Shared;
@@ -421,7 +421,12 @@ namespace WiresNotificationOverhaul
             float factor,
             out bool __state)
         {
+            // Both XP features are off by default: nothing to look up then.
             __state =
+                (WiresNotificationOverhaulPlugin.XpGainNotifications.Value ==
+                    WiresNotificationOverhaulPlugin.Toggle.On ||
+                 WiresNotificationOverhaulPlugin.InWorldXpPopups.Value ==
+                    WiresNotificationOverhaulPlugin.Toggle.On) &&
                 factor > 0f &&
                 skillType != Skills.SkillType.None &&
                 Player.m_localPlayer != null &&
@@ -436,6 +441,9 @@ namespace WiresNotificationOverhaul
             float factor,
             bool __state)
         {
+            if (!__state)
+                return;
+
             bool stack = WiresNotificationOverhaulPlugin.XpGainNotifications.Value ==
                 WiresNotificationOverhaulPlugin.Toggle.On;
             bool world = WiresNotificationOverhaulPlugin.InWorldXpPopups.Value ==
@@ -444,7 +452,7 @@ namespace WiresNotificationOverhaul
             if (stack && (skillType == Skills.SkillType.Run || skillType == Skills.SkillType.Jump) &&
                 WiresNotificationOverhaulPlugin.HideRunJumpXp.Value == WiresNotificationOverhaulPlugin.Toggle.On)
                 stack = false;
-            if (!__state || (!stack && !world))
+            if (!stack && !world)
                 return;
 
             Skills.SkillDef definition = null;

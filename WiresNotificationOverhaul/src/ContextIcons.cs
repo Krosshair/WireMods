@@ -1,11 +1,13 @@
 using System;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using UnityEngine;
 
 namespace WiresNotificationOverhaul
 {
-    // Preserve incoming icons. Add an icon only when Valheim gives us
-    // the exact referenced item/station, or its own Resting status icon.
-    // No guesses, scans, new textures, or notification-frame work.
+    // Preserve incoming icons. Add an icon only when the message or the
+    // action behind it names the item or station, or for Resting.
+    // No new textures or notification-frame work.
     internal static class ContextIcons
     {
         internal static Sprite Choose(
@@ -41,9 +43,51 @@ namespace WiresNotificationOverhaul
                 string.Equals(message, "Resting", StringComparison.OrdinalIgnoreCase))
                 return RestingIcon();
 
-            // No icon for "Dry", "Warming up", generic warnings,
-            // fishing failures, arbitrary mod messages, etc.
-            return null;
+            // "Added Wood", "You don't have any Coal": the named item.
+            Sprite named = ItemIcon(token);
+            if (named != null)
+                return named;
+
+            // "You are out of Arrows" names an ammo type: show the weapon.
+            if (token.StartsWith("$msg_outof $ammo_", StringComparison.Ordinal) &&
+                Player.m_localPlayer != null)
+            {
+                ItemDrop.ItemData weapon = Player.m_localPlayer.GetCurrentWeapon();
+                if (weapon != null)
+                    return weapon.GetIcon();
+            }
+
+            // Eating, fuelling and smelter messages; otherwise no icon.
+            return ContextIconCapture.Subject;
+        }
+
+        private static readonly Regex ItemToken =
+            new Regex(@"\$item_\w+", RegexOptions.Compiled);
+        private static readonly Dictionary<string, Sprite> Items =
+            new Dictionary<string, Sprite>();
+        private static ObjectDB _itemsFrom;
+
+        private static Sprite ItemIcon(string raw)
+        {
+            Match match = ItemToken.Match(raw);
+            ObjectDB db = ObjectDB.instance;
+            if (!match.Success || db == null)
+                return null;
+            // Listed once per loaded world.
+            if (_itemsFrom != db)
+            {
+                _itemsFrom = db;
+                Items.Clear();
+                foreach (GameObject prefab in db.m_items)
+                {
+                    ItemDrop drop = prefab != null ? prefab.GetComponent<ItemDrop>() : null;
+                    var shared = drop != null ? drop.m_itemData?.m_shared : null;
+                    if (shared?.m_icons != null && shared.m_icons.Length > 0 &&
+                        !Items.ContainsKey(shared.m_name))
+                        Items.Add(shared.m_name, shared.m_icons[0]);
+                }
+            }
+            return Items.TryGetValue(match.Value, out Sprite icon) ? icon : null;
         }
 
         private static Sprite RestingIcon()
