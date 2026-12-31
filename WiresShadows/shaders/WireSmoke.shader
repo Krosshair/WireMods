@@ -193,12 +193,11 @@ Shader "Wire/Smoke"
                     }
                 }
 
-                // per pixel ambient is added there instead
                 float3 ambient = 0;
                 if (!GEOM_TYPE_BRANCH_DETAIL)
                     ambient = _Lux_AmbientMode == 0 ? UNITY_LIGHTMODEL_AMBIENT.rgb : _Lux_AmbientMode == 1 ? LuxThreeColours(v.normal) : LuxSH(v.normal);
-                // GI's own is added per pixel: a card metres across crosses light and shade
-                o.ambient.rgb = lights + ambient * (1 - _WireGiCentre.w);
+                // GI at the corners, like the lamps; a puff of fire smoke, metres across and through the roof, per pixel
+                o.ambient.rgb = lights + (puff ? ambient * (1 - _WireGiCentre.w) : WireGiAround(world, 0, ambient));
                 o.ambient.w = 1;
                 #if !(defined(GEOM_TYPE_FROND) && defined(GEOM_TYPE_MESH))
                     if (!puff) o.ambient.w = WireSunShadow(world);
@@ -265,9 +264,7 @@ Shader "Wire/Smoke"
                 #endif
 
                 c += colour * i.ambient.rgb;
-                // per pixel: a card's corners can stick out through a roof into the open
-                float3 around = WireGiAround(i.world.xyz, mul((float3x3)UNITY_MATRIX_I_V, n), 0);
-                c += colour * around;
+                if (_WireSmoke > 0.5) c += colour * WireGiAround(i.world.xyz, 0, 0);
                 if (GEOM_TYPE_BRANCH_DETAIL)
                     c += colour * (_Lux_AmbientMode == 1 ? LuxThreeColours(n) : LuxSH(n)) * (1 - _WireGiCentre.w);
                 if (_EMISSION)

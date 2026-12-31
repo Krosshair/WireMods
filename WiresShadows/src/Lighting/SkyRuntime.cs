@@ -113,8 +113,6 @@ namespace WiresShadows
         readonly List<Vector4> movers = new List<Vector4>(), unshadowed = new List<Vector4>();
         int moversHash, moversShown;
         bool shifted;
-        // chunk passes still to be traced since a change in the world
-        int tracing;
         bool strayed;      // the windows have moved since everything was last traced where they are
         float movedAt;
         // Filling cells is work for both processors, so it is shared out over frames by columns of
@@ -854,12 +852,17 @@ namespace WiresShadows
         int[] rushed;
         bool resort;
         Vector3 focus;
+        readonly Plane[] view = new Plane[6]; // what the camera saw last
+        bool looked;
 
         float FromFocus(int k)
         {
             var (level, offset) = chunks[k];
             var l = levels[level];
-            return (((Vector3)(l.lo + offset) + Vector3.one * (Chunk / 2)) * l.spacing - focus).sqrMagnitude;
+            Vector3 middle = ((Vector3)(l.lo + offset) + Vector3.one * (Chunk / 2)) * l.spacing;
+            float far = (middle - focus).sqrMagnitude;
+            // what's in view goes first; what's behind you after all of it
+            return looked && !GeometryUtility.TestPlanesAABB(view, new Bounds(middle, Vector3.one * (Chunk * l.spacing))) ? far + 1e9f : far;
         }
 
         void OweAll(int light = 2)
@@ -1062,7 +1065,10 @@ namespace WiresShadows
         {
             focus = centre; // all of it, nearest you first
             OweAll();
-            tracing = chunks.Count * Slices;
+            // Each chunk is owed its own sets of rays. Counted as turns taken by all of them together, the chunks
+            // that take every other turn came up short and kept what they found before. All of it: the box is everywhere.
+            changedBox = new Bounds(Vector3.zero, Vector3.one * 1e7f);
+            for (int k = 0; k < chunks.Count; k++) retrace[k] = Slices;
         }
 
         // ---- the grid ----
@@ -1726,9 +1732,9 @@ namespace WiresShadows
                     var lo = Vector3Int.Max(s.at, l.lo);
                     var span = Vector3Int.Min(s.at + Vector3Int.one * Chunk, l.lo + l.count) - lo;
                     // (a probe with rays still to come has none to keep, so it waits its turn)
-                    if (tracing == 0) KeepOut(0, s.slice, ref lo, ref span);
-                    if (span.x > 0 && span.y > 0 && span.z > 0) Add(0, s.slice, false, !s.trace && tracing == 0, s.slice == 0 ? 2 : 0, lo, span, s.trace && tracing == 0);
-                    if (!s.trace && tracing == 0 && ++remembered % Remembered != 0) budget++;
+                    KeepOut(0, s.slice, ref lo, ref span);
+                    if (span.x > 0 && span.y > 0 && span.z > 0) Add(0, s.slice, false, !s.trace, s.slice == 0 ? 2 : 0, lo, span, s.trace);
+                    if (!s.trace && ++remembered % Remembered != 0) budget++;
                     show = true;
                     continue;
                 }
@@ -1751,16 +1757,14 @@ namespace WiresShadows
                 // the ray set moves on by one each time round
                 int set = turn[k]++ % Slices;
                 int lit = relit[k];
-                bool cached = tracing == 0 && retrace[k] == 0;
+                bool cached = retrace[k] == 0;
                 Vector3Int at = levels[c.level].lo + c.offset, size = Vector3Int.one * Chunk;
-                bool passing = !cached && tracing == 0;
-                if (tracing == 0) KeepOut(c.level, set, ref at, ref size);
+                bool passing = !cached;
+                KeepOut(c.level, set, ref at, ref size);
                 if (size.x > 0 && size.y > 0 && size.z > 0) Add(c.level, set, false, cached, lit, at, size, passing);
                 relit[k] = 0;
                 if (cached && ++remembered % Remembered != 0) budget++;
                 if (retrace[k] > 0) { retrace[k]--; show = true; }
-                // a change in the world is shown as it comes in; a change in the light once a round
-                if (tracing > 0) { tracing--; show = true; }
                 if (--owe[k] == 0) owing--;
                 if (wide > 0) wide--;
                 if (urgent)
@@ -1903,6 +1907,11 @@ namespace WiresShadows
         public void Frame(Camera camera, Color ambient, float strength, Color? sky = null)
         {
             apply.SetMatrix("_InvViewProj", View.InverseViewProjection(camera));
+            View.Planes(camera, view);
+            looked = true;
+            Matrix4x4 turned = camera.worldToCameraMatrix;
+            turned.SetColumn(3, new Vector4(0f, 0f, 0f, 1f));
+            apply.SetMatrix("_InvViewProjNear", (GL.GetGPUProjectionMatrix(camera.projectionMatrix, false) * turned).inverse);
             apply.SetVector("_Screen", size);
             apply.SetVector("_Ambient", (Vector4)ambient.linear);
             Shader.SetGlobalVector("_WireGiAmbient", (Vector4)ambient.linear);

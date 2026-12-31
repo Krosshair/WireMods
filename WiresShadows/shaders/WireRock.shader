@@ -40,7 +40,6 @@ Shader "Hidden/WireRock" {
 		_TriplanarScale ("Triplanar scale", Float) = 1
 		[MaterialToggle] _AddSnow ("Add Snow", Float) = 1
 		[MaterialToggle] _AddRain ("Add Rain", Float) = 1
-		_WireIsMarble ("", Float) = 0
 		_RippleDistance ("Noise distance", Float) = 0
 		_RippleFreq ("Noise freq", Float) = 1
 		// Valheim's casts from the back faces' side culled; the point lights' cached maps draw both (Instancing.FaceDraw)
@@ -310,7 +309,6 @@ float4 WireGrad_EmissiveTex(uint piece,float2 uv,float2 dx,float2 dy) { float4 s
 #else
 #define WIRE_GRAD_EmissiveTex(uv, dx, dy) _EmissiveTex.SampleGrad(sampler_EmissiveTex, (uv), (dx), (dy))
 #endif
-float _WireIsMarble;
 void frag(v2f i, out half4 outGBuffer0 : SV_Target0, out half4 outGBuffer1 : SV_Target1, out half4 outGBuffer2 : SV_Target2, out half4 outEmission : SV_Target3)
 			{
 				WireFadeClip(i.piece, i.pos.xy);
@@ -469,7 +467,7 @@ void frag(v2f i, out half4 outGBuffer0 : SV_Target0, out half4 outGBuffer1 : SV_
 				outGBuffer1.xyz = metal * (col - 0.04) + 0.04;
 				float3 diffuse = (-metal * 0.96 + 0.96) * col;
 				outGBuffer0 = float4(diffuse, 1);
-				outGBuffer2 = float4(nw * 0.5 + 0.5, _WireIsMarble != 0 ? 1.0 / 3 : 1); // the reflections look for it
+				outGBuffer2 = float4(nw * 0.5 + 0.5, 2.0 / 3); // a built surface: GI lights it by its shape (WireSkyApply)
 				outEmission = float4(glow * WIRE_EmissionColor.xyz + diffuse * amb, 1);
 			}
 			

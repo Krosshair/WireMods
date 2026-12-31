@@ -45,7 +45,6 @@ Shader "Hidden/WirePiece" {
 		_MiscFoldout ("# Misc. Settings", Float) = 0
 		[Enum(Off,0,Back,2)] _Cull ("Culling", Float) = 2
 		[MaterialToggle] _AddRain ("Add Rain", Float) = 1
-		_WireIsMarble ("", Float) = 0
 		[MaterialToggle] _AddSnow ("Add Snow", Int) = 1
 		[MaterialToggle] _MoveableObject ("Non-Static Object", Float) = 0
 		_UVOffset ("", Vector) = (0,0,0,0)
@@ -315,7 +314,6 @@ float4 WireGrad_EmissionMap(uint piece, float2 uv, float2 dx, float2 dy) { float
 #else
 #define WIRE_GRAD_EmissionMap(uv, dx, dy) _EmissionMap.SampleGrad(sampler_EmissionMap, (uv), (dx), (dy))
 #endif
-float _WireIsMarble;
 void frag(v2f i, bool front : SV_IsFrontFace, out half4 outGBuffer0 : SV_Target0, out half4 outGBuffer1 : SV_Target1, out half4 outGBuffer2 : SV_Target2, out half4 outEmission : SV_Target3)
 			{
 				WirePieceInst p = _WireInst[i.piece];
@@ -458,7 +456,7 @@ void frag(v2f i, bool front : SV_IsFrontFace, out half4 outGBuffer0 : SV_Target0
 				float4 n4 = float4(nw, 1);
 				float3 amb = max(float3(dot(unity_SHAr, n4), dot(unity_SHAg, n4), dot(unity_SHAb, n4)) + i.sh, 0);
 				outGBuffer0 = float4(diffuse, 1);
-				outGBuffer2 = float4(nw * 0.5 + 0.5, _WireIsMarble != 0 ? 1.0 / 3 : 1); // the reflections look for it
+				outGBuffer2 = float4(nw * 0.5 + 0.5, 2.0 / 3); // a built surface: GI lights it by its shape (WireSkyApply)
 				outEmission = float4(diffuse * amb + emission, 1);
 			}
 			

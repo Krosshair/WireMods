@@ -32,7 +32,6 @@ Shader "Hidden/WireCreature" {
 		[Enum(Off,0,Back,2)] _Cull ("Culling", Float) = 2
 		_Cutoff ("Alpha Cutoff", Range(0, 1)) = 0.5
 		[MaterialToggle] _AddRain ("Add Rain", Float) = 0
-		_WireIsMarble ("", Float) = 0
 	}
 
 	CGINCLUDE
@@ -165,7 +164,6 @@ float4 WireSample_MetallicGlossMap(uint piece,float2 uv) { float4 sampled = 0; [
 #define WIRE_SAMPLE_EmissionMap(uv) _EmissionMap.Sample(sampler_EmissionMap, (uv))
 #define WIRE_SAMPLE_MetallicGlossMap(uv) _MetallicGlossMap.Sample(sampler_MetallicGlossMap, (uv))
 #endif
-float _WireIsMarble;
 void frag(v2f i, bool front : SV_IsFrontFace, out half4 outGBuffer0 : SV_Target0, out half4 outGBuffer1 : SV_Target1, out half4 outGBuffer2 : SV_Target2, out half4 outEmission : SV_Target3)
 			{
 				float facing = front ? 1.0 : -1.0;
@@ -212,7 +210,7 @@ void frag(v2f i, bool front : SV_IsFrontFace, out half4 outGBuffer0 : SV_Target0
 				float4 n4 = float4(nw, 1);
 				float3 amb = max(float3(dot(unity_SHAr, n4), dot(unity_SHAg, n4), dot(unity_SHAb, n4)) + i.sh, 0);
 				outGBuffer0 = float4(diffuse, 1);
-				outGBuffer2 = float4(nw * 0.5 + 0.5, _WireIsMarble != 0 ? 1.0 / 3 : 1); // the reflections look for it
+				outGBuffer2 = float4(nw * 0.5 + 0.5, 1);
 				outEmission = float4(glow * WIRE_EmissionColor.rgb + amb * diffuse, 1);
 			}
 

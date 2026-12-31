@@ -18,6 +18,7 @@ Shader "Hidden/WireSkyApply"
         Texture2D<float> _WireSkyDepth;
         Texture2D<float4> _WireSkyNormal;
         float4x4 _InvViewProj;
+        float4x4 _InvViewProjNear; // the same, measured from the eye: far from the world's middle the other rounds coarsely
         float4 _Screen;          // pixels
         float4 _Ambient;
         float _WireMultiBounce;  // Multi-bounce AO is on
@@ -39,27 +40,28 @@ Shader "Hidden/WireSkyApply"
             return _WireMultiBounce > 0.5 ? max(v, ((v * a + b) * v + c) * v) : v;
         }
 
-        float3 World(int2 p, float d)
+        float3 FromEye(int2 p)
         {
-            float4 w = mul(_InvViewProj, float4((p + 0.5) / _Screen.xy * 2 - 1, d, 1));
+            float4 w = mul(_InvViewProjNear, float4((p + 0.5) / _Screen.xy * 2 - 1, _WireSkyDepth.Load(int3(p, 0)), 1));
             return w.xyz / w.w;
         }
 
         // The way off the surface as it is built, from the depth beside it (on each axis the neighbour on
         // the same face). The stored normal carries the normal map's tilt, and stepping off along that
         // walks the lookup up into a ledge or a tread, where only dark probes are.
-        float3 Built(int2 p, float3 at)
+        float3 Built(int2 p)
         {
+            float3 at = FromEye(p);
             float3 side[2];
             for (int i = 0; i < 2; i++)
             {
                 int2 step = i == 0 ? int2(1, 0) : int2(0, 1);
-                float3 a = World(p + step, _WireSkyDepth.Load(int3(p + step, 0))) - at;
-                float3 b = at - World(p - step, _WireSkyDepth.Load(int3(p - step, 0)));
+                float3 a = FromEye(p + step) - at;
+                float3 b = at - FromEye(p - step);
                 side[i] = dot(a, a) < dot(b, b) ? a : b;
             }
             float3 n = normalize(cross(side[0], side[1]));
-            return dot(n, _WorldSpaceCameraPos - at) < 0 ? -n : n;
+            return dot(n, at) > 0 ? -n : n;
         }
 
         float3 Change(float4 at)
@@ -69,10 +71,14 @@ Shader "Hidden/WireSkyApply"
             if (d <= 0) { _WireSkyShineOut[p.xy] = 1; return 0; }
             float4 world = mul(_InvViewProj, float4(at.xy / _Screen.xy * 2 - 1, d, 1));
             float3 surfaceAt = world.xyz / world.w;
-            float3 n = normalize(_WireSkyNormal.Load(p).xyz * 2 - 1);
+            float3 off = Built(p.xy);
+            // Pieces and rocks say so in the buffer's two spare bits (WirePiece, WireRock, WireRug): they are lit
+            // by the shape they're built in. By the bump map, each texture pixel came out its own brightness.
+            float4 stored = _WireSkyNormal.Load(p);
+            float3 n = abs(stored.a - 2.0 / 3) < 0.1 ? off : normalize(stored.xyz * 2 - 1);
             float3 m = reflect(normalize(surfaceAt - _WorldSpaceCameraPos), n);
             float3 light, mirrored;
-            float share = WireGiArrives(surfaceAt, Built(p.xy, surfaceAt), n, m, light, mirrored);
+            float share = WireGiArrives(surfaceAt, off, n, m, light, mirrored);
             const float3 grey = float3(0.2126, 0.7152, 0.0722);
             // under an open sky all the shine, in a shut room next to none
             float shine = saturate(dot(mirrored, grey) / max(dot(_Ambient.rgb, grey), 1e-4));

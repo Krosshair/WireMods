@@ -1,9 +1,15 @@
+## 1.1.5
+
+* Changed: with global illumination on, building pieces and rocks take its light by the shape they're built in, without their textures' bumps.
+* Changed: with global illumination on, smoke, mist, dust, rain and other particles are no longer shaded from one side to the other.
+* Fixed: with global illumination on, places further from you no longer keep old light after something there was built or broken.
+
 ## 1.1.4
 
 * Changed: with global illumination on, the light a lamp or fire throws back comes in as the lamp brightens.
 * Changed: with global illumination on, smoke, mist, dust and other particles are shaded by where their light comes from, lighter on one side than the other.
 * Fixed: a lamp or fire lighting up brightens gradually, over about a second, instead of popping on.
-* Fixed: a fire relit a moment after going out has its shadows at once.
+* Fixed: a relit fire has correct shadows at once, even if something was built or removed near it while it was out.
 
 ## 1.1.3
 

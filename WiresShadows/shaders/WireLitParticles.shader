@@ -158,8 +158,12 @@ Shader "Wire/LitParticles"
             o.sh = 0;
             #if defined(UNITY_PASS_FORWARDBASE)
                 #ifdef LIGHTPROBE_SH
-                    // (with GI on the ambient light is read per pixel: frag)
-                    if (_WireSmoke < 0.5 && _WireGiCentre.w <= 0) o.sh = ShadeSH9(float4(wn, 1));
+                    // GI at the corners; fire smoke's puffs read it per pixel (frag)
+                    if (_WireSmoke < 0.5)
+                    {
+                        float3 valheims = UNITY_LIGHTMODEL_AMBIENT.rgb;
+                        o.sh = max(0, ShadeSH9(float4(wn, 1)) + WireGiAround(wpos, 0, valheims) - valheims);
+                    }
                 #endif
                 #ifdef VERTEXLIGHT_ON
                     // Unity's vertex lights (Shade4PointLights), less the ones the main pass lights
@@ -310,12 +314,11 @@ Shader "Wire/LitParticles"
                 c += albedo * i.sh + _EmissionColor.rgb;
                 // the mod's point lights, lit at the corners (vertBase)
                 c += albedo * i.points;
-                // GI per pixel: a card metres across crosses light and shade
                 float fogAmount = FogAmount(i.fog);
-                if (puff || _WireGiCentre.w > 0)
+                if (puff)
                 {
                     float3 valheims = UNITY_LIGHTMODEL_AMBIENT.rgb;
-                    float3 around = WireGiAround(wpos, normal, valheims);
+                    float3 around = WireGiAround(wpos, 0, valheims);
                     #ifdef LIGHTPROBE_SH
                         c += albedo * max(0, ShadeSH9(float4(normal, 1)) + around - valheims);
                     #endif

@@ -102,7 +102,7 @@ Shader "Hidden/WireRug" {
 				float4 n4 = float4(nw, 1);
 				float3 amb = max(float3(dot(unity_SHAr, n4), dot(unity_SHAg, n4), dot(unity_SHAb, n4)) + i.sh, 0);
 				outGBuffer0 = float4(diffuse, 1);
-				outGBuffer2 = float4(nw * 0.5 + 0.5, 1);
+				outGBuffer2 = float4(nw * 0.5 + 0.5, 2.0 / 3); // a built surface: GI lights it by its shape (WireSkyApply)
 				outEmission = float4(diffuse * amb + _EmissionColor.rgb, 1);
 			}
 			ENDCG
