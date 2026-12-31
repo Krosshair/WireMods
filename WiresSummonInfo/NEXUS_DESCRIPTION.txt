@@ -1,0 +1,9 @@
+[size=6][b]Wire's Summon Info[/b][/size]
+
+Shows your summons as a bar and count under each summon staff. The bar can be turned off, and the number can show current, current/max or nothing.
+
+[img]https://raw.githubusercontent.com/Krosshair/WireMods/main/WiresSummonInfo/images/hotbar.png[/img]
+
+Disclaimer: development is AI assisted. Not fully human or AI.
+
+Donations: [url=https://ko-fi.com/krosshair]ko-fi.com/krosshair[/url]

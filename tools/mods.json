@@ -278,6 +278,14 @@
                                         "nexus_file_id":  null,
                                         "publish":  true
                                     },
+                 "WiresSummonInfo":  {
+                                   "thunderstore":  true,
+                                   "thunderstore_categories":  ["client-side", "mods"],
+                                   "hexium":  true,
+                                   "nexus_mod_id":  null,
+                                   "nexus_file_id":  null,
+                                   "publish":  true
+                               },
                  "WiresTinyToolTweaks":  {
                                              "thunderstore":  true,
                                              "thunderstore_categories":  [
