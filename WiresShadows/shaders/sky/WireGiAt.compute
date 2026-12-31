@@ -12,5 +12,5 @@ uint _WireAtCount;
 [numthreads(64, 1, 1)]
 void At(uint id : SV_DispatchThreadID)
 {
-    if (id < _WireAtCount) _WireLit[id] = float4(WireGiAround(_WireAt[id].xyz, _WireGiAmbient.rgb), 1);
+    if (id < _WireAtCount) _WireLit[id] = float4(WireGiAround(_WireAt[id].xyz, 0, _WireGiAmbient.rgb), 1);
 }

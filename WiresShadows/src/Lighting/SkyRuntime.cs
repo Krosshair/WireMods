@@ -42,7 +42,8 @@ namespace WiresShadows
 
         readonly RenderTexture open; // which probes each cell sees (WireSkyGrid, Open)
         readonly RenderTexture bare; // the first ring's, past the pieces that have boxes
-        readonly RenderTexture[,] volumes = new RenderTexture[2, 3]; // the baked probes per colour, and room to spread them
+        // the baked probes per colour, room to spread them, and what was shown when a lamp came on
+        readonly RenderTexture[,] volumes = new RenderTexture[3, 3];
         Vector4 size;                                           // the picture, in pixels
 
         // ---- what stands in the world ----
@@ -190,7 +191,7 @@ namespace WiresShadows
                 Level = Of("_Level"), Jobs = Of("_Jobs"), JobList = Of("_JobList"), Slice = Of("_Slice"), Fresh = Of("_Fresh"), Cached = Of("_Cached"), In = Of("_In"), Out = Of("_Out"), Hits = Of("_Hits"), HitTint = Of("_HitTint"), Parts = Of("_Parts"), Direct = Of("_Direct"), DirectOut = Of("_DirectOut"),
                 Moved = Of("_Moved"), Moving = Of("_Moving"), MovedLight = Of("_MovedLight"), MovedOut = Of("_MovedOut"), Struck = Of("_Struck"), FlashBounce = Of("_FlashBounce"), FlashNow = Of("_FlashNow"), BakeSize = Of("_BakeSize"), BakeLo = Of("_BakeLo"), BakeSpan = Of("_BakeSpan"),
                 Open = Of("_Open"), OpenBare = Of("_OpenBare"), Sees = Of("_Sees"), Part = Of("_Part"), PartLo = Of("_PartLo"), PartHi = Of("_PartHi"), BoxLo = Of("_BoxLo"), Reach = Of("_Reach"), ReachOut = Of("_ReachOut"), Near = Of("_Near"), Live = Of("_Live"), CloudCentre = Of("_WireCloudCentre"), CloudOffset = Of("_CloudOffset"), CloudAt = Of("_CloudAt"), CloudSeen = Of("_CloudSeen");
-            public static readonly int[] Pool = Of("_Pool0", "_Pool1", "_Pool2", "_Pool3"), Pools = Of("_WireGiPool0", "_WireGiPool1", "_WireGiPool2", "_WireGiPool3"), BakeTo = Of("_BakeR", "_BakeG", "_BakeB"), Baked = Of("_BakedR", "_BakedG", "_BakedB"),
+            public static readonly int[] Pool = Of("_Pool0", "_Pool1", "_Pool2", "_Pool3"), Pools = Of("_WireGiPool0", "_WireGiPool1", "_WireGiPool2", "_WireGiPool3"), BakeTo = Of("_BakeR", "_BakeG", "_BakeB"), Baked = Of("_BakedR", "_BakedG", "_BakedB"), Held = Of("_HeldR", "_HeldG", "_HeldB"),
                 CloudTextures = Of("_WireCloudTex", "_WireCloudRainTex", "_WireCloudRefractTex"),
                 CloudVectors = Of("_WireCloudCentre", "_WireCloudRadii", "_WireCloudClear", "_WireCloudRain", "_WireCloudRefract", "_CloudOffset", "_Time");
         }
@@ -316,7 +317,7 @@ namespace WiresShadows
             relit = new byte[chunks.Count];
             jobs = new ComputeBuffer(chunks.Count * 4, 12);
             var across = levels[0].count;
-            for (int i = 0; i < 2; i++)
+            for (int i = 0; i < 3; i++)
                 for (int c = 0; c < 3; c++)
                 {
                     volumes[i, c] = new RenderTexture(across.x, across.y, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
@@ -1141,9 +1142,10 @@ namespace WiresShadows
             NearLamps();
             bool recoloured = Recoloured();
             if (flickered) baked[0] = baked[1] = false;
+            bool fading = Fading();
             Walls();
             bool flashed = Flash();
-            if (recoloured || flickered || flashed || stepped || moved || (jumped && bakedAt[0] != levels[0].lo)) Bake();
+            if (recoloured || flickered || fading || flashed || stepped || moved || (jumped && bakedAt[0] != levels[0].lo)) Bake();
             flickered = false;
         }
 
@@ -1162,6 +1164,24 @@ namespace WiresShadows
 
         // Makes the texture again where probes changed, a ring's all of it when its window moved.
         // The spreads into solid probes reach a probe further each, so the box grows by that much.
+        // A lamp coming on: the picture goes from what was shown to what it is with the lamp, as far as
+        // the lamp itself has come. A second one starting on the way carries on from what shows then.
+        float come = 1f, came = 1f;
+        readonly Vector3Int[] heldAt = new Vector3Int[4]; // where each ring stood when it was held
+        public void Coming(float far) => come = far;
+        bool Fading()
+        {
+            if (!made || (come >= 1f && came >= 1f)) return false;
+            if (come < came)
+            {
+                for (int c = 0; c < 3; c++) Graphics.CopyTexture(volumes[0, c], volumes[2, c]);
+                for (int i = 0; i < levels.Length; i++) heldAt[i] = bakedAt[i];
+            }
+            came = come;
+            for (int i = 0; i < levels.Length; i++) baked[i] = false; // all made again, then blended
+            return true;
+        }
+
         void Bake()
         {
             made = true;
@@ -1197,6 +1217,9 @@ namespace WiresShadows
                 for (int i = 0; i < 2; i++)
                 {
                     for (int c = 0; c < 3; c++) grid.SetTexture(kSpread, Id.Baked[c], volumes[i, c]);
+                    for (int c = 0; c < 3; c++) grid.SetTexture(kSpread, Id.Held[c], volumes[2, c]);
+                    // the last pass writes what shows (a ring that has moved since has nothing to come from)
+                    grid.SetFloat("_Come", i == 1 && levels[level].lo == heldAt[level] ? came : 1f);
                     Run(kSpread, 1 - i, 1 + i);
                 }
             }

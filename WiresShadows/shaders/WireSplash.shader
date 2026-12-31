@@ -89,7 +89,7 @@ Shader "Wire/Splash"
             s_at = data.worldPos;
             #if !defined(SHADER_TARGET_SURFACE_ANALYSIS) && UNITY_SHOULD_SAMPLE_SH
                 float3 valheims = UNITY_LIGHTMODEL_AMBIENT.rgb; // the lamps Unity folds in beside it stay
-                float3 around = WireGiAround(data.worldPos, valheims);
+                float3 around = WireGiAround(data.worldPos, s.Normal, valheims);
                 gi.indirect.diffuse = max(0, gi.indirect.diffuse + (around - valheims) * s.Occlusion);
             #endif
             #if !defined(SHADER_TARGET_SURFACE_ANALYSIS)

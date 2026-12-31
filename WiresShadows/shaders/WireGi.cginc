@@ -226,15 +226,16 @@ float WireGiRead(float3 at, float3 n, float3 dir, float3 dir2, bool air, out flo
 // a point on a surface
 float WireGiArrives(float3 at, float3 n, float3 dir, float3 mirror, out float3 light, out float3 mirrored) { return WireGiRead(at, n, dir, mirror, false, light, mirrored); }
 
-// For particles, in place of Valheim's ambient light. Smoke and mist scatter light from every side, so
-// they get the light from all round. From inside something, the step out goes toward the camera: what
-// is seen has open air on that side.
-float3 WireGiAround(float3 at, float3 valheims)
+// For particles, in place of Valheim's ambient light: the light from all round, leaning by the sprite's
+// normal n, so the side toward the brighter light is the lighter one. Only the part of n across the
+// view counts: a sprite as a whole is no brighter or darker for it. From inside something, the step out
+// goes toward the camera: what is seen has open air on that side.
+float3 WireGiAround(float3 at, float3 n, float3 valheims)
 {
     [branch] if (_WireGiCentre.w <= 0) return valheims;
     float3 toward = _WorldSpaceCameraPos - at;
-    float3 light, unused;
-    float share = WireGiRead(at, toward / max(1, length(toward)), 0, 0, true, light, unused);
+    float3 eye = normalize(toward), light, unused;
+    float share = WireGiRead(at, toward / max(1, length(toward)), n - eye * dot(n, eye), 0, true, light, unused);
     return lerp(valheims, WireGiTinted(lerp(_WireGiSky.rgb, light, share)), _WireGiCentre.w);
 }
 

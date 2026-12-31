@@ -902,6 +902,20 @@ void Bake(uint3 id : SV_DispatchThreadID)
     _BakeB[to] = solid ? float4(0, 0, 0, 0) : Whole(slot, 2, lamps.b);
 }
 
+// A lamp coming on: from what was shown when it did (_Held) towards what there is now, _Come of the way.
+Texture3D<float4> _HeldR, _HeldG, _HeldB;
+float _Come;
+void Show(int3 to, float4 r, float4 g, float4 b)
+{
+    if (_Come < 1 && _HeldR[to].x >= 0) // (below nothing: it was inside something, with nothing to come from)
+    {
+        r = lerp(_HeldR[to], r, _Come);
+        g = lerp(_HeldG[to], g, _Come);
+        b = lerp(_HeldB[to], b, _Come);
+    }
+    _BakeR[to] = r; _BakeG[to] = g; _BakeB[to] = b;
+}
+
 [numthreads(4, 4, 4)]
 void Spread(uint3 id : SV_DispatchThreadID)
 {
@@ -909,7 +923,7 @@ void Spread(uint3 id : SV_DispatchThreadID)
     int3 at = _BakeLo + (int3)id;
     int3 up = int3(0, 0, _Level * 32), to = at + up;
     float4 r = _BakedR[to], g = _BakedG[to], b = _BakedB[to];
-    if (r.x >= 0) { _BakeR[to] = r; _BakeG[to] = g; _BakeB[to] = b; return; }
+    if (r.x >= 0) { Show(to, r, g, b); return; }
     static const int3 ways[6] = { int3(1, 0, 0), int3(-1, 0, 0), int3(0, 1, 0), int3(0, -1, 0), int3(0, 0, 1), int3(0, 0, -1) };
     float4 sr = 0, sg = 0, sb = 0;
     float n = 0;
@@ -920,9 +934,8 @@ void Spread(uint3 id : SV_DispatchThreadID)
         float4 v = _BakedR[c + up];
         if (v.x >= 0) { sr += v; sg += _BakedG[c + up]; sb += _BakedB[c + up]; n++; }
     }
-    _BakeR[to] = n > 0 ? sr / n : r;
-    _BakeG[to] = n > 0 ? sg / n : g;
-    _BakeB[to] = n > 0 ? sb / n : b;
+    if (n > 0) Show(to, sr / n, sg / n, sb / n);
+    else { _BakeR[to] = r; _BakeG[to] = g; _BakeB[to] = b; }
 }
 
 // The share of the sun that gets past Valheim's clouds over the ground round the player, for the

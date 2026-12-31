@@ -456,7 +456,7 @@ namespace WiresShadows
             _framePending = true;
         }
 
-        // Shadows that arrive for a lamp already lit fade in as quickly as lamps do (Hooks.cs, LampFade).
+        // Shadows that arrive for a lamp already lit fade in quickly.
         private void Update()
         {
             if (_wakeAtFrame != 0 && Time.frameCount >= _wakeAtFrame) { _wakeAtFrame = 0; WakeRenders(); }

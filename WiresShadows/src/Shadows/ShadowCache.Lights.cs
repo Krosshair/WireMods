@@ -294,9 +294,10 @@ namespace WiresShadows
             }
             // Its map is there from the first lit frame, at full strength: a shadow still fading in
             // under a light already on lets it through the walls for that moment.
+            if (!t.Ready) { t.Instant = true; s_justLit.Add(t); }
+            else if (t.DirtyFaces != 0) s_justLit.Add(t); // changed round it while it was out
             if (!t.Ready || t.Dirty || t.Face >= 0)
             {
-                if (!t.Ready) { t.Instant = true; s_justLit.Add(t); }
                 c.WakeAt(Time.frameCount + 1);
                 if (!t.Ready) return;
             }
@@ -315,8 +316,9 @@ namespace WiresShadows
             if (_active && main != null)
                 foreach (Tracked t in s_justLit)
                 {
-                    if (t.Light == null || t.Slot < 0 || t.Face >= 0 || !Shows(t, main)) continue;
-                    if (!t.Ready) RenderNow(t);
+                    if (t.Light == null || t.Slot < 0 || !Shows(t, main)) continue;
+                    if (!t.Ready) RenderNow(t); // one already part drawn is finished here
+                    else if (t.Face >= 0) continue;
                     // a map kept from before it went out: the sides that changed since
                     else for (int i = 0; i < 6 && t.DirtyFaces != 0; i++) RedrawFace(t);
                 }

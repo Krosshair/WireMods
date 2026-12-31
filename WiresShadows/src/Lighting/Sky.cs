@@ -594,11 +594,18 @@ namespace WiresShadows
             // what each shines this frame, flicker and all, and where its shadow cube is
             s_now.Clear();
             s_mapsNow.Clear();
-            foreach (Light light in s_lamps)
+            float come = 1f; // how far the least far of the lamps coming on has come
+            for (int i = 0; i < s_lamps.Count; i++)
             {
-                s_now.Add(light && light.isActiveAndEnabled ? (Vector4)(light.color * light.intensity).linear : Vector4.zero);
+                Light light = s_lamps[i];
+                bool on = light && light.isActiveAndEnabled;
+                s_now.Add(on ? (Vector4)(light.color * light.intensity).linear : Vector4.zero);
                 Map(light, s_mapsNow);
+                // Valheim grows a lamp's range as it lights it (s_points: two a lamp, its full range first)
+                float full = s_points[2 * i].w;
+                if (on && light.range < full && ShadowCache.ComingOn(light, player)) come = Mathf.Min(come, light.range / full);
             }
+            s_run.Coming(come);
             s_run.Live(s_now);
             s_run.Maps(s_mapsNow);
         }
@@ -628,14 +635,15 @@ namespace WiresShadows
         {
             if (!light || !light.isActiveAndEnabled) return;
             Vector3 at = light.transform.position;
-            if ((at - player).sqrMagnitude > (48f + light.range) * (48f + light.range)) return;
+            float range = ShadowCache.FullRange(light); // one just lit is still growing
+            if ((at - player).sqrMagnitude > (48f + range) * (48f + range)) return;
             // a flickering light's steady strength, not this frame's
             var flicker = ShadowCache.FlickerOf(light);
             // where it hangs, whether it sways or not (StationaryFireFlicker)
             if (flicker) { Vector3 hung = HungAt(flicker); at = light.transform.parent ? light.transform.parent.TransformPoint(hung) : hung; }
             float intensity = flicker ? ShadowCache.FlickerBaseIntensity(flicker) : light.intensity;
             if (intensity <= 0f) return;
-            into.Add(new Vector4(at.x, at.y, at.z, light.range));
+            into.Add(new Vector4(at.x, at.y, at.z, range));
             into.Add((Vector4)(light.color * intensity).linear);
         }
 

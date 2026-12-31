@@ -266,7 +266,7 @@ Shader "Wire/Smoke"
 
                 c += colour * i.ambient.rgb;
                 // per pixel: a card's corners can stick out through a roof into the open
-                float3 around = WireGiAround(i.world.xyz, 0);
+                float3 around = WireGiAround(i.world.xyz, mul((float3x3)UNITY_MATRIX_I_V, n), 0);
                 c += colour * around;
                 if (GEOM_TYPE_BRANCH_DETAIL)
                     c += colour * (_Lux_AmbientMode == 1 ? LuxThreeColours(n) : LuxSH(n)) * (1 - _WireGiCentre.w);

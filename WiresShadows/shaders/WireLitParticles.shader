@@ -315,7 +315,7 @@ Shader "Wire/LitParticles"
                 if (puff || _WireGiCentre.w > 0)
                 {
                     float3 valheims = UNITY_LIGHTMODEL_AMBIENT.rgb;
-                    float3 around = WireGiAround(wpos, valheims);
+                    float3 around = WireGiAround(wpos, normal, valheims);
                     #ifdef LIGHTPROBE_SH
                         c += albedo * max(0, ShadeSH9(float4(normal, 1)) + around - valheims);
                     #endif

@@ -1167,6 +1167,22 @@ namespace WiresShadows
         private static readonly AccessTools.FieldRef<LightLod, float> BaseRange =
             AccessTools.FieldRefAccess<LightLod, float>("m_baseRange");
 
+        // A lamp's range once it has come on (LightLod grows it from nothing as it lights it)
+        internal static float FullRange(Light light)
+        {
+            LightLod lod = light.GetComponent<LightLod>();
+            float r = lod != null && lod.m_lightLod ? BaseRange(lod) : 0f;
+            return r > 0f ? r : light.range;
+        }
+
+        // below its full range and on the way up: LightLod grows the ones within its distance of you
+        internal static bool ComingOn(Light light, Vector3 player)
+        {
+            LightLod lod = light.GetComponent<LightLod>();
+            return lod != null && lod.m_lightLod &&
+                (light.transform.position - player).sqrMagnitude < lod.m_lightDistance * lod.m_lightDistance;
+        }
+
         private static float Range(Tracked t)
         {
             if (t == null || t.Light == null) return 0f;

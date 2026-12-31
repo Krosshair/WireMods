@@ -120,23 +120,6 @@ namespace WiresShadows
         private static void Postfix(GameObject __result) => ShadowCache.ItemAttached(__result);
     }
 
-    // Valheim fades a lamp in and out over a second; here its steps are taken FadeSeconds long.
-    [HarmonyPatch(typeof(LightLod), "UpdateLoop", MethodType.Enumerator)]
-    internal static class LampFade
-    {
-        private static float Step() => Time.deltaTime / (Plugin.UseShader.Value ? Plugin.FadeSeconds : 1f);
-
-        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> code)
-        {
-            var real = AccessTools.PropertyGetter(typeof(Time), nameof(Time.deltaTime));
-            foreach (CodeInstruction i in code)
-            {
-                if (i.Calls(real)) i.operand = AccessTools.Method(typeof(LampFade), nameof(Step));
-                yield return i;
-            }
-        }
-    }
-
     [HarmonyPatch(typeof(LightLod), "Awake")]
     internal static class LightLodAwake
     {
@@ -165,6 +148,19 @@ namespace WiresShadows
         }
 
         private static void Postfix() => Sky.LightsChanged();
+    }
+
+    // Valheim grows a lamp from nothing over a second the first time it lights it, but one put out
+    // keeps its range and is back at full at once. Set back, it comes on the same way every time.
+    [HarmonyPatch(typeof(LightLod), "OnDisable")]
+    internal static class LampRelight
+    {
+        private static void Postfix(LightLod __instance, Light ___m_light)
+        {
+            if (!Plugin.UseShader.Value || !__instance.m_lightLod || !___m_light) return;
+            ___m_light.range = 0f;
+            ___m_light.enabled = false;
+        }
     }
 
     [HarmonyPatch(typeof(LightFlicker), "OnEnable")]
