@@ -6,6 +6,7 @@
 * Fixed: with Voice chat off, voices weren't muffled at all. The voice chat mod's own muffling now works.
 * Fixed: creature calls, attacks and many other sounds were far too quiet a few steps away. With Realistic distance, how far off something is no longer makes it quieter than Valheim has it, and past Valheim's range sounds now fade as they would in the open, instead of twice as fast.
 * Fixed: hearths and other large sources could be heard through walls, especially walls of several pieces or ones they reach into. A fire now also sounds from its flames, not from the whole of what holds them.
+* Changed: fires with a short range in Valheim, such as the iron fire pit, are no longer turned down a second time.
 * Changed: several of the same looping sound, such as two bubbling cauldrons, start spread evenly through the recording instead of at random points, so they don't play in step.
 * Fixed: with HRTF on, stereo sounds such as the wind sounded smeared and swirled as you turned.
 * New icon.

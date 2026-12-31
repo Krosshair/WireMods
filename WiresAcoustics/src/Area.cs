@@ -181,20 +181,13 @@ namespace WiresAcoustics
         // Once per sound: what it belongs to and that thing's box (cached per object).
         internal static void Measure(AcousticFilter f, Transform sound)
         {
-            // Re-apply after a mod toggle (ReleaseAll resets SourceLevel),
-            // without rescanning geometry or reading collider bounds.
-            if (f.AreaKnown)
-            {
-                if (f.FireLoop) f.SourceLevel = FireLevelFromRange(f.AuthoredMaxDistance);
-                return;
-            }
+            // Measured already: no rescanning geometry or reading collider bounds.
+            if (f.AreaKnown) return;
             f.AreaKnown = true;
             Transform owner = f.ShapeRoot != null ? f.ShapeRoot : NearestOwner(sound);
             bool fire = owner != null && owner.GetComponent<Fireplace>() != null &&
                         sound.IsChildOf(owner) && f.Source != null && f.Source.loop;
-            if (f.FireLoop && !fire) f.SourceLevel = 1f;
             f.FireLoop = fire;
-            if (fire) f.SourceLevel = FireLevelFromRange(f.AuthoredMaxDistance);
 
             // A reused sound can change owner, or its original owner can lose
             // its colliders. Never let an earlier measured box silently leak
@@ -476,19 +469,6 @@ namespace WiresAcoustics
                         else { combined = new Bounds(p, Vector3.zero); have = true; }
                     }
         }
-
-        // The game's authored AudioSource.maxDistance is a design range, not
-        // an absolute SPL measurement. Relative source amplitude is scaled
-        // linearly with that range (inverse-distance law); at the same
-        // listener distance, a 3 m fire is 20log10(3/10) = -10.46 dB
-        // relative to a 10 m full-size reference. No collider-size guessing,
-        // no arbitrary additional -18 dB clamp, no per-clip voice selection.
-        // >=10 m stays at the game's own level, not artificially boosted.
-        // Invalid ranges preserve authored volume, rather than mute a source.
-        private const float ReferenceFireRange = 10f;
-        private static float FireLevelFromRange(float authoredRange) =>
-            authoredRange > 0f && !float.IsNaN(authoredRange) ?
-                Mathf.Min(1f, authoredRange / ReferenceFireRange) : 1f;
 
         // Share of all around (0 a point, 1 surrounding you) a shape this wide covers from here.
         internal static float WidthAt(float radius, float dist) =>

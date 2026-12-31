@@ -878,10 +878,6 @@ namespace WiresAcoustics
         private AudioRolloffMode m_origMode;
         private AnimationCurve m_origCurve;
         private float m_origMin, m_origMax, m_origDoppler;
-        // Actual sound range authored in Valheim's AudioSource, even after
-        // Realistic distance temporarily expands Unity's maxDistance.
-        internal float AuthoredMaxDistance => m_physical ? m_origMax :
-            Source != null ? Source.maxDistance : 0f;
         internal bool FireLoop;
         // A line source (the sea along its shore): spreads over a cylinder, not a sphere, so it drops
         // 3 dB per doubling of distance instead of 6 (Hong Kong EPD, noise basics). As Unity's custom
@@ -929,7 +925,9 @@ namespace WiresAcoustics
                 m_origMin = Source.minDistance;
                 m_origMax = Source.maxDistance;
                 m_origDoppler = Source.dopplerLevel;
-                float min = Mathf.Max(.5f, Carry(m_origMode, m_origCurve, m_origMin, m_origMax)), max = min * 200f;
+                // Valheim's own range, also for a player sound PlayerSounds had to give a wider one
+                float min = Mathf.Max(.5f, Carry(m_origMode, m_origCurve,
+                    ConvertedPlayer ? OldPlayerMin : m_origMin, ConvertedPlayer ? OldPlayerMax : m_origMax)), max = min * 200f;
                 if (m_origDoppler != 0f) Source.dopplerLevel = 0f;
                 if (m_origMin != min) Source.minDistance = min;
                 if (m_origMax != max) Source.maxDistance = max;
