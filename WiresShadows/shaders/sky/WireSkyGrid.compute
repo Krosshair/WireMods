@@ -11,6 +11,7 @@
 #pragma kernel MoveClear
 #pragma kernel MoveBounce
 #pragma kernel Clouds
+#pragma kernel Connect
 #pragma kernel Open
 
 #include "WireFalloff.cginc"
@@ -128,13 +129,6 @@ uint DataSlot(int level, int3 q)
     return (uint)_DataCount[level].w + w.x + size.x * (w.y + size.y * w.z);
 }
 
-// what a cell sees of the probes is only worked out among the probes themselves, 4 cells a probe
-bool Among(int level, int3 c)
-{
-    int3 r = c - (int3)_ProbeLo[level].xyz * 4;
-    return all(r >= 0) && all(r < (int3)_ProbeCount[level].xyz * 4);
-}
-
 // How much of the light from all round leaves stop, against what their area would. Valheim's shade is
 // as bright under trees as in the open, but its Black Forest weather has it 16% darker than clear
 // weather: at this a grown beech canopy takes that much off. The sun
@@ -245,47 +239,55 @@ uint Nudge(int level, int3 q)
     return 0;
 }
 
-bool Stand(int level, int3 q, out float3 at)
+bool Stood(int level, int3 q, uint code, out float3 at)
 {
-    uint code = InProbes(level, q) ? _Spot[Slot(level, q)] : 0;
     at = Nudged(level, q, code);
-    if (!Solid(level, at)) return true;
     code &= NUDGED - 1;
-    if (code < 2) return false;
+    if (code == 0) return !Solid(level, at);
+    if (code == 1) return false;
     code -= 2;
     float far = code >= 27 ? 1.5 : 1;
     code %= 27;
     at += (float3(code % 3, (code / 3) % 3, code / 9) - 1) * (_CellLo[level].w * far);
     return !Solid(level, at);
 }
+bool Stand(int level, int3 q, out float3 at) { return Stood(level, q, InProbes(level, q) ? _Spot[Slot(level, q)] : 0, at); }
 
-// A probe inside something is read by surfaces up to a probe and a half away. It moves out, a cell
-// or one and a half, only if the air within that reach is all to one side of it: out of a floor, a
-// wall face or a corner. With air on both sides it would answer for both, so it stays shut and no
-// light or dark is carried through.
+// Where a probe stands: the middle of its square of the grid, or if that is in something, the nearest air
+// beside it. A beam, a post or a thin wall is no reason to lose it: which surfaces it may light from there
+// is settled by its connections (Connect).
+// Open air, not something's inside. Models are hollow to the voxels, so a probe in a barrel or a rock
+// passed for one in the open and handed its darkness to whatever saw it: from open air the way runs
+// clear for a probe's spacing (four cells) one way at least.
+bool Room(int level, float3 w)
+{
+    if (Solid(level, w)) return false;
+    int3 c = (int3)floor(w / _CellLo[level].w);
+    for (int side = 0; side < 6; side++)
+    {
+        int3 way = 0;
+        way[side / 2] = side & 1 ? -1 : 1;
+        bool clear = true;
+        for (int i = 1; i <= 4 && clear; i++) clear = !InCells(level, c + way * i) || Kind(level, c + way * i) == 0;
+        if (clear) return true;
+    }
+    return false;
+}
+
 uint Where(int level, int3 q)
 {
     uint nudge = Nudge(level, q);
     float3 from = Nudged(level, q, nudge);
-    if (!Solid(level, from)) return nudge;
+    if (Room(level, from)) return nudge;
     float cell = _CellLo[level].w;
-    int3 way = 0;
-    for (int axis = 0; axis < 3; axis++)
-    {
-        int3 e = int3(axis == 0, axis == 1, axis == 2);
-        bool up = false, down = false;
-        for (int k = 1; k <= 6; k++)
-        {
-            up = up || !Solid(level, from + e * (cell * k));
-            down = down || !Solid(level, from - e * (cell * k));
-        }
-        if (up && down) return nudge | 1;
-        if (!Solid(level, from + e * cell) || !Solid(level, from + e * (cell * 1.5))) way += e;
-        if (!Solid(level, from - e * cell) || !Solid(level, from - e * (cell * 1.5))) way -= e;
-    }
-    if (all(way == 0)) return nudge | 1;
     for (int far = 0; far < 2; far++)
-        if (!Solid(level, from + way * (cell * (1 + 0.5 * far)))) return nudge | (2 + (way.x + 1) + 3 * (way.y + 1) + 9 * (way.z + 1) + 27 * far);
+        for (int sides = 1; sides <= 3; sides++)
+            for (int c = 0; c < 27; c++)
+            {
+                int3 way = int3(c % 3, (c / 3) % 3, c / 9) - 1;
+                if (dot(abs(way), 1) != sides) continue;
+                if (Room(level, from + way * (cell * (1 + 0.5 * far)))) return nudge | (2 + c + 27 * far);
+            }
     return nudge | 1;
 }
 
@@ -302,22 +304,24 @@ int _Moved;
 int _Struck;
 
 static bool s_on; // a ray going on: only what was thrown back there, not the sun and lamps arriving
+static bool s_ownSun; // the spot asks for its own sun: not what reaches the probes round it
 
 // what one level's probes say falls on a surface: a column each for sun, sky and lamps
-Texture3D<uint> _Sees; // _Open read back: which of the probes round a cell it sees
+// A probe's connections (Connect): of the cells round it, which its light gets to. q: one of the probes
+// round the cell.
+StructuredBuffer<uint> _Conn;
+bool Gets(int level, int3 q, int3 cell)
+{
+    int3 r = cell - q * 4 + 2;
+    return (_Conn[Slot(level, q) * 16 + (r.z * 8 + r.y) / 4] >> ((r.y & 3) * 8 + r.x)) & 1;
+}
 
 void Gather(int level, float3 surface, float3 n, out float3 sun, out float3 sky, out float3 lamp)
 {
     float cell = _CellLo[level].w, spacing = _ProbeLo[level].w;
-    float3 p = surface;
-    for (int s = 0; s < 4; s++)
-    {
-        p += n * cell * 0.5;
-        if (!Solid(level, p)) break;
-    }
-    // only the probes that spot sees: the others are past a wall or a roof, in other light
-    int3 spot = (int3)floor(p / cell), size = (int3)_ProbeCount[level].xyz * 4;
-    uint sees = Among(level, spot) ? _Sees.Load(int4(Wrap(spot, size) + int3(0, 0, level * size.z), 0)) : 255;
+    float3 p = surface + n * cell * 0.5;
+    // only the probes whose light gets to that spot: the others are past a wall or a roof
+    int3 spot = (int3)floor(p / cell);
     float3 g = p / spacing - 0.5;
     int3 base = (int3)floor(g);
     float3 f = g - base;
@@ -327,7 +331,7 @@ void Gather(int level, float3 surface, float3 n, out float3 sun, out float3 sky,
     {
         int3 o = int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
         int3 q = base + o;
-        if (((sees >> i) & 1) == 0 || !InProbes(level, q)) continue;
+        if (!InProbes(level, q) || !Gets(level, q, spot)) continue;
         float3 stands;
         if (!Stand(level, q, stands)) continue;
         float3 w3 = lerp(1 - f, f, (float3)o);
@@ -338,7 +342,7 @@ void Gather(int level, float3 surface, float3 n, out float3 sun, out float3 sky,
         weight += w;
         if (_Moved != 0) continue;
         Lit r = Unpack(_In[k]), g_ = Unpack(_In[k + 1]), b = Unpack(_In[k + 2]);
-        sun += (Sides(r.sun, g_.sun, b.sun, n) + (s_on ? 0 : float3(Straight(First(dr), n), Straight(First(dg), n), Straight(First(db), n)))) * w;
+        sun += (Sides(r.sun, g_.sun, b.sun, n) + (s_on || s_ownSun ? 0 : float3(Straight(First(dr), n), Straight(First(dg), n), Straight(First(db), n)))) * w;
         sky += Sides(r.sky, g_.sky, b.sky, n) * w;
         lamp += Sides(r.lamp, g_.lamp, b.lamp, n) * w;
     }
@@ -648,7 +652,6 @@ void Returned(uint code, int3 q, float3 from, out float3 sun, out float3 sky, ou
         // what lies the ray's own way (half ground) would dim every field.
         float3 sunUp, skyUp, lampUp;
         Gather(by, middle, float3(0, 1, 0), sunUp, skyUp, lampUp);
-        sky = max(sky, saturate(skyUp));
         s_on = false;
         sun *= through; sky *= through; lamp *= through;
         return;
@@ -657,7 +660,16 @@ void Returned(uint code, int3 q, float3 from, out float3 sun, out float3 sky, ou
     float glow = Glow(level, middle);
     float3 back = Paint(level, middle) * through;
     if (glow > 0) { lamp = back * glow; return; }
+    s_ownSun = true;
     Gather(Lights(middle), middle + n * cell * 0.5, n, sun, sky, lamp);
+    s_ownSun = false;
+    // The sun on the spot itself: a ray from it. The probes round it may stand in sun it is shaded from.
+    float facing = dot(n, _ToSun);
+    if (_SunUp != 0 && facing > 0)
+    {
+        float t, open; float3 way, tint;
+        if (Trace(middle + n * cell * 0.55, _ToSun, REACH, 0, t, way, open, tint) == 0) sun += facing * open * tint;
+    }
     sun *= back; sky *= back; lamp *= back;
 }
 
@@ -721,18 +733,15 @@ void Probes(uint3 group : SV_GroupID, uint ray : SV_GroupIndex)
     // One probe's rays are few for a small window or doorway, and neighbours that happen to differ
     // show as patches: each is read together with the probes beside it that it sees.
     static const int3 beside[6] = { int3(1, 0, 0), int3(-1, 0, 0), int3(0, 1, 0), int3(0, -1, 0), int3(0, 0, 1), int3(0, 0, -1) };
-    // Two probes see each other if the cell halfway between them sees both (the Open kernel; the
-    // eight bits are the probes round a cell). One just come into the window has only its own yet.
+    // Two probes are connected where the light of both gets to the cell halfway between them. One just
+    // come into the window has only its own yet.
     uint sees = 0;
     if (_Fresh == 0 && open)
     {
-        int3 size = (int3)_ProbeCount[_Level].xyz * 4;
         for (int i = 0; i < 6; i++)
         {
             int3 halfway = q * 4 + 2 + beside[i] * 2;
-            uint axis = i / 2, both = 1u | (1u << (1u << axis));
-            if (InProbes(_Level, q + beside[i]) && Among(_Level, halfway)
-                && (_Sees.Load(int4(Wrap(halfway, size) + int3(0, 0, _Level * size.z), 0)) & both) == both) sees |= 1u << i;
+            if (InProbes(_Level, q + beside[i]) && Gets(_Level, q, halfway) && Gets(_Level, q + beside[i], halfway)) sees |= 1u << i;
         }
     }
     for (int c = 0; c < 3; c++)
@@ -827,7 +836,8 @@ void MoveBounce(uint3 group : SV_GroupID, uint ray : SV_GroupIndex)
     }
 }
 
-// A texel a probe, in the window's own order so the texture can be filtered. One inside a wall or
+// A texel a probe, at its place in the world wrapped to the window's size, so a probe's light is
+// written once and stays put while the window moves over it. One inside a wall or
 // floor is marked, then takes what its open neighbours hold, so reading close to a surface doesn't
 // pull in nothing.
 float4 Whole(uint k, int c, float lamps)
@@ -897,7 +907,7 @@ void Bake(uint3 id : SV_DispatchThreadID)
     float3 stands;
     bool solid = !Stand(_Level, q, stands);
     uint slot = Slot(_Level, q) * 3;
-    int3 to = at + int3(0, 0, _Level * 32);
+    int3 to = Wrap(q, _BakeSize) + int3(0, 0, _Level * 32);
     float3 lamps = solid ? 0 : Now(q, slot / 3);
     _BakeR[to] = solid ? float4(-1, 0, 0, 0) : Whole(slot, 0, lamps.r);
     _BakeG[to] = solid ? float4(0, 0, 0, 0) : Whole(slot, 1, lamps.g);
@@ -923,7 +933,7 @@ void Spread(uint3 id : SV_DispatchThreadID)
 {
     if (any((int3)id >= _BakeSpan)) return;
     int3 at = _BakeLo + (int3)id;
-    int3 up = int3(0, 0, _Level * 32), to = at + up;
+    int3 up = int3(0, 0, _Level * 32), lo = (int3)_ProbeLo[_Level].xyz, to = Wrap(lo + at, _BakeSize) + up;
     float4 r = _BakedR[to], g = _BakedG[to], b = _BakedB[to];
     if (r.x >= 0) { Show(to, r, g, b); return; }
     static const int3 ways[6] = { int3(1, 0, 0), int3(-1, 0, 0), int3(0, 1, 0), int3(0, -1, 0), int3(0, 0, 1), int3(0, 0, -1) };
@@ -933,8 +943,9 @@ void Spread(uint3 id : SV_DispatchThreadID)
     {
         int3 c = at + ways[i];
         if (any(c < 0) || any(c >= _BakeSize)) continue;
-        float4 v = _BakedR[c + up];
-        if (v.x >= 0) { sr += v; sg += _BakedG[c + up]; sb += _BakedB[c + up]; n++; }
+        int3 beside = Wrap(lo + c, _BakeSize) + up;
+        float4 v = _BakedR[beside];
+        if (v.x >= 0) { sr += v; sg += _BakedG[beside]; sb += _BakedB[beside]; n++; }
     }
     if (n > 0) Show(to, sr / n, sg / n, sb / n);
     else { _BakeR[to] = r; _BakeG[to] = g; _BakeB[to] = b; }
@@ -984,111 +995,150 @@ void Clouds(uint3 id : SV_DispatchThreadID)
     _CloudSeen[id.x] = light;
 }
 
-// Which of the eight probes round each cell it has a clear line to, a bit each (0: a solid cell, or
-// one that sees none). Surfaces read only those, so a probe past a wall or roof lights nothing this side.
-RWTexture3D<uint> _Open;
-// The same for the first ring's surfaces with building pieces out of the way: those they test against
-// the pieces' boxes themselves (WireGi.cginc). Kind 1 is a piece that has boxes, 3 everything else solid.
-RWTexture3D<uint> _OpenBare;
+// A probe's connections: which of the cells round it (8 a side, as far as it has any say) its light gets
+// to, through the air, from where it stands. A wall stops it; round a wall's end, a post or anything else
+// it goes, so nothing but what really separates draws a line. Surfaces (WireGi.cginc) and the probes
+// themselves read these. A bit a cell: 16 words a probe, x in a byte, y 0-3 or 4-7 in a word, then z.
+RWStructuredBuffer<uint> _ConnOut;
+StructuredBuffer<uint> _Links; // between which neighbouring cells something stands (WireSkyFill)
 
-groupshared float4 s_stand[8];   // where the block's probes stand, in cells; w 0: shut in something
-
-// The top two cells of the ground step up and down a slope and would hide from one cell what the
-// next one sees, in squares. Deeper earth and everything built shut a probe off.
-bool Shuts(int level, int3 c, bool bare)
+// whether something stands between a cell and the next one along axis (WireSkyFill's links)
+bool Walled(int level, int3 low, int axis)
 {
-    if (!InCells(level, c)) return false;
-    uint k = Kind(level, c);
-    if (bare && k == 1) return false;
-    if (k != 2) return k != 0;
-    int3 above = c + int3(0, 2, 0);
-    return !InCells(level, above) || Kind(level, above) == 2;
+    int3 size = (int3)_CellSize[level].xyz;
+    int3 at = Wrap(low, size);
+    uint f = at.x + size.x * (at.y + size.y * at.z);
+    return (_Links[(uint)_CellSize[level].w * 2 + (f >> 3)] >> ((f & 7) * 4 + axis)) & 1;
 }
 
-// from the middle of a cell to a point, cell by cell
-bool Reaches(int level, int3 c, float3 to, bool bare)
+[numthreads(64, 1, 1)]
+void Connect(uint3 id : SV_DispatchThreadID)
 {
-    float3 d = to - (c + 0.5);
-    float len = length(d);
-    d /= max(len, 1e-4);
-    float3 inv = 1.0 / max(abs(d), 1e-6), next = 0.5 * inv;
-    int3 step = d >= 0 ? 1 : -1;
-    [loop] for (int i = 0; i < 32; i++)
+    int3 q;
+    if (!Pick(id.x, q) || !InProbes(_Level, q)) return;
+    float3 at;
+    bool alive = Stood(_Level, q, Where(_Level, q), at);
+    int3 lo = q * 4 - 2;
+    uint air[16], got[16], bx[16], by[16], bz[16]; // cells above ground; links closed along x, y, z
+    int3 size = (int3)_CellSize[_Level].xyz;
+    bool clear = alive;
+    [loop] for (int w = 0; w < 16; w++)
     {
-        float at;
-        if (next.x < next.y && next.x < next.z) { at = next.x; next.x += inv.x; c.x += step.x; }
-        else if (next.y < next.z) { at = next.y; next.y += inv.y; c.y += step.y; }
-        else { at = next.z; next.z += inv.z; c.z += step.z; }
-        if (at >= len) return true;
-        if (Shuts(level, c, bare)) return false;
+        uint m = 0, x = 0, y = 0, z = 0, empty = 0;
+        [loop] for (int i = 0; i < 32; i++)
+        {
+            int3 c = lo + int3(i & 7, (w & 1) * 4 + (i >> 3), w >> 1);
+            uint kind = InCells(_Level, c) ? Kind(_Level, c) : 0;
+            if (kind != 2) m |= 1u << i;
+            if (kind == 0) empty |= 1u << i;
+            if (!InCells(_Level, c)) continue;
+            int3 at_ = Wrap(c, size);
+            uint f = at_.x + size.x * (at_.y + size.y * at_.z);
+            uint bits = _Links[(uint)_CellSize[_Level].w * 2 + (f >> 3)] >> ((f & 7) * 4);
+            x |= (bits & 1) << i;
+            y |= ((bits >> 1) & 1) << i;
+            z |= ((bits >> 2) & 1) << i;
+        }
+        air[w] = m;
+        bx[w] = x; by[w] = y; bz[w] = z;
+        got[w] = 0;
+        clear = clear && empty == 0xffffffff;
     }
-    return true;
+    uint first = Slot(_Level, q) * 16;
+    if (clear || !alive)
+    {
+        for (int w = 0; w < 16; w++) _ConnOut[first + w] = clear ? 0xffffffff : 0;
+        return;
+    }
+    int3 s = clamp((int3)floor(at / _CellLo[_Level].w) - lo, 0, 7);
+    // A probe inside a model (the hollow of a wall or floor) has no light to give anyone: its own cell is
+    // behind a face, and it is connected to nothing.
+    int3 own = lo + s;
+    if (InCells(_Level, own))
+    {
+        int3 held = Wrap(own, size);
+        uint f = held.x + size.x * (held.y + size.y * held.z);
+        if ((_Links[(uint)_CellSize[_Level].w * 2 + (f >> 3)] >> ((f & 7) * 4 + 3)) & 1)
+        {
+            for (int w = 0; w < 16; w++) _ConnOut[first + w] = 0;
+            return;
+        }
+    }
+    got[(s.z * 8 + s.y) / 4] = 1u << ((s.y & 3) * 8 + s.x);
+    // Light only goes outward from the probe, each step away from it: through a crack it can't turn
+    // back under a floor or round a wall. East and west of the probe, then per word north and south.
+    uint east = ((0xffu << s.x) & 0xff) * 0x01010101, west = ((2u << s.x) - 1) * 0x01010101;
+    uint north[2], south[2];
+    for (int half_ = 0; half_ < 2; half_++)
+    {
+        north[half_] = 0; south[half_] = 0;
+        for (int row = 0; row < 4; row++)
+        {
+            if (half_ * 4 + row >= s.y) north[half_] |= 0xffu << (row * 8);
+            if (half_ * 4 + row <= s.y) south[half_] |= 0xffu << (row * 8);
+        }
+    }
+    bool more = true;
+    [loop] for (int turn = 0; turn < 64 && more; turn++)
+    {
+        more = false;
+        [loop] for (int w = 0; w < 16; w++)
+        {
+            uint m = got[w];
+            if (w >= 2 && (w >> 1) - 1 >= s.z) m |= got[w - 2] & ~bz[w - 2];
+            if (w < 14 && (w >> 1) + 1 <= s.z) m |= got[w + 2] & ~bz[w];
+            if (w & 1) { if (s.y <= 3) m |= (got[w - 1] & ~by[w - 1]) >> 24; }
+            else if (s.y >= 4) m |= (got[w + 1] << 24) & ~by[w];
+            m &= air[w];
+            [loop] for (int step_ = 0; step_ < 3; step_++)
+                m |= ((((m & north[w & 1]) & ~by[w]) << 8) | (((m & south[w & 1]) >> 8) & ~by[w])
+                    | ((((m & east) & ~bx[w]) << 1) & 0xfefefefe) | (((m & west) >> 1) & 0x7f7f7f7f & ~bx[w])) & air[w];
+            if (m != got[w]) { got[w] = m; more = true; }
+        }
+    }
+    for (int w = 0; w < 16; w++) _ConnOut[first + w] = got[w];
 }
 
-bool Filled(int level, int3 c) { return InCells(level, c) && Kind(level, c) != 0; }
-// ground or rock against this cell (not building pieces)
-bool Rough(int level, int3 c)
-{
-    for (int i = 0; i < 6; i++)
-    {
-        int3 n = c;
-        n[i / 2] += i & 1 ? 1 : -1;
-        if (InCells(level, n) && (Kind(level, n) & 2) != 0) return true;
-    }
-    return false;
-}
+// The same, the way surfaces and particles read it (WireGi.cginc): per cell, a bit for each of the
+// eight probes round it whose light gets there. _Masks is the same with, above those bits, what is drawn
+// between the cell and the next one along x, y, z, for the surfaces, which need both (WireGi.cginc).
+RWTexture3D<uint> _Open, _Shut, _Masks;
 
 // a group a block: the 4x4x4 cells between the middles of eight probes
 [numthreads(4, 4, 4)]
-void Open(uint3 group : SV_GroupID, uint3 id : SV_GroupThreadID, uint index : SV_GroupIndex)
+void Open(uint3 group : SV_GroupID, uint3 id : SV_GroupThreadID)
 {
     int3 q = _BoxLo + (int3)group;
-    if (index < 8)
-    {
-        int3 p = q + int3(index & 1, (index >> 1) & 1, (index >> 2) & 1);
-        uint code = InProbes(_Level, p) ? Where(_Level, p) : 1;
-        float3 at = Nudged(_Level, p, code);
-        code &= NUDGED - 1;
-        if (code >= 2)
-        {
-            code -= 2;
-            float far = code >= 27 ? 1.5 : 1;
-            code %= 27;
-            at += (float3(code % 3, (code / 3) % 3, code / 9) - 1) * (_CellLo[_Level].w * far);
-            code = 0;
-        }
-        s_stand[index] = float4(at / _CellLo[_Level].w, code == 0);
-    }
-    GroupMemoryBarrierWithGroupSync();
     int3 c = q * 4 + 2 + (int3)id;
-    if (!Among(_Level, c)) return;
-    uint open = 0, past = 0, kind = Kind(_Level, c);
-    if (kind == 0 || (kind == 1 && _Level == 0))
+    int3 among = c - (int3)_ProbeLo[_Level].xyz * 4, cube = (int3)_ProbeCount[_Level].xyz * 4;
+    if (any(among < 0) || any(among >= cube)) return;
+    uint open = 0;
+    for (int i = 0; i < 8; i++)
     {
-        // Also from one cell out off whatever it lies against: the steps a slope makes in the cells
-        // would otherwise hide what is in plain view along it, in black squares.
-        int3 away = int3(Filled(_Level, c - int3(1, 0, 0)), Filled(_Level, c - int3(0, 1, 0)), Filled(_Level, c - int3(0, 0, 1)));
-        away -= int3(Filled(_Level, c + int3(1, 0, 0)), Filled(_Level, c + int3(0, 1, 0)), Filled(_Level, c + int3(0, 0, 1)));
-        bool off = any(away != 0) && !Filled(_Level, c + away);
-        for (int i = 0; i < 8; i++)
-        {
-            if (s_stand[i].w <= 0) continue;
-            bool seen = false;
-            if (kind == 0)
-            {
-                seen = Reaches(_Level, c, s_stand[i].xyz, false);
-                if (!seen && off) seen = Reaches(_Level, c + away, s_stand[i].xyz, false);
-                // on a steep face the steps stick out two cells (cliffs and hillsides: by a building it
-                // only let a crevice see probes it shouldn't)
-                if (!seen && off && Rough(_Level, c) && !Filled(_Level, c + 2 * away)) seen = Reaches(_Level, c + 2 * away, s_stand[i].xyz, false);
-                if (seen) open |= 1u << i;
-            }
-            if (_Level == 0 && (seen || Reaches(_Level, c, s_stand[i].xyz, true))) past |= 1u << i;
-        }
+        int3 p = q + int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+        if (InProbes(_Level, p) && Gets(_Level, p, c)) open |= 1u << i;
     }
-    int3 size = (int3)_ProbeCount[_Level].xyz * 4;
-    _Open[Wrap(c, size) + int3(0, 0, _Level * size.z)] = open;
-    if (_Level == 0) _OpenBare[Wrap(c, size)] = past;
+    int3 size = (int3)_CellSize[_Level].xyz, at = Wrap(c, size);
+    uint f = at.x + size.x * (at.y + size.y * at.z);
+    uint drawn = (_Links[(uint)_CellSize[_Level].w * 2 + (f >> 3)] >> ((f & 7) * 4)) & 7;
+    _Open[Wrap(c, cube) + int3(0, 0, _Level * cube.z)] = open;
+    _Masks[Wrap(c, cube) + int3(0, 0, _Level * cube.z)] = open | drawn << 8;
+    // A cell shut in on its own (a crevice behind a barrel) borrows what the cells next to it get, held
+    // apart: only a pixel that would be black reads it.
+    uint borrowed = 0;
+    if (open == 0)
+        for (int axis = 0; axis < 3; axis++)
+            for (int side = 0; side < 2; side++)
+            {
+                int3 next = c + (axis == int3(0, 1, 2)) * (side ? 1 : -1);
+                if (!InCells(_Level, c) || !InCells(_Level, next) || Walled(_Level, side ? c : next, axis)) continue;
+                for (int i = 0; i < 8; i++)
+                {
+                    int3 p = q + int3(i & 1, (i >> 1) & 1, (i >> 2) & 1), r = next - p * 4 + 2;
+                    if (InProbes(_Level, p) && all(r >= 0) && all(r < 8) && Gets(_Level, p, next)) borrowed |= 1u << i;
+                }
+            }
+    _Shut[Wrap(c, cube) + int3(0, 0, _Level * cube.z)] = borrowed;
 }
 
 [numthreads(64, 1, 1)]

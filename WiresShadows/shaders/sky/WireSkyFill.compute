@@ -1,6 +1,7 @@
 // Fills the grid's cells and leaf density on the GPU: meshes are kept once, each thing standing
 // in the world is a matrix, and only what reaches into the box being filled is drawn into it.
 #pragma kernel Clear
+#pragma kernel Unlink
 #pragma kernel Empty
 #pragma kernel Solid
 #pragma kernel Ground
@@ -12,6 +13,11 @@ StructuredBuffer<float4x4> _Matrices;
 StructuredBuffer<uint> _List;       // the things of this mesh that reach into the box
 StructuredBuffer<float> _Heights;   // ground height per cell column of the box
 RWStructuredBuffer<uint> _Cells;    // 2 bits a cell: air, piece, ground
+// 4 bits a cell: something stands between its middle and the next cell's, along x, y, z, and from
+// bit 3 that it is behind a face next to it, inside a model. What lets
+// light from cell to cell is decided by these (WireSkyGrid, Connect): a mesh crossing a cell closes
+// nothing by itself, so creases stay open, and a thin wall still parts its two sides.
+RWStructuredBuffer<uint> _Links;
 RWStructuredBuffer<uint> _Density;  // leaf area per cubic metre, x 65536
 RWStructuredBuffer<uint> _Tint;     // the colour of those leaves or panes, top byte 1: a pane
 
@@ -35,6 +41,7 @@ int3 _Size;                         // cells (or probes) in the window, stored w
 int _First;                         // the level's first word, or first probe
 int _TriFirst, _TriCount, _VertFirst, _Total, _Base;
 float _Cell, _Cover;                // cell size; spacing for the leaves
+int _Rows;                          // threads a leafy triangle's strips are shared between
 
 int3 Wrap(int3 c) { return ((c % _Size) + _Size) % _Size; }
 uint Flat(int3 c) { int3 w = Wrap(c); return w.x + _Size.x * (w.y + _Size.y * w.z); }
@@ -47,6 +54,42 @@ void Clear(uint3 id : SV_DispatchThreadID)
     int3 c = _Lo + int3(i % _Span.x, (i / _Span.x) % _Span.y, i / (_Span.x * _Span.y));
     uint f = Flat(c);
     InterlockedAnd(_Cells[_First + (f >> 4)], ~(3u << ((f & 15) * 2)));
+}
+
+void Link(int3 c, uint bits, bool set)
+{
+    uint f = Flat(c), word = (uint)_First * 2 + (f >> 3), shift = (f & 7) * 4;
+    if (set) InterlockedOr(_Links[word], bits << shift);
+    else InterlockedAnd(_Links[word], ~(bits << shift));
+}
+
+// the links about to be drawn again: a box's cells, and those just before it for the way into it
+[numthreads(64, 1, 1)]
+void Unlink(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x + _Base;
+    if (i >= (uint)_Total) return;
+    int3 span = _Span + 1;
+    int3 r = int3(i % span.x, (i / span.x) % span.y, i / (span.x * span.y)) - 1;
+    uint bits = 0;
+    for (int axis = 0; axis < 3; axis++)
+        if (r[(axis + 1) % 3] >= 0 && r[(axis + 2) % 3] >= 0) bits |= 1u << axis;
+    if (all(r >= 0)) bits |= 8;
+    if (bits) Link(_Lo + r, bits, false);
+}
+
+// whether the triangle (from a cell's middle, in cells) crosses the way to the next cell along an
+// axis: 0 no, 1 yes with this cell behind its face, 2 yes with the next one behind it
+int Crosses(int i, float3 p, float3 q, float3 r)
+{
+    int j = (i + 1) % 3, k = (i + 2) % 3;
+    float e0 = p[j] * q[k] - p[k] * q[j], e1 = q[j] * r[k] - q[k] * r[j], e2 = r[j] * p[k] - r[k] * p[j];
+    float area = e0 + e1 + e2;
+    // (edges count for both triangles along them, so a closed mesh has no gap)
+    if (area == 0 || min(e0, min(e1, e2)) < 0 && max(e0, max(e1, e2)) > 0) return 0;
+    float at = (e1 * p[i] + e2 * q[i] + e0 * r[i]) / area;
+    // (area is the face's outward way along the axis)
+    return at >= 0 && at <= 1 ? area > 0 ? 1 : 2 : 0;
 }
 
 // the leaves and colours a box of probes held, before what stands there is drawn in again
@@ -64,6 +107,7 @@ void Corners(uint i, out float3 a, out float3 b, out float3 c)
 {
     float4x4 m = _Matrices[_List[i / _TriCount]];
     uint3 t = _Tris[_TriFirst + i % _TriCount] + _VertFirst;
+    if (determinant((float3x3)m) < 0) t = t.xzy; // mirrored: its faces would look inward
     a = mul(m, float4(_Verts[t.x], 1)).xyz;
     b = mul(m, float4(_Verts[t.y], 1)).xyz;
     c = mul(m, float4(_Verts[t.z], 1)).xyz;
@@ -82,6 +126,8 @@ bool Edge(float3 e, float3 p, float3 q, float3 r)
     return true;
 }
 
+#define BLOCK 32 // cells a side of what one thread walks of a triangle
+
 [numthreads(64, 1, 1)]
 void Solid(uint3 id : SV_DispatchThreadID)
 {
@@ -92,24 +138,66 @@ void Solid(uint3 id : SV_DispatchThreadID)
     // in cells, nudged a hundredth of one: built pieces snap to round numbers, and a face lying
     // exactly on a border between two cells then falls in one of them instead of neither
     a = a / _Cell - 0.01; b = b / _Cell - 0.01; c = c / _Cell - 0.01;
-    int3 from = max((int3)floor(min(a, min(b, c))), _Lo);
-    int3 to = min((int3)floor(max(a, max(b, c))), _Lo + _Span - 1);
-    if (any(from > to)) return;
+    int3 low = (int3)floor(min(a, min(b, c))), high = (int3)floor(max(a, max(b, c)));
+    int3 top = _Lo + _Span - 1, from = max(low, _Lo), to = min(high, top);
+
+    // A thread to each triangle and each block of the box (the dispatch's rows). One thread walking a
+    // big face right across a strip, hundreds of cells square, held up the whole card for a tenth of a second.
+    int3 blocks = (_Span + BLOCK) / BLOCK;
+    int3 block = int3(id.y % blocks.x, id.y / blocks.x % blocks.y, id.y / (blocks.x * blocks.y));
+    int3 begin = _Lo - 1 + block * BLOCK;
+    int3 first = max(max(low - 1, _Lo - 1), begin), last = min(min(high, top), begin + BLOCK - 1);
+    if (any(first > last)) return;
     float3 normal = cross(b - a, c - a);
-    normal /= max(length(normal), 1e-12);
+    float size = length(normal);
+    normal /= max(size, 1e-12);
     float wide = 0.5 * (abs(normal.x) + abs(normal.y) + abs(normal.z));
-    [loop] for (int z = from.z; z <= to.z; z++)
-        [loop] for (int y = from.y; y <= to.y; y++)
-            [loop] for (int x = from.x; x <= to.x; x++)
+
+    // A triangle only touches cells along its own surface, so the walk is along the two axes it
+    // lies flattest over, and down the third just the few cells its plane passes through: not the
+    // whole block round it, which for a big sloped face is many times more.
+    float3 steep = abs(normal);
+    int d = steep.x >= steep.y && steep.x >= steep.z ? 0 : steep.y >= steep.z ? 1 : 2;
+    int u = (d + 1) % 3, v = (d + 2) % 3;
+    int3 one = int3(d == 0, d == 1, d == 2);
+    int3 across = int3(u == 0, u == 1, u == 2), along = int3(v == 0, v == 1, v == 2);
+    [loop] for (int s = dot(first, across); s <= dot(last, across); s++)
+        [loop] for (int t = dot(first, along); t <= dot(last, along); t++)
+        {
+            int from_ = dot(first, one), to_ = dot(last, one);
+            if (size > 1e-12)
             {
-                float3 m = float3(x, y, z) + 0.5;
-                float3 p = a - m, q = b - m, r = c - m;
-                if (abs(dot(normal, p)) > wide) continue;
-                if (!Edge(q - p, p, q, r) || !Edge(r - q, p, q, r) || !Edge(p - r, p, q, r)) continue;
-                uint f = Flat(int3(x, y, z));
-                InterlockedOr(_Cells[_First + (f >> 4)], _Kind << ((f & 15) * 2));
-                _Paint[PaintAt(int3(x, y, z))] = _Colour;
+                // where the plane is over the middle of this column: it can part or fill cells
+                // no more than a cell and a half from there
+                float at = a[d] - (normal[u] * (s + 0.5 - a[u]) + normal[v] * (t + 0.5 - a[v])) / normal[d];
+                from_ = max(from_, (int)ceil(at - 2.01));
+                to_ = min(to_, (int)floor(at + 1.01));
             }
+            [loop] for (int k = from_; k <= to_; k++)
+            {
+                int3 cell = across * s + along * t + one * k;
+                float3 m = float3(cell) + 0.5;
+                float3 p = a - m, q = b - m, r = c - m;
+                uint bits = 0;
+                for (int axis = 0; axis < 3; axis++)
+                {
+                    if (cell[(axis + 1) % 3] < _Lo[(axis + 1) % 3] || cell[(axis + 2) % 3] < _Lo[(axis + 2) % 3]) continue;
+                    int way = Crosses(axis, p, q, r);
+                    if (way == 0) continue;
+                    bits |= 1u << axis;
+                    int3 next = cell + int3(axis == 0, axis == 1, axis == 2);
+                    if (way == 1 && all(cell >= _Lo)) bits |= 8;
+                    if (way == 2 && all(next >= _Lo) && all(next <= top)) Link(next, 8, true);
+                }
+                if (bits) Link(cell, bits, true);
+
+                if (any(cell < from) || any(cell > to) || abs(dot(normal, p)) > wide) continue;
+                if (!Edge(q - p, p, q, r) || !Edge(r - q, p, q, r) || !Edge(p - r, p, q, r)) continue;
+                uint f = Flat(cell);
+                InterlockedOr(_Cells[_First + (f >> 4)], _Kind << ((f & 15) * 2));
+                _Paint[PaintAt(cell)] = _Colour;
+            }
+        }
 }
 
 // one thread a column, after the pieces: ground takes the cells left empty
@@ -145,7 +233,8 @@ void Leaf(uint3 id : SV_DispatchThreadID)
     int n = max(1, (int)ceil(sqrt(area) / (_Cell * 0.25)));
     float share = area * _Cover / (n * n) / (_Cell * _Cell * _Cell);
     uint add = (uint)(share * 65536 + 0.5);
-    [loop] for (int u = 0; u < n; u++)
+    // (a pane or a stretch of water is big: its strips are shared out, one thread alone held up the card)
+    [loop] for (int u = id.y; u < n; u += _Rows)
         [loop] for (int w = 0; w < n - u; w++)
             for (int upper = 0; upper < 2; upper++)
             {

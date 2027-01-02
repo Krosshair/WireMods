@@ -12,7 +12,6 @@ Shader "Hidden/WireSkyApply"
 
         CGINCLUDE
         #include "UnityCG.cginc"
-        #define WIRE_GI_WALLS
         #include "WireGi.cginc"
         Texture2D _CameraGBufferTexture0;
         Texture2D<float> _WireSkyDepth;
@@ -29,7 +28,7 @@ Shader "Hidden/WireSkyApply"
 
         float4 vert(uint id : SV_VertexID) : SV_Position
         {
-            return float4((id << 1 & 2) * 2.0 - 1.0, (id & 2) * 2.0 - 1.0, 0, 1);
+            return float4((id << 1 & 2) * 2.0 - 1.0, (id & 2) * 2.0 - 1.0, 0.5, 1);
         }
         // the look of the light that arrives, less Valheim's ambient, on the surface at this pixel
         // Light bounces around inside a corner, so a bright surface is darkened less by the occlusion v
@@ -64,7 +63,16 @@ Shader "Hidden/WireSkyApply"
             return dot(n, at) > 0 ? -n : n;
         }
 
-        float3 Change(float4 at)
+        // The probes' light at every third pixel each way (their three colours before a face is turned to
+        // them), and the face it was read for (w: how much of it the rings cover, below 0 for open sky).
+        Texture2D<float4> _WireGiHalfR, _WireGiHalfG, _WireGiHalfB, _WireGiHalfN;
+        float3 Place(int2 p, float d)
+        {
+            float4 w = mul(_InvViewProj, float4((p + 0.5) / _Screen.xy * 2 - 1, d, 1));
+            return w.xyz / w.w;
+        }
+
+        float3 Change(float4 at, bool here_)
         {
             int3 p = int3(at.xy, 0);
             float d = _WireSkyDepth.Load(p);
@@ -78,7 +86,34 @@ Shader "Hidden/WireSkyApply"
             float3 n = abs(stored.a - 2.0 / 3) < 0.1 ? off : normalize(stored.xyz * 2 - 1);
             float3 m = reflect(normalize(surfaceAt - _WorldSpaceCameraPos), n);
             float3 light, mirrored;
-            float share = WireGiArrives(surfaceAt, off, n, m, light, mirrored);
+            float share = 0;
+            if (here_) share = WireGiArrives(surfaceAt, off, n, m, light, mirrored);
+            else
+            {
+            // from the half-size picture: the samples round this pixel that are on its face
+            WireGiSum near = (WireGiSum)0;
+            int2 h = p.xy / 3;
+            float2 f = (p.xy - h * 3) / 3.0;
+            float3 here = FromEye(p.xy);
+            [unroll] for (int i = 0; i < 4; i++)
+            {
+                int2 o = int2(i & 1, i >> 1);
+                int3 q = int3(h + o, 0);
+                float2 part = o ? f : 1 - f;
+                float weight = part.x * part.y;
+                if (weight <= 0) continue; // (a pixel on the samples' own lines needs fewer of them)
+                float4 face = _WireGiHalfN.Load(q);
+                if (face.w < 0 || dot(face.xyz, off) <= 0.9) continue;
+                // (on the same flat: within 3 cm of it, so a plank's face doesn't lend to the one behind, and no
+                // further along it than a cell of the finest probes, past which the light may be another)
+                float3 apart = FromEye(min(q.xy * 3, (int2)_Screen.xy - 1)) - here;
+                if (abs(dot(apart, off)) >= _WireGiRings[0].w / 32 || dot(apart, apart) >= _WireGiRings[0].w * _WireGiRings[0].w / 16) continue;
+                near.r += _WireGiHalfR.Load(q) * weight; near.g += _WireGiHalfG.Load(q) * weight; near.b += _WireGiHalfB.Load(q) * weight;
+                near.seen += weight; share += face.w * weight;
+            }
+            if (near.seen <= 0) discard; // (an edge: left to the pass that works it out here)
+            light = WireGiTurned(near, n); mirrored = WireGiTurned(near, m); share /= near.seen;
+            }
             const float3 grey = float3(0.2126, 0.7152, 0.0722);
             // under an open sky all the shine, in a shut room next to none
             float shine = saturate(dot(mirrored, grey) / max(dot(_Ambient.rgb, grey), 1e-4));
@@ -86,24 +121,23 @@ Shader "Hidden/WireSkyApply"
             light = lerp(_WireGiSky.rgb, share > 0 ? light : 0, share);
             float4 surface = _CameraGBufferTexture0.Load(p);
             float3 ambient = surface.rgb * surface.a * _Ambient.rgb;
-            // tinted (WireGi.cginc) but the surface as bright as before: weighed after its own colour, or brown
-            // wood lit by a fire loses a third of it when that light turns blue-grey
             float3 kept = max(0, surface.rgb * Bounced(surface.a, surface.rgb));
-            float3 shown = kept * WireGiTinted(light);
-            shown *= dot(kept * max(0, light), grey) / max(dot(shown, grey), 1e-7);
+            float3 shown = kept * WireGiTinted(max(0, light)); // (WireGi.cginc)
             return (shown - ambient) * _WireGiCentre.w;
         }
         ENDCG
 
+        // what the half-size picture covers, marked in a depth buffer of its own
         Pass
         {
             BlendOp Add
+            ZWrite On
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
             #pragma target 4.5
 
-            float4 frag(float4 at : SV_Position) : SV_Target { return float4(Change(at), 0); }
+            float4 frag(float4 at : SV_Position) : SV_Target { return float4(Change(at, false), 0); }
             ENDCG
         }
         Pass
@@ -128,6 +162,46 @@ Shader "Hidden/WireSkyApply"
             #pragma target 4.5
 
             float4 frag(float4 at : SV_Position) : SV_Target { return _WireSkyShine.Load(int3(at.xy, 0)).xxxx; }
+            ENDCG
+        }
+        // the half-size picture the first pass reads
+        Pass
+        {
+            Blend Off
+            ColorMask RGBA
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 4.5
+
+            struct Half { float4 r : SV_Target0; float4 g : SV_Target1; float4 b : SV_Target2; float4 n : SV_Target3; };
+
+            Half frag(float4 at : SV_Position)
+            {
+                Half o = (Half)0;
+                o.n.w = -1;
+                int2 p = min((int2)at.xy * 3, (int2)_Screen.xy - 1);
+                float d = _WireSkyDepth.Load(int3(p, 0));
+                if (d <= 0) return o;
+                float3 off = Built(p), light, unused;
+                float share = WireGiArrives(Place(p, d), off, off, off, light, unused);
+                o.r = wireGiShape.r; o.g = wireGiShape.g; o.b = wireGiShape.b; o.n = float4(off, share);
+                return o;
+            }
+            ENDCG
+        }
+        // the rest (edges): only there, so the card runs the full work on nothing else
+        Pass
+        {
+            BlendOp Add
+            ZTest NotEqual
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 4.5
+
+            [earlydepthstencil]
+            float4 frag(float4 at : SV_Position) : SV_Target { return float4(Change(at, true), 0); }
             ENDCG
         }
     }

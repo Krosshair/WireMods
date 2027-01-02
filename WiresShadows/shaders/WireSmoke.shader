@@ -1,8 +1,6 @@
 // Wire's Shadows: Valheim's Lux Lit Particles/ Bumped (fire and chimney smoke, steam, dust, ground mist)
 // with Global illumination's light in place of the flat ambient light, read at each particle's
-// corners. Fire smoke comes in puffs 4 m across, which stick out through roofs: those alone (_WireSmoke)
-// read GI and the sun's shadow per pixel. The rest take both at their corners, the sun's shadow too
-// whatever the material says, so none is lit by the sun indoors. All have fire and lamp light blocked
+// corners. They take the sun's shadow there too, whatever the material says, so none is lit by the sun indoors. All have fire and lamp light blocked
 // by the cached shadow cubes as on walls: a furnace's fire doesn't light the smoke beside it. Otherwise Valheim's shader as compiled: the same lights,
 // wrapped and through-lit shading, fades, sky mask and fog.
 // The keywords are the ones Valheim's materials carry (Lux reuses SpeedTree's names):
@@ -75,7 +73,6 @@ Shader "Wire/Smoke"
             float3 _SkyAlphaPosition;
             float _SkyMask, _WrappedDiffuse, _Translucency, _AlphaInfluence, _ShadowExtrude, _EmissionScale, _InvFade;
             float _WireCorners; // some mist, whose own shader lights it at the corners with all 8 lamps (GiParticles)
-            float _WireSmoke;   // set on each puff of fire smoke (GiParticles)
             // Lux's own copy of the ambient light (LuxParticles_AmbientLighting)
             float4 _Lux_SHAr, _Lux_SHAg, _Lux_SHAb, _Lux_SHBr, _Lux_SHBg, _Lux_SHBb;
             float3 _Lux_SHC;
@@ -163,7 +160,6 @@ Shader "Wire/Smoke"
                 o.screen = ComputeScreenPos(o.pos);
                 o.screen.z = -view.z;
 
-                bool puff = _WireSmoke > 0.5;
                 float3 lights = 0;
                 o.maps = -1;
                 int sun = 0;
@@ -196,11 +192,11 @@ Shader "Wire/Smoke"
                 float3 ambient = 0;
                 if (!GEOM_TYPE_BRANCH_DETAIL)
                     ambient = _Lux_AmbientMode == 0 ? UNITY_LIGHTMODEL_AMBIENT.rgb : _Lux_AmbientMode == 1 ? LuxThreeColours(v.normal) : LuxSH(v.normal);
-                // GI at the corners, like the lamps; a puff of fire smoke, metres across and through the roof, per pixel
-                o.ambient.rgb = lights + (puff ? ambient * (1 - _WireGiCentre.w) : WireGiAround(world, 0, ambient));
+                // GI at the corners, like the lamps
+                o.ambient.rgb = lights + WireGiAround(world, 0, ambient);
                 o.ambient.w = 1;
                 #if !(defined(GEOM_TYPE_FROND) && defined(GEOM_TYPE_MESH))
-                    if (!puff) o.ambient.w = WireSunShadow(world);
+                    o.ambient.w = WireSunShadow(world);
                 #endif
                 return o;
             }
@@ -246,12 +242,11 @@ Shader "Wire/Smoke"
                               + saturate(saturate(1 - t.b * _AlphaInfluence) * (dot(to, -n) * _Translucency));
                     c = colour * unity_LightColor[first].rgb * (lit * i.light[0].w);
                     // whatever Valheim's material says, a particle in the shade is in the shade: taken per
-                    // pixel on a puff (and where the material asks for that), at the corners on the rest
+                    // pixel where the material asks for that, at the corners on the rest
                     #if defined(GEOM_TYPE_FROND) && defined(GEOM_TYPE_MESH)
                         c *= WireSunShadow(i.world.xyz - (1 - t.b) * i.view.xyz * _ShadowExtrude);
                     #else
-                        if (_WireSmoke > 0.5) c *= WireSunShadow(i.world.xyz - (1 - t.b) * i.view.xyz * _ShadowExtrude);
-                        else c *= i.ambient.w;
+                        c *= i.ambient.w;
                     #endif
                 }
                 else c = colour * unity_LightColor[first].rgb * (Lit(to, n) * i.light[0].w * Cone(first, to) * WireLampSeen(i.maps.x, i.world.xyz));
@@ -264,7 +259,6 @@ Shader "Wire/Smoke"
                 #endif
 
                 c += colour * i.ambient.rgb;
-                if (_WireSmoke > 0.5) c += colour * WireGiAround(i.world.xyz, 0, 0);
                 if (GEOM_TYPE_BRANCH_DETAIL)
                     c += colour * (_Lux_AmbientMode == 1 ? LuxThreeColours(n) : LuxSH(n)) * (1 - _WireGiCentre.w);
                 if (_EMISSION)

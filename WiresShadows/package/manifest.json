@@ -1,7 +1,7 @@
 {
     "name":  "WiresShadows",
     "description":  "Improved shadows, reflections, lighting and materials, with a faster rendering pipeline.",
-    "version_number":  "1.2.2",
+    "version_number":  "1.2.3",
     "website_url":  "",
     "dependencies":  [
                          "denikson-BepInExPack_Valheim-5.4.2360"

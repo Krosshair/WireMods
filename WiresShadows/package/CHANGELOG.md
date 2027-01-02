@@ -1,3 +1,9 @@
+## 1.2.3
+
+* Fixed: a couple GI bugs
+* KNOWN ISSUE WITH GI: Putrid cave floors have 0 GI blending for seemingly no reason I have no idea why.
+* Infinite patches but no patches !?
+
 ## 1.2.2
 
 * Fixed: with global illumination on, a portal lighting up no longer floods the ground with its colour for a moment.

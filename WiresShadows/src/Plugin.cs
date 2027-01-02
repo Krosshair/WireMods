@@ -20,7 +20,7 @@ namespace WiresShadows
     {
         public const string Guid = "wire.valheim.shadows";
         public const string Name = "Wire's Shadows";
-        public const string Version = "1.2.2";
+        public const string Version = "1.2.3";
 
         private const string BundleResource = "wiresshadows.bundle"; // the shaders, built into the DLL
 
@@ -203,6 +203,7 @@ namespace WiresShadows
 
             Reflections.Settings.Bind(this);
 
+            SkyRuntime.Unbound();
             ImprovedGI = Setting(Interreflection, "Global illumination", false,
                 "Ambient light only reaches where the sky can; sun, sky and lamp light bounce in the colour of what they hit. Rooms get darker and warmer. Includes its own ambient occlusion. Costs GPU time and video memory.\n\nThis option MODERATELY DECREASES CPU and GPU performance and has a MAJOR improvement to visuals.");
             ImprovedGI.SettingChanged += (_, __) => { Sky.Apply(); AmbientOcclusion.Follow(); };

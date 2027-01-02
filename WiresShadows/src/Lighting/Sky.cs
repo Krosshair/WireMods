@@ -392,10 +392,9 @@ namespace WiresShadows
             return s_renderers;
         }
 
-        // Of each LOD group the simplest level that's still a model: GI's cubes are no finer than 25 cm.
-        // See-through things in full: a crystal wall's simple model is a solid cube.
-        // Rocks in full: a big cliff's simple model bulges more than that past the drawn one, which then
-        // lies inside the rock, in black patches. They have few triangles either way.
+        // Things in full, as they are drawn up close: a simpler model can stand well past the drawn one,
+        // which then lies inside it (black patches), or short of it. Leaves and other cut-outs alone take
+        // the simplest level that's still a model: many triangles, and GI's cubes are no finer than 25 cm.
         // False: a model isn't the one the list was made from.
         private static bool Keep(Parts.Recipe recipe, bool check)
         {
@@ -407,7 +406,7 @@ namespace WiresShadows
             for (int i = 0; i < s_renderers.Count; i++)
             {
                 Material m = recipe.In[i] != null ? s_renderers[i].sharedMaterial : null;
-                if (!m || !m.shader || (m.renderQueue < 3000 && Reflections.Util.NameOf(m.shader) != "Custom/StaticRock")) continue;
+                if (!m || !m.shader || Reflections.Util.NameOf(m.shader) == "Custom/Vegetation" || m.renderQueue >= 2450 && m.renderQueue < 3000) continue;
                 foreach ((int group, int mask) in recipe.In[i])
                     if ((mask & 1) != 0) s_groupFull[group] = true;
             }
@@ -425,30 +424,6 @@ namespace WiresShadows
             return true;
         }
 
-        private static readonly List<Collider> s_colliders = new List<Collider>();
-        private static readonly List<SkyRuntime.BoxShape> s_boxes = new List<SkyRuntime.BoxShape>();
-
-        // A building piece's colliders as boxes, mesh ones filled with boxes (SkyRuntime.Fill); none unless
-        // every solid collider gives them. What can be walked through (garlands, rugs) is no wall.
-        private static SkyRuntime.BoxShape[] Boxes(GameObject go, bool natural)
-        {
-            if (natural) return null;
-            int nonsolid = LayerMask.NameToLayer("piece_nonsolid");
-            go.GetComponentsInChildren(false, s_colliders);
-            s_boxes.Clear();
-            Windmill mill = go.GetComponent<Windmill>();
-            Transform sails = mill ? mill.m_propeller : null;
-            foreach (Collider c in s_colliders)
-            {
-                if (!c.enabled || c.isTrigger || c.gameObject.layer == nonsolid || sails && c.transform.IsChildOf(sails)) continue;
-                if (c is BoxCollider box) s_boxes.Add(SkyRuntime.BoxOf(box.transform, box.center, box.size));
-                else if (c is MeshCollider shaped && SkyRuntime.Fill(shaped.sharedMesh, shaped.transform.lossyScale) is (Vector3 centre, Vector3 size)[] parts)
-                    foreach (var part in parts) s_boxes.Add(SkyRuntime.BoxOf(shaped.transform, part.centre, part.size));
-                else return null;
-            }
-            return s_boxes.ToArray();
-        }
-
         private static void Track(ZNetView view)
         {
             if (view == null || view.GetZDO() == null) return;
@@ -464,7 +439,7 @@ namespace WiresShadows
             var t = go.AddComponent<SkyThing>();
             t.Natural = !go.GetComponent<Piece>();
             List<MeshRenderer> renderers = Renderers(go, Parts.TypeOf(view));
-            t.Thing = s_run.Add(renderers, t.Natural, Boxes(go, t.Natural), s_yours.Contains(view));
+            t.Thing = s_run.Add(renderers, t.Natural, s_yours.Contains(view));
             GiClear.Take(renderers);
             // leviathans ride the water and dive: followed (Drifted)
             if (go.GetComponent<Leviathan>() && (t.Body = go.GetComponentInChildren<MeshRenderer>()))
@@ -698,7 +673,7 @@ namespace WiresShadows
             bool yours = t.Mined;
             t.Mined = false;
             s_run.Remove(t.Thing, yours);
-            t.Thing = s_run.Add(renderers, t.Natural, Boxes(t.gameObject, t.Natural), yours);
+            t.Thing = s_run.Add(renderers, t.Natural, yours);
             GiClear.Take(renderers);
         }
 
